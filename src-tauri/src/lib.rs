@@ -1,5 +1,6 @@
 mod commands;
 mod keystore_bridge;
+mod provider_bridge;
 mod state;
 mod system_ui_bridge;
 
@@ -24,6 +25,17 @@ pub fn run() {
             commands::keystore_delete,
             commands::log_line,
             commands::system_insets,
+            provider_bridge::provider_list,
+            provider_bridge::provider_save,
+            provider_bridge::provider_usage,
+            provider_bridge::provider_delete,
+            provider_bridge::provider_test,
+            provider_bridge::provider_models,
+            provider_bridge::provider_probe,
+            provider_bridge::friend_bind_model,
+            provider_bridge::friends_unbound,
+            provider_bridge::setting_get,
+            provider_bridge::setting_set,
         ])
         .run(tauri::generate_context!())
         .expect("error while running 絮语 Xuyu Mobile");

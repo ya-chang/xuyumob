@@ -5,6 +5,7 @@ import { initRouter } from "./lib/router";
 import "./styles/tokens.css";
 import "./styles/base.css";
 import "./styles/shell.css";
+import "./styles/forms.css";
 
 initRouter();
 

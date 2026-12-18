@@ -6,6 +6,7 @@
 pub mod db;
 pub mod error;
 pub mod keystore;
+pub mod providers;
 pub mod time;
 
 pub use error::{EngineError, Result};

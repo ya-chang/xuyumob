@@ -315,3 +315,179 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str, now: i64) -> Resul
     )?;
     Ok(())
 }
+
+// ---- 模型服务商（P12） -------------------------------------------------------
+
+/// providers 行（key_ref 只是 Keystore 引用，永远没有 Key 明文）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Provider {
+    pub id: String,
+    pub name: String,
+    pub preset_id: Option<String>,
+    pub base_url: String,
+    pub key_ref: Option<String>,
+    pub model: Option<String>,
+    pub context_window: Option<i64>,
+    pub enabled: bool,
+    pub sort_order: i64,
+    /// JSON：{allowPrivateHttp, lastTest}
+    pub meta: String,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+const PROVIDER_COLS: &str =
+    "id, name, preset_id, base_url, key_ref, model, context_window, enabled, sort_order, meta, created_at, updated_at";
+
+fn row_to_provider(row: &rusqlite::Row) -> rusqlite::Result<Provider> {
+    Ok(Provider {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        preset_id: row.get(2)?,
+        base_url: row.get(3)?,
+        key_ref: row.get(4)?,
+        model: row.get(5)?,
+        context_window: row.get(6)?,
+        enabled: row.get::<_, i64>(7)? != 0,
+        sort_order: row.get(8)?,
+        meta: row.get(9)?,
+        created_at: row.get(10)?,
+        updated_at: row.get(11)?,
+    })
+}
+
+pub fn insert_provider(conn: &Connection, p: &Provider) -> Result<()> {
+    conn.execute(
+        &format!(
+            "INSERT INTO providers ({PROVIDER_COLS})
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
+        ),
+        params![
+            p.id,
+            p.name,
+            p.preset_id,
+            p.base_url,
+            p.key_ref,
+            p.model,
+            p.context_window,
+            p.enabled as i64,
+            p.sort_order,
+            p.meta,
+            p.created_at,
+            p.updated_at
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn update_provider(conn: &Connection, p: &Provider) -> Result<usize> {
+    let n = conn.execute(
+        "UPDATE providers SET name=?2, preset_id=?3, base_url=?4, key_ref=?5, model=?6,
+             context_window=?7, enabled=?8, sort_order=?9, meta=?10, updated_at=?11
+           WHERE id=?1 AND deleted_at IS NULL",
+        params![
+            p.id,
+            p.name,
+            p.preset_id,
+            p.base_url,
+            p.key_ref,
+            p.model,
+            p.context_window,
+            p.enabled as i64,
+            p.sort_order,
+            p.meta,
+            p.updated_at
+        ],
+    )?;
+    Ok(n)
+}
+
+pub fn get_provider(conn: &Connection, id: &str) -> Result<Option<Provider>> {
+    let row = conn
+        .query_row(
+            &format!("SELECT {PROVIDER_COLS} FROM providers WHERE id = ?1 AND deleted_at IS NULL"),
+            params![id],
+            row_to_provider,
+        )
+        .optional()?;
+    Ok(row)
+}
+
+pub fn list_providers(conn: &Connection) -> Result<Vec<Provider>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {PROVIDER_COLS} FROM providers WHERE deleted_at IS NULL
+         ORDER BY sort_order ASC, created_at ASC"
+    ))?;
+    let rows = stmt
+        .query_map([], row_to_provider)?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+pub fn soft_delete_provider(conn: &Connection, id: &str, now: i64) -> Result<usize> {
+    let n = conn.execute(
+        "UPDATE providers SET deleted_at = ?1, updated_at = ?1 WHERE id = ?2 AND deleted_at IS NULL",
+        params![now, id],
+    )?;
+    Ok(n)
+}
+
+/// 删除提示用：哪些（未删除）朋友正绑定该服务商（含 M0 遗留裸 provider id 写法）。
+pub fn friends_using_provider(
+    conn: &Connection,
+    provider_id: &str,
+) -> Result<Vec<FriendHit>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, remark FROM friends
+         WHERE deleted_at IS NULL
+           AND model_binding IS NOT NULL
+           AND (model_binding = ?1
+                OR json_extract(CASE WHEN json_valid(model_binding) THEN model_binding ELSE '{}' END, '$.provider_id') = ?1)
+         ORDER BY name ASC",
+    )?;
+    let rows = stmt
+        .query_map(params![provider_id], |row| {
+            Ok(FriendHit {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                remark: row.get(2)?,
+            })
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// 设置朋友的模型绑定（JSON {provider_id, model, context_window}；传 None 解绑）。
+pub fn set_friend_model_binding(
+    conn: &Connection,
+    friend_id: &str,
+    binding_json: Option<&str>,
+    now: i64,
+) -> Result<usize> {
+    let n = conn.execute(
+        "UPDATE friends SET model_binding = ?1, updated_at = ?2
+         WHERE id = ?3 AND deleted_at IS NULL",
+        params![binding_json, now, friend_id],
+    )?;
+    Ok(n)
+}
+
+/// 未绑定模型的朋友（P12 顶部提示区 / P01 提示条用）。
+pub fn friends_missing_model(conn: &Connection) -> Result<Vec<FriendHit>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, remark FROM friends
+         WHERE deleted_at IS NULL
+           AND (model_binding IS NULL OR trim(model_binding) = '')
+         ORDER BY updated_at DESC",
+    )?;
+    let rows = stmt
+        .query_map([], |row| {
+            Ok(FriendHit {
+                id: row.get(0)?,
+                name: row.get(1)?,
+                remark: row.get(2)?,
+            })
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(rows)
+}

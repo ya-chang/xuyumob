@@ -1,6 +1,7 @@
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
 import { goBack, type Route } from "../lib/router";
+import { ProviderPage } from "./ProviderPage";
 
 type SecondaryRoute = Extract<Route, { kind: "secondary" }>;
 
@@ -22,9 +23,12 @@ interface SecondaryPageProps {
   route: SecondaryRoute;
 }
 
-/** 二级页占位：无底部导航；返回走统一 History 栈（页内返回 = 系统返回 = 侧滑返回）。 */
+/** 二级页：M1 起按 pageId 分发真实页面，其余保持占位；返回走统一 History 栈。 */
 export function SecondaryPage({ route }: SecondaryPageProps) {
   const isChat = route.path === "/chat";
+  if (route.pageId === "P12") {
+    return <ProviderPage parentTab={route.parentTab} />;
+  }
   return (
     <section
       className="secondary-page"

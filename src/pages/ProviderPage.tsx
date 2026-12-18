@@ -1,0 +1,613 @@
+// P12 模型服务页（S2 2L：N1A N2A N3A N4A N5B N6A N7A）。
+// 打开页面零请求零 Token：只读本地 DB（服务商/设置），测试连接是用户主动动作。
+import { useCallback, useEffect, useMemo, useState } from "react";
+import { Icon } from "../components/Icon";
+import { PageHeader } from "../components/ShellParts";
+import { PROVIDER_PRESETS, presetById, type ProviderPreset } from "../data/providerPresets";
+import {
+  api,
+  DEFAULT_BUDGET,
+  SETTING_KEYS,
+  type FriendBrief,
+  type ProviderInput,
+  type ProviderView,
+  type TestResult,
+} from "../lib/api";
+import { goBack, navigate, type TabKey } from "../lib/router";
+
+type LoadState = "loading" | "ready" | "error";
+
+interface Draft {
+  id: string | null;
+  name: string;
+  presetId: string | null;
+  baseUrl: string;
+  model: string;
+  contextWindow: string;
+  apiKey: string;
+  clearKey: boolean;
+  allowPrivateHttp: boolean;
+}
+
+function emptyDraft(): Draft {
+  return {
+    id: null,
+    name: "",
+    presetId: null,
+    baseUrl: "",
+    model: "",
+    contextWindow: "",
+    apiKey: "",
+    clearKey: false,
+    allowPrivateHttp: false,
+  };
+}
+
+function draftFromPreset(p: ProviderPreset): Draft {
+  return {
+    ...emptyDraft(),
+    name: p.name,
+    presetId: p.id,
+    baseUrl: p.baseUrl,
+    model: p.defaultModel,
+    allowPrivateHttp: Boolean(p.privateHttp),
+  };
+}
+
+function draftFromProvider(p: ProviderView): Draft {
+  return {
+    id: p.id,
+    name: p.name,
+    presetId: p.presetId,
+    baseUrl: p.baseUrl,
+    model: p.model ?? "",
+    contextWindow: p.contextWindow != null ? String(p.contextWindow) : "",
+    apiKey: "",
+    clearKey: false,
+    allowPrivateHttp: p.allowPrivateHttp,
+  };
+}
+
+/** 私网 http 判定（与 Rust 同口径的提示用前端近似：localhost / 内网 IP / .local）。 */
+function looksPrivateHttp(baseUrl: string): boolean {
+  try {
+    const u = new URL(baseUrl.trim());
+    if (u.protocol !== "http:") return false;
+    const h = u.hostname.toLowerCase();
+    return (
+      h === "localhost" ||
+      h.endsWith(".local") ||
+      h.endsWith(".lan") ||
+      /^127\./.test(h) ||
+      /^10\./.test(h) ||
+      /^192\.168\./.test(h) ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(h)
+    );
+  } catch {
+    return false;
+  }
+}
+
+function isPrivateCandidate(baseUrl: string, presetId: string | null): boolean {
+  return looksPrivateHttp(baseUrl) || Boolean(presetId && presetById(presetId)?.privateHttp);
+}
+
+interface ProviderPageProps {
+  parentTab: TabKey;
+}
+
+export function ProviderPage({ parentTab }: ProviderPageProps) {
+  const [state, setState] = useState<LoadState>("loading");
+  const [providers, setProviders] = useState<ProviderView[]>([]);
+  const [unbound, setUnbound] = useState<FriendBrief[]>([]);
+  const [draft, setDraft] = useState<Draft | null>(null);
+  const [draftPicking, setDraftPicking] = useState(false);
+  const [probe, setProbe] = useState<TestResult | null>(null);
+  const [probing, setProbing] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [deleting, setDeleting] = useState<ProviderView | null>(null);
+  const [deleteTargets, setDeleteTargets] = useState<FriendBrief[] | null>(null);
+  const [budget, setBudget] = useState({ ...DEFAULT_BUDGET });
+  const [budgetSaved, setBudgetSaved] = useState(false);
+
+  const reload = useCallback(async () => {
+    setState("loading");
+    try {
+      const [list, un, s1, s2, s3, s4] = await Promise.all([
+        api.providerList(),
+        api.friendsUnbound(),
+        api.settingGet(SETTING_KEYS.maxOutputTokens),
+        api.settingGet(SETTING_KEYS.dailyWarnTokens),
+        api.settingGet(SETTING_KEYS.compressPct),
+        api.settingGet(SETTING_KEYS.summaryMode),
+      ]);
+      setProviders(list);
+      setUnbound(un);
+      setBudget({
+        maxOutputTokens: s1 ?? DEFAULT_BUDGET.maxOutputTokens,
+        dailyWarnTokens: s2 ?? DEFAULT_BUDGET.dailyWarnTokens,
+        compressPct: s3 ?? DEFAULT_BUDGET.compressPct,
+        summaryMode: s4 ?? DEFAULT_BUDGET.summaryMode,
+      });
+      setState("ready");
+    } catch {
+      setState("error");
+    }
+  }, []);
+
+  useEffect(() => {
+    void reload();
+  }, [reload]);
+
+  const startAdd = () => {
+    setProbe(null);
+    setSaveError(null);
+    setDraftPicking(true);
+    setDraft(emptyDraft());
+  };
+
+  const pickPreset = (p: ProviderPreset) => {
+    setDraft(draftFromPreset(p));
+    setDraftPicking(false);
+    setProbe(null);
+    setSaveError(null);
+  };
+
+  const startEdit = (p: ProviderView) => {
+    setProbe(null);
+    setSaveError(null);
+    setDraftPicking(false);
+    setDraft(draftFromProvider(p));
+  };
+
+  const runProbe = async () => {
+    if (!draft) return;
+    setProbing(true);
+    setProbe(null);
+    try {
+      let result: TestResult;
+      if (draft.id && !draft.apiKey) {
+        // 编辑且未重填 Key：用 Keystore 里的 Key 测试（同时刷新连接状态）
+        result = await api.providerTest(draft.id);
+      } else {
+        result = await api.providerProbe(draft.baseUrl, draft.apiKey || null, draft.allowPrivateHttp);
+      }
+      setProbe(result);
+      if (result.ok) {
+        setDraft((d) => {
+          if (!d) return d;
+          const next = { ...d };
+          // 模型：保留手填；列表里没有当前值时补默认
+          const ids = result.models.map((m) => m.id);
+          if (!next.model && ids.length > 0) {
+            const fallback = presetById(d.presetId ?? "")?.defaultModel;
+            next.model = fallback && ids.includes(fallback) ? fallback : ids[0];
+          }
+          // 上下文窗口：只在服务商标注时自动填，未知留空由用户填（禁止猜测）
+          const chosen = result.models.find((m) => m.id === next.model);
+          if (chosen && chosen.contextWindow != null && !next.contextWindow) {
+            next.contextWindow = String(chosen.contextWindow);
+          }
+          return next;
+        });
+      }
+    } catch {
+      setProbe({
+        ok: false,
+        latencyMs: 0,
+        errorKind: "unknown",
+        errorDetail: "测试连接失败，请稍后重试",
+        models: [],
+      });
+    } finally {
+      setProbing(false);
+    }
+  };
+
+  const save = async () => {
+    if (!draft) return;
+    setSaveError(null);
+    const name = draft.name.trim();
+    if (!name) {
+      setSaveError("请填写服务商名称");
+      return;
+    }
+    if (!draft.baseUrl.trim()) {
+      setSaveError("请填写接口地址 baseUrl");
+      return;
+    }
+    const input: ProviderInput = {
+      id: draft.id,
+      name,
+      presetId: draft.presetId,
+      baseUrl: draft.baseUrl.trim(),
+      model: draft.model.trim() || null,
+      contextWindow: draft.contextWindow.trim() ? Number(draft.contextWindow.trim()) : null,
+      allowPrivateHttp: draft.allowPrivateHttp,
+      apiKey: draft.clearKey ? "" : draft.apiKey ? draft.apiKey : null,
+    };
+    try {
+      await api.providerSave(input);
+      setDraft(null);
+      await reload();
+    } catch (e) {
+      setSaveError(String(e));
+    }
+  };
+
+  const askDelete = async (p: ProviderView) => {
+    setDeleting(p);
+    try {
+      setDeleteTargets(await api.providerUsage(p.id));
+    } catch {
+      setDeleteTargets([]);
+    }
+  };
+
+  const confirmDelete = async () => {
+    if (!deleting) return;
+    try {
+      await api.providerDelete(deleting.id);
+    } catch {
+      /* 重复删除忽略 */
+    }
+    setDeleting(null);
+    setDeleteTargets(null);
+    await reload();
+  };
+
+  const saveBudget = async () => {
+    await Promise.all([
+      api.settingSet(SETTING_KEYS.maxOutputTokens, budget.maxOutputTokens.trim() || DEFAULT_BUDGET.maxOutputTokens),
+      api.settingSet(SETTING_KEYS.dailyWarnTokens, budget.dailyWarnTokens.trim() || DEFAULT_BUDGET.dailyWarnTokens),
+      api.settingSet(SETTING_KEYS.compressPct, budget.compressPct.trim() || DEFAULT_BUDGET.compressPct),
+      api.settingSet(SETTING_KEYS.summaryMode, budget.summaryMode),
+    ]);
+    setBudgetSaved(true);
+  };
+
+  const modelOptions = useMemo(() => {
+    const base = presetById(draft?.presetId ?? "")?.models ?? [];
+    const probed = probe?.ok ? probe.models.map((m) => m.id) : [];
+    return Array.from(new Set([...probed, ...base].filter(Boolean)));
+  }, [draft?.presetId, probe]);
+
+  return (
+    <section className="secondary-page" data-testid="secondary-P12" data-page-id="P12" aria-label="模型服务">
+      <PageHeader
+        title="模型服务"
+        onBack={() => goBack(parentTab)}
+        testId="secondary-header-P12"
+        right={
+          <button type="button" className="icon-button" aria-label="添加服务商" onClick={startAdd} data-testid="p12-add">
+            <Icon name="plus" size={22} />
+          </button>
+        }
+      />
+      <div className="page-scroll" data-testid="secondary-scroll-P12">
+        <div className="notice-card" data-testid="p12-n5b-notice">
+          <Icon name="info" size={16} />
+          <span>没有全局默认模型：每位朋友单独绑定服务商与模型，未绑定的朋友发送前会先提示绑定。</span>
+        </div>
+
+        {unbound.length > 0 ? (
+          <div className="notice-card notice-card--warn" data-testid="p12-unbound-hint">
+            <Icon name="user" size={16} />
+            <span>
+              还有 {unbound.length} 位朋友未绑定模型：{unbound.map((f) => f.name).join("、")}
+            </span>
+            <button type="button" className="ghost-button ghost-button--sm" onClick={() => navigate("/contacts")} data-testid="p12-unbound-go">
+              去绑定
+            </button>
+          </div>
+        ) : null}
+
+        {state === "loading" ? (
+          <div className="skeleton-list" data-testid="p12-loading" aria-label="加载中">
+            {[0, 1, 2].map((i) => (
+              <div className="skeleton-row" key={i} />
+            ))}
+          </div>
+        ) : null}
+
+        {state === "error" ? (
+          <div className="state-card" data-testid="p12-error">
+            <p>加载失败，请重试</p>
+            <button type="button" className="ghost-button" onClick={() => void reload()}>
+              重试
+            </button>
+          </div>
+        ) : null}
+
+        {state === "ready" && providers.length === 0 ? (
+          <div className="state-card" data-testid="p12-empty">
+            <Icon name="server" size={28} />
+            <p>还没有模型服务商</p>
+            <p className="state-card__hint">添加服务商后，朋友就能绑定模型开始聊天</p>
+            <button type="button" className="primary-button" onClick={startAdd} data-testid="p12-empty-add">
+              添加服务商
+            </button>
+          </div>
+        ) : null}
+
+        {state === "ready" && providers.length > 0 ? (
+          <div className="provider-list" data-testid="p12-list">
+            {providers.map((p) => (
+              <button
+                type="button"
+                key={p.id}
+                className="provider-row"
+                onClick={() => startEdit(p)}
+                data-testid={`p12-provider-${p.id}`}
+              >
+                <span className={`status-dot status-dot--${p.lastTest ? (p.lastTest.ok ? "ok" : "fail") : "idle"}`} />
+                <span className="provider-row__text">
+                  <span className="provider-row__name">{p.name}</span>
+                  <span className="provider-row__meta">
+                    {p.model || "未选模型"}
+                    {p.lastTest
+                      ? ` · ${p.lastTest.ok ? `${p.lastTest.latencyMs}ms` : p.lastTest.errorKind ?? "连接失败"}`
+                      : " · 未测试"}
+                  </span>
+                </span>
+                <Icon name="chevron-right" size={18} className="entry-row__chevron" />
+              </button>
+            ))}
+          </div>
+        ) : null}
+
+        {state === "ready" ? (
+          <section className="budget-card" data-testid="p12-budget">
+            <h2 className="section-title">Token 预算</h2>
+            <label className="field">
+              <span className="field__label">单轮回复上限（Token）</span>
+              <input
+                className="field__input"
+                type="number"
+                inputMode="numeric"
+                min={1}
+                value={budget.maxOutputTokens}
+                onChange={(e) => setBudget({ ...budget, maxOutputTokens: e.target.value })}
+                data-testid="p12-budget-max-output"
+              />
+            </label>
+            <label className="field">
+              <span className="field__label">每日用量提醒阈值（Token）</span>
+              <input
+                className="field__input"
+                type="number"
+                inputMode="numeric"
+                min={1}
+                value={budget.dailyWarnTokens}
+                onChange={(e) => setBudget({ ...budget, dailyWarnTokens: e.target.value })}
+                data-testid="p12-budget-daily-warn"
+              />
+            </label>
+            <label className="field">
+              <span className="field__label">上下文自动压缩阈值（%）</span>
+              <input
+                className="field__input"
+                type="number"
+                inputMode="numeric"
+                min={50}
+                max={95}
+                value={budget.compressPct}
+                onChange={(e) => setBudget({ ...budget, compressPct: e.target.value })}
+                data-testid="p12-budget-compress"
+              />
+            </label>
+
+            <h2 className="section-title">摘要方式（滚动摘要）</h2>
+            <label className="radio-row" data-testid="p12-summary-local">
+              <input
+                type="radio"
+                name="summary-mode"
+                checked={budget.summaryMode === "local"}
+                onChange={() => setBudget({ ...budget, summaryMode: "local" })}
+              />
+              <span>
+                本地抽取（默认）：零 Token、即时生成；摘要是关键词拼接，连贯性一般。
+              </span>
+            </label>
+            <label className="radio-row" data-testid="p12-summary-llm">
+              <input
+                type="radio"
+                name="summary-mode"
+                checked={budget.summaryMode === "llm"}
+                onChange={() => setBudget({ ...budget, summaryMode: "llm" })}
+              />
+              <span>
+                LLM 摘要：连贯准确；每约 50 轮多一次调用（用该朋友绑定的模型，计入用量，约 200–500 Token/次）。切换只影响之后生成的摘要。
+              </span>
+            </label>
+
+            <button type="button" className="primary-button" onClick={() => void saveBudget()} data-testid="p12-budget-save">
+              保存预算设置
+            </button>
+            {budgetSaved ? <p className="form-ok" data-testid="p12-budget-saved">已保存</p> : null}
+          </section>
+        ) : null}
+      </div>
+
+      {draftPicking && draft ? (
+        <div className="sheet-mask" data-testid="p12-preset-sheet">
+          <div className="sheet">
+            <h2 className="sheet__title">选择服务商模板</h2>
+            <div className="preset-grid">
+              {PROVIDER_PRESETS.map((p) => (
+                <button
+                  type="button"
+                  key={p.id}
+                  className="preset-chip"
+                  onClick={() => pickPreset(p)}
+                  data-testid={`p12-preset-${p.id}`}
+                >
+                  {p.name}
+                </button>
+              ))}
+            </div>
+            <button type="button" className="ghost-button" onClick={() => setDraftPicking(false)}>
+              取消
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {draft && !draftPicking ? (
+        <div className="sheet-mask" data-testid="p12-editor">
+          <div className="sheet sheet--tall">
+            <h2 className="sheet__title">{draft.id ? "编辑服务商" : "添加服务商"}</h2>
+            <label className="field">
+              <span className="field__label">名称</span>
+              <input
+                className="field__input"
+                value={draft.name}
+                onChange={(e) => setDraft({ ...draft, name: e.target.value })}
+                data-testid="p12-input-name"
+              />
+            </label>
+            <label className="field">
+              <span className="field__label">接口地址 baseUrl</span>
+              <input
+                className="field__input"
+                value={draft.baseUrl}
+                placeholder="https://api.example.com/v1"
+                onChange={(e) => setDraft({ ...draft, baseUrl: e.target.value })}
+                data-testid="p12-input-baseurl"
+              />
+            </label>
+            <label className="field">
+              <span className="field__label">API Key（只进系统密钥库，永不回显明文）</span>
+              <div className="field__row">
+                <input
+                  className="field__input"
+                  type={draft.clearKey ? "text" : "password"}
+                  value={draft.clearKey ? "" : draft.apiKey}
+                  placeholder={draft.id ? "已保存（不回显）；留空则不修改" : "sk-..."}
+                  onChange={(e) => setDraft({ ...draft, apiKey: e.target.value, clearKey: false })}
+                  data-testid="p12-input-key"
+                />
+                {draft.id ? (
+                  <button
+                    type="button"
+                    className="ghost-button ghost-button--sm"
+                    onClick={() => setDraft({ ...draft, clearKey: true, apiKey: "" })}
+                    data-testid="p12-key-clear"
+                  >
+                    清除
+                  </button>
+                ) : null}
+              </div>
+            </label>
+
+            {isPrivateCandidate(draft.baseUrl, draft.presetId) ? (
+              <label className="check-row" data-testid="p12-allow-private">
+                <input
+                  type="checkbox"
+                  checked={draft.allowPrivateHttp}
+                  onChange={(e) => setDraft({ ...draft, allowPrivateHttp: e.target.checked })}
+                />
+                <span>
+                  允许局域网 http 明文连接（仅 Ollama 等本地服务）：明文传输可被局域网窃听，确认在可信网络使用。其他地址一律强制 https。
+                </span>
+              </label>
+            ) : null}
+
+            <label className="field">
+              <span className="field__label">模型（可下拉选择或手动输入）</span>
+              <input
+                className="field__input"
+                list="p12-model-options"
+                value={draft.model}
+                onChange={(e) => {
+                  const model = e.target.value;
+                  setDraft((d) => {
+                    if (!d) return d;
+                    const chosen = probe?.models.find((m) => m.id === model);
+                    const cw = chosen?.contextWindow != null ? String(chosen.contextWindow) : d.contextWindow;
+                    return { ...d, model, contextWindow: cw };
+                  });
+                }}
+                data-testid="p12-input-model"
+              />
+              <datalist id="p12-model-options">
+                {modelOptions.map((m) => (
+                  <option key={m} value={m} />
+                ))}
+              </datalist>
+            </label>
+            <label className="field">
+              <span className="field__label">上下文窗口（服务商标注才自动填，未知请手动填写）</span>
+              <input
+                className="field__input"
+                type="number"
+                inputMode="numeric"
+                min={1}
+                value={draft.contextWindow}
+                placeholder="例如 131072"
+                onChange={(e) => setDraft({ ...draft, contextWindow: e.target.value })}
+                data-testid="p12-input-window"
+              />
+            </label>
+
+            <div className="form-actions">
+              <button type="button" className="ghost-button" onClick={() => void runProbe()} disabled={probing} data-testid="p12-test">
+                {probing ? "测试中…" : "测试连接"}
+              </button>
+              <button type="button" className="primary-button" onClick={() => void save()} data-testid="p12-save">
+                保存
+              </button>
+            </div>
+
+            {probe ? (
+              <div className={`form-result ${probe.ok ? "form-ok" : "form-error"}`} data-testid="p12-test-result">
+                {probe.ok
+                  ? `连接成功 · ${probe.latencyMs}ms · ${probe.models.length} 个模型`
+                  : probe.errorDetail ?? "连接失败"}
+              </div>
+            ) : null}
+            {saveError ? (
+              <div className="form-error" data-testid="p12-save-error">
+                {saveError}
+              </div>
+            ) : null}
+
+            <div className="form-actions">
+              <button type="button" className="ghost-button" onClick={() => setDraft(null)} data-testid="p12-editor-cancel">
+                取消
+              </button>
+              {draft.id ? (
+                <button type="button" className="danger-button" onClick={() => void askDelete(providers.find((p) => p.id === draft.id)!)} data-testid="p12-delete">
+                  删除服务商
+                </button>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {deleting ? (
+        <div className="sheet-mask" data-testid="p12-delete-dialog">
+          <div className="sheet">
+            <h2 className="sheet__title">删除服务商？</h2>
+            {deleteTargets && deleteTargets.length > 0 ? (
+              <p className="form-error" data-testid="p12-delete-affected">
+                以下 {deleteTargets.length} 位朋友正在使用它，删除后需要重新绑定：{deleteTargets.map((f) => f.name).join("、")}
+              </p>
+            ) : (
+              <p data-testid="p12-delete-safe">当前没有朋友在使用它。</p>
+            )}
+            <div className="form-actions">
+              <button type="button" className="ghost-button" onClick={() => { setDeleting(null); setDeleteTargets(null); }}>
+                取消
+              </button>
+              <button type="button" className="danger-button" onClick={() => void confirmDelete()} data-testid="p12-delete-confirm">
+                确认删除
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </section>
+  );
+}

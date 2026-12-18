@@ -464,6 +464,7 @@ fn chinese_fts_trigram_and_short_query_like_fallback() {
     // 2 字与 1 字走 LIKE 兜底
     let hits2 = search_messages(db.conn(), &rain, "天气", 20).unwrap();
     assert_eq!(hits2.len(), 2, "「天气」应命中 m1+m2：{hits2:?}");
+    assert!(hits2.iter().any(|h| h.id == m2), "m2 应在命中里");
     let hits1 = search_messages(db.conn(), &rain, "天", 20).unwrap();
     assert_eq!(hits1.len(), 2, "单字「天」应命中 m1+m2：{hits1:?}");
 
@@ -543,6 +544,70 @@ fn model_binding_json_roundtrip_and_legacy_provider_id() {
     assert!(parse_model_binding(None).is_none());
     assert!(parse_model_binding(Some("")).is_none());
     assert!(parse_model_binding(Some("{坏 JSON")).is_none());
+}
+
+#[test]
+fn provider_crud_and_delete_hint_friend_binding() {
+    use xuyu_engine::db::ops::{
+        friends_using_provider, get_provider, insert_provider, list_providers,
+        set_friend_model_binding, soft_delete_provider, update_provider, Provider,
+    };
+
+    let dir = tempdir().unwrap();
+    let mut db = Database::open_in_memory().unwrap();
+    db.migrate(dir.path()).unwrap();
+
+    let now = now_ms();
+    let p = Provider {
+        id: "prov-1".into(),
+        name: "DeepSeek".into(),
+        preset_id: Some("deepseek".into()),
+        base_url: "https://api.deepseek.com/v1".into(),
+        key_ref: Some("provider:prov-1".into()),
+        model: Some("deepseek-chat".into()),
+        context_window: Some(65536),
+        enabled: true,
+        sort_order: 0,
+        meta: "{}".into(),
+        created_at: now,
+        updated_at: now,
+    };
+    insert_provider(db.conn(), &p).unwrap();
+
+    let got = get_provider(db.conn(), "prov-1").unwrap().unwrap();
+    assert_eq!(got.key_ref.as_deref(), Some("provider:prov-1"));
+    assert_eq!(list_providers(db.conn()).unwrap().len(), 1);
+
+    let mut updated = got.clone();
+    updated.model = Some("deepseek-reasoner".into());
+    updated.updated_at = now + 1;
+    assert_eq!(update_provider(db.conn(), &updated).unwrap(), 1);
+    assert_eq!(
+        get_provider(db.conn(), "prov-1").unwrap().unwrap().model,
+        Some("deepseek-reasoner".into())
+    );
+
+    // 删除提示：两位朋友分别用 JSON 绑定与遗留裸 id 绑定
+    let f1 = seed_friend(&db, "BindJson");
+    let f2 = seed_friend(&db, "BindLegacy");
+    let f3 = seed_friend(&db, "BindOther");
+    set_friend_model_binding(
+        db.conn(),
+        &f1,
+        Some(r#"{"provider_id":"prov-1","model":"m1","context_window":null}"#),
+        now,
+    )
+    .unwrap();
+    set_friend_model_binding(db.conn(), &f2, Some("prov-1"), now).unwrap();
+    set_friend_model_binding(db.conn(), &f3, Some("prov-2"), now).unwrap();
+
+    let users = friends_using_provider(db.conn(), "prov-1").unwrap();
+    let names: Vec<_> = users.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, vec!["BindJson", "BindLegacy"], "删除提示应含两种绑定写法");
+
+    assert_eq!(soft_delete_provider(db.conn(), "prov-1", now + 2).unwrap(), 1);
+    assert!(get_provider(db.conn(), "prov-1").unwrap().is_none());
+    assert!(list_providers(db.conn()).unwrap().is_empty());
 }
 
 #[test]

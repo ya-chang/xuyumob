@@ -1,0 +1,178 @@
+import { render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { ProviderPage } from "./ProviderPage";
+
+const mocks = vi.hoisted(() => ({
+  providerList: vi.fn(),
+  providerSave: vi.fn(),
+  providerUsage: vi.fn(),
+  providerDelete: vi.fn(),
+  providerTest: vi.fn(),
+  providerModels: vi.fn(),
+  providerProbe: vi.fn(),
+  friendBindModel: vi.fn(),
+  friendsUnbound: vi.fn(),
+  settingGet: vi.fn(),
+  settingSet: vi.fn(),
+}));
+
+vi.mock("../lib/api", async (importOriginal) => {
+  const orig = await importOriginal<typeof import("../lib/api")>();
+  return {
+    ...orig,
+    api: mocks,
+  };
+});
+
+const KEY_STATUS = { keyRef: "provider:p1", exists: true, masked: "sk-…abcd", backend: "fileVault" };
+
+function provider(id: string, name: string, extra: Record<string, unknown> = {}) {
+  return {
+    id,
+    name,
+    presetId: "deepseek",
+    baseUrl: "https://api.deepseek.com/v1",
+    keyStatus: KEY_STATUS,
+    model: "deepseek-chat",
+    contextWindow: 65536,
+    enabled: true,
+    sortOrder: 0,
+    allowPrivateHttp: false,
+    lastTest: null,
+    createdAt: 1,
+    updatedAt: 1,
+    ...extra,
+  };
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  mocks.providerList.mockResolvedValue([]);
+  mocks.friendsUnbound.mockResolvedValue([]);
+  mocks.settingGet.mockResolvedValue(null);
+  mocks.settingSet.mockResolvedValue(undefined);
+  mocks.providerSave.mockResolvedValue(provider("p-new", "New"));
+  mocks.providerUsage.mockResolvedValue([]);
+  mocks.providerDelete.mockResolvedValue(undefined);
+  mocks.providerProbe.mockResolvedValue({ ok: true, latencyMs: 120, errorKind: null, errorDetail: null, models: [{ id: "deepseek-chat", contextWindow: 65536 }] });
+  mocks.providerTest.mockResolvedValue({ ok: true, latencyMs: 90, errorKind: null, errorDetail: null, models: [] });
+});
+
+describe("P12 模型服务页", () => {
+  it("空状态显示添加引导；N5B 说明与未绑定提示可见", async () => {
+    mocks.friendsUnbound.mockResolvedValue([{ id: "f1", name: "小雨", remark: null }]);
+    render(<ProviderPage parentTab="me" />);
+    await screen.findByTestId("p12-empty");
+    expect(screen.getByTestId("p12-n5b-notice").textContent).toContain("没有全局默认模型");
+    expect(screen.getByTestId("p12-unbound-hint").textContent).toContain("小雨");
+    // 点添加弹出模板选择
+    await userEvent.click(screen.getByTestId("p12-empty-add"));
+    expect(screen.getByTestId("p12-preset-deepseek")).toBeTruthy();
+  });
+
+  it("列表渲染连接状态与模型；点击进编辑", async () => {
+    mocks.providerList.mockResolvedValue([
+      provider("p1", "DeepSeek", { lastTest: { ok: true, latencyMs: 88, atMs: 1, errorKind: null, errorDetail: null, modelCount: 4 } }),
+      provider("p2", "Ollama", { presetId: "ollama", baseUrl: "http://localhost:11434/v1", allowPrivateHttp: true, model: null, lastTest: { ok: false, latencyMs: 0, atMs: 1, errorKind: "timeout", errorDetail: "超时：…", modelCount: 0 } }),
+    ]);
+    render(<ProviderPage parentTab="me" />);
+    await screen.findByTestId("p12-list");
+    const row1 = screen.getByTestId("p12-provider-p1");
+    expect(row1.textContent).toContain("DeepSeek");
+    expect(row1.textContent).toContain("88ms");
+    const row2 = screen.getByTestId("p12-provider-p2");
+    expect(row2.textContent).toContain("未选模型");
+    expect(row2.textContent).toContain("timeout");
+    await userEvent.click(row1);
+    expect(screen.getByTestId("p12-editor")).toBeTruthy();
+    // 编辑模式：Key 不回显明文（占位提示 + 空值）
+    const keyInput = screen.getByTestId("p12-input-key") as HTMLInputElement;
+    expect(keyInput.type).toBe("password");
+    expect(keyInput.value).toBe("");
+  });
+
+  it("测试连接四类错误文案逐一呈现（鉴权/限流/超时/地址）", async () => {
+    render(<ProviderPage parentTab="me" />);
+    await screen.findByTestId("p12-empty");
+    await userEvent.click(screen.getByTestId("p12-empty-add"));
+    await userEvent.click(screen.getByTestId("p12-preset-custom"));
+
+    const cases: Array<[string, string]> = [
+      ["auth", "鉴权失败"],
+      ["rateLimited", "限流"],
+      ["timeout", "超时"],
+      ["address", "地址错误"],
+    ];
+    for (const [kind, text] of cases) {
+      mocks.providerProbe.mockResolvedValueOnce({
+        ok: false,
+        latencyMs: 0,
+        errorKind: kind,
+        errorDetail: `${text}：详情`,
+        models: [],
+      });
+      await userEvent.click(screen.getByTestId("p12-test"));
+      await screen.findByText(new RegExp(text));
+    }
+  });
+
+  it("保存时 Key 只传一次；窗口未知留空不猜测", async () => {
+    mocks.providerProbe.mockResolvedValue({
+      ok: true,
+      latencyMs: 50,
+      errorKind: null,
+      errorDetail: null,
+      models: [{ id: "m-no-window", contextWindow: null }],
+    });
+    render(<ProviderPage parentTab="me" />);
+    await screen.findByTestId("p12-empty");
+    await userEvent.click(screen.getByTestId("p12-empty-add"));
+    await userEvent.click(screen.getByTestId("p12-preset-custom"));
+    await userEvent.type(screen.getByTestId("p12-input-name"), "MyHub");
+    await userEvent.type(screen.getByTestId("p12-input-baseurl"), "https://hub.example.com/v1");
+    await userEvent.type(screen.getByTestId("p12-input-key"), "sk-secret-key-123456789012");
+    await userEvent.type(screen.getByTestId("p12-input-model"), "m-no-window");
+    await userEvent.click(screen.getByTestId("p12-test"));
+    await screen.findByTestId("p12-test-result");
+    // 服务商标注缺失 → 窗口留空
+    expect((screen.getByTestId("p12-input-window") as HTMLInputElement).value).toBe("");
+    await userEvent.click(screen.getByTestId("p12-save"));
+    await waitFor(() => expect(mocks.providerSave).toHaveBeenCalledTimes(1));
+    const input = mocks.providerSave.mock.calls[0][0];
+    expect(input.apiKey).toBe("sk-secret-key-123456789012");
+    expect(input.contextWindow).toBeNull();
+  });
+
+  it("删除前提示受影响朋友并可确认删除", async () => {
+    mocks.providerList.mockResolvedValue([provider("p1", "DeepSeek")]);
+    mocks.providerUsage.mockResolvedValue([{ id: "f1", name: "小雨", remark: null }]);
+    render(<ProviderPage parentTab="me" />);
+    await screen.findByTestId("p12-list");
+    await userEvent.click(screen.getByTestId("p12-provider-p1"));
+    await userEvent.click(screen.getByTestId("p12-delete"));
+    const affected = await screen.findByTestId("p12-delete-affected");
+    expect(affected.textContent).toContain("小雨");
+    await userEvent.click(screen.getByTestId("p12-delete-confirm"));
+    await waitFor(() => expect(mocks.providerDelete).toHaveBeenCalledWith("p1"));
+  });
+
+  it("Ollama 私网 http 需显式勾选；预算与摘要设置可保存", async () => {
+    render(<ProviderPage parentTab="me" />);
+    await screen.findByTestId("p12-empty");
+    await userEvent.click(screen.getByTestId("p12-empty-add"));
+    await userEvent.click(screen.getByTestId("p12-preset-ollama"));
+    const check = screen.getByTestId("p12-allow-private").querySelector("input") as HTMLInputElement;
+    expect(check.checked).toBe(true); // Ollama 预设默认勾选并明示风险
+    expect(screen.getByTestId("p12-allow-private").textContent).toContain("明文");
+
+    await userEvent.click(screen.getByTestId("p12-editor-cancel"));
+    // Token 预算区：修改并保存
+    await userEvent.type(screen.getByTestId("p12-budget-max-output"), "0");
+    await userEvent.click(screen.getByTestId("p12-budget-save"));
+    await waitFor(() => expect(mocks.settingSet).toHaveBeenCalled());
+    const keys = mocks.settingSet.mock.calls.map((c) => c[0]);
+    expect(keys).toContain("token.budget.max_output_tokens");
+    expect(keys).toContain("chat.summary_mode");
+  });
+});
