@@ -1,0 +1,282 @@
+    Updating `rsproxy-sparse` index
+     Locking 406 packages to highest compatible versions
+      Adding target-lexicon v0.13.5 (available: v0.13.6)
+ Downloading crates ...
+  Downloaded android_system_properties v0.1.7 (registry `rsproxy-sparse`)
+  Downloaded bytemuck v1.25.2 (registry `rsproxy-sparse`)
+  Downloaded cpufeatures v0.3.2 (registry `rsproxy-sparse`)
+  Downloaded combine v4.6.10 (registry `rsproxy-sparse`)
+  Downloaded hybrid-array v0.4.16 (registry `rsproxy-sparse`)
+  Downloaded iana-time-zone v0.1.65 (registry `rsproxy-sparse`)
+  Downloaded block-buffer v0.12.2 (registry `rsproxy-sparse`)
+  Downloaded cesu8 v1.1.0 (registry `rsproxy-sparse`)
+  Downloaded jni-sys v0.3.1 (registry `rsproxy-sparse`)
+  Downloaded hyper v1.13.1 (registry `rsproxy-sparse`)
+  Downloaded ndk-context v0.1.1 (registry `rsproxy-sparse`)
+  Downloaded jni v0.21.1 (registry `rsproxy-sparse`)
+  Downloaded tao-macros v0.1.4 (registry `rsproxy-sparse`)
+  Downloaded serde v1.0.230 (registry `rsproxy-sparse`)
+  Downloaded jiff-core v1.1.1 (registry `rsproxy-sparse`)
+  Downloaded thiserror v1.0.69 (registry `rsproxy-sparse`)
+  Downloaded windows-sys v0.45.0 (registry `rsproxy-sparse`)
+  Downloaded windows_x86_64_gnu v0.42.2 (registry `rsproxy-sparse`)
+  Downloaded serde_core v1.0.230 (registry `rsproxy-sparse`)
+  Downloaded ndk v0.9.0 (registry `rsproxy-sparse`)
+  Downloaded hyper-util v0.1.22 (registry `rsproxy-sparse`)
+  Downloaded num_enum v0.7.6 (registry `rsproxy-sparse`)
+  Downloaded jni-sys v0.4.1 (registry `rsproxy-sparse`)
+  Downloaded unicode-segmentation v1.14.0 (registry `rsproxy-sparse`)
+  Downloaded windows-targets v0.42.2 (registry `rsproxy-sparse`)
+  Downloaded proc-macro-crate v3.5.0 (registry `rsproxy-sparse`)
+  Downloaded serde_derive v1.0.230 (registry `rsproxy-sparse`)
+  Downloaded thiserror-impl v1.0.69 (registry `rsproxy-sparse`)
+  Downloaded ndk-sys v0.6.0+11769913 (registry `rsproxy-sparse`)
+  Downloaded toml_edit v0.25.21+spec-1.1.0 (registry `rsproxy-sparse`)
+  Downloaded jiff v1.1.1 (registry `rsproxy-sparse`)
+  Downloaded num_enum_derive v0.7.6 (registry `rsproxy-sparse`)
+  Downloaded jni-sys-macros v0.4.1 (registry `rsproxy-sparse`)
+   Compiling proc-macro2 v1.0.107
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling serde_core v1.0.230
+   Compiling siphasher v1.0.4
+   Compiling phf_shared v0.14.0
+   Compiling fastrand v2.5.0
+   Compiling syn v3.0.10
+   Compiling syn v2.0.119
+   Compiling phf_generator v0.14.0
+   Compiling icu_normalizer_data v2.4.0
+   Compiling icu_properties_data v2.4.0
+   Compiling serde v1.0.230
+   Compiling libc v0.2.191
+   Compiling parking_lot_core v0.9.12
+   Compiling stable_deref_trait v1.2.1
+   Compiling synstructure v0.14.0
+   Compiling cfg-if v1.0.5
+   Compiling zmij v1.0.23
+   Compiling smallvec v1.16.6
+   Compiling memchr v2.8.4
+   Compiling phf_codegen v0.14.0
+   Compiling string_cache_codegen v0.11.2
+   Compiling winnow v1.0.5
+   Compiling web_atoms v0.3.0
+   Compiling zerofrom-derive v0.1.8
+   Compiling yoke-derive v0.8.4
+   Compiling serde_derive v1.0.230
+   Compiling zerovec-derive v0.11.7
+   Compiling displaydoc v0.2.7
+   Compiling phf_macros v0.14.0
+   Compiling zerofrom v0.1.8
+   Compiling yoke v0.8.4
+   Compiling zerovec v0.11.9
+   Compiling toml_parser v1.1.7+spec-1.1.0
+   Compiling toml_datetime v1.1.3+spec-1.1.0
+   Compiling typeid v1.0.3
+   Compiling thiserror v2.0.21
+   Compiling windows-link v0.2.1
+    Checking itoa v1.0.19
+   Compiling hashbrown v0.17.2
+   Compiling equivalent v1.0.3
+   Compiling time-core v0.1.9
+   Compiling num-conv v0.2.2
+   Compiling indexmap v2.14.2
+   Compiling tinystr v0.8.5
+    Checking bytes v1.12.2
+   Compiling thiserror-impl v2.0.21
+   Compiling writeable v0.6.4
+   Compiling strsim v0.11.1
+   Compiling utf_types v1.0.0
+   Compiling litemap v0.8.3
+   Compiling erased-serde v0.4.11
+   Compiling ident_case v1.0.1
+   Compiling darling_core v0.24.1
+   Compiling icu_locale_core v2.4.0
+   Compiling utf8_iter v1.1.0
+   Compiling potential_utf v0.1.6
+   Compiling zerotrie v0.2.5
+   Compiling derive_more-impl v2.1.1
+   Compiling cssparser-macros v0.7.1
+   Compiling icu_provider v2.4.0
+   Compiling icu_collections v2.4.0
+   Compiling scopeguard v1.2.0
+   Compiling new_debug_unreachable v1.0.6
+   Compiling anyhow v1.0.105
+   Compiling lock_api v0.4.14
+   Compiling phf v0.14.0
+   Compiling precomputed-hash v0.1.1
+   Compiling serde_json v1.0.157
+   Compiling getrandom v0.4.4
+   Compiling darling_macro v0.24.1
+   Compiling parking_lot v0.12.5
+   Compiling icu_properties v2.4.0
+   Compiling darling v0.24.1
+   Compiling icu_normalizer v2.4.0
+   Compiling serde_with_macros v3.25.0
+   Compiling semver v1.0.28
+   Compiling idna_adapter v1.2.2
+   Compiling string_cache v0.11.0
+   Compiling serde_spanned v1.1.3
+   Compiling percent-encoding v2.3.2
+   Compiling bitflags v2.13.2
+   Compiling dtoa v1.0.11
+    Checking log v0.4.35
+   Compiling toml_writer v1.2.0+spec-1.1.0
+   Compiling dtoa-short v0.3.5
+   Compiling form_urlencoded v1.2.3
+   Compiling toml v1.2.3+spec-1.1.0
+   Compiling uuid v1.29.3
+   Compiling idna v1.1.0
+   Compiling tendril v0.5.1
+   Compiling windows-sys v0.61.2
+   Compiling aho-corasick v1.1.5
+   Compiling alloc-no-stdlib v3.0.0
+   Compiling regex-syntax v0.8.12
+   Compiling camino v1.2.6
+   Compiling winapi-util v0.1.11
+   Compiling regex-automata v0.4.19
+   Compiling alloc-stdlib v0.3.0
+   Compiling url v2.5.9
+   Compiling cssparser v0.38.0
+   Compiling derive_more v2.1.1
+    Checking http v1.6.0
+   Compiling serde_derive_internals v0.29.1
+   Compiling servo_arc v0.5.0
+   Compiling deranged v0.5.9
+   Compiling rustc-hash v2.1.4
+    Checking pin-project-lite v0.2.19
+   Compiling web-time v1.1.0
+    Checking futures-core v0.3.34
+   Compiling fnv v1.0.7
+   Compiling cpufeatures v0.3.2
+   Compiling schemars v0.8.22
+   Compiling bit-vec v0.10.2
+   Compiling powerfmt v0.2.1
+   Compiling time v0.3.55
+   Compiling bit-set v0.11.1
+   Compiling cfb v0.14.0
+   Compiling selectors v0.41.0
+   Compiling schemars_derive v0.8.22
+   Compiling regex v1.13.2
+   Compiling brotli-decompressor v6.4.2
+   Compiling same-file v1.0.6
+   Compiling jsonptr v0.8.2
+   Compiling jni-sys-macros v0.4.1
+   Compiling quick-xml v0.42.0
+   Compiling cargo-platform v0.3.3
+   Compiling base64 v0.23.1
+   Compiling dunce v1.0.5
+   Compiling tauri-utils v2.11.0
+   Compiling dyn-clone v1.0.20
+   Compiling foldhash v0.2.0
+   Compiling jni-sys v0.3.1
+   Compiling plist v1.10.5
+   Compiling cargo_metadata v0.23.1
+    Checking jni-sys v0.4.1
+   Compiling brotli v9.1.5
+   Compiling json-patch v5.0.0
+   Compiling walkdir v2.5.1
+   Compiling urlpattern v0.6.0
+   Compiling serde-untagged v0.1.9
+   Compiling infer v0.22.0
+   Compiling serde_with v3.25.0
+   Compiling simd-adler32 v0.3.10
+   Compiling glob v0.3.4
+   Compiling ctor v1.0.14
+   Compiling thiserror v1.0.69
+   Compiling toml_edit v0.25.21+spec-1.1.0
+   Compiling time-macros v0.2.32
+   Compiling thiserror-impl v1.0.69
+    Checking mio v1.2.5
+    Checking socket2 v0.6.5
+   Compiling typenum v1.20.1
+   Compiling crc32fast v1.5.6
+   Compiling adler2 v2.0.1
+   Compiling rustversion v1.0.23
+    Checking hybrid-array v0.4.16
+    Checking tokio v1.54.1
+   Compiling proc-macro-crate v3.5.0
+   Compiling crossbeam-utils v0.8.23
+   Compiling version_check v0.9.5
+   Compiling cookie v0.18.3
+   Compiling num_enum_derive v0.7.6
+   Compiling miniz_oxide v0.9.1
+    Checking http-body v1.1.0
+    Checking combine v4.6.10
+    Checking futures-task v0.3.34
+    Checking slab v0.4.12
+   Compiling httparse v1.10.1
+   Compiling windows-link v0.101.0
+   Compiling shlex v2.0.1
+    Checking cesu8 v1.1.0
+    Checking raw-window-handle v0.6.2
+   Compiling find-msvc-tools v0.1.17
+    Checking jni v0.21.1
+   Compiling cc v1.13.0
+   Compiling windows-sys v0.101.0
+    Checking futures-util v0.3.34
+    Checking num_enum v0.7.6
+   Compiling flate2 v1.1.11
+    Checking block-buffer v0.12.2
+    Checking crypto-common v0.2.2
+   Compiling miniz_oxide v0.8.9
+    Checking ndk-sys v0.6.0+11769913
+   Compiling fdeflate v0.3.7
+    Checking sync_wrapper v1.0.3
+   Compiling rustc_version v0.4.1
+    Checking dpi v0.1.2
+   Compiling option-ext v0.2.0
+   Compiling const-oid v0.10.3
+    Checking tower-service v0.3.3
+    Checking try-lock v0.2.5
+    Checking once_cell v1.21.4
+   Compiling heck v0.5.0
+    Checking tracing-core v0.1.36
+    Checking digest v0.11.3
+    Checking want v0.3.2
+   Compiling dirs-sys v0.5.0
+   Compiling embed-resource v3.0.12
+    Checking ndk v0.9.0
+   Compiling png v0.18.1
+    Checking crossbeam-channel v0.5.17
+   Compiling tao-macros v0.1.4
+   Compiling byteorder v1.5.1
+   Compiling wry v0.58.2
+   Compiling tauri-runtime v2.13.0
+    Checking tower-layer v0.3.3
+    Checking atomic-waker v1.1.2
+    Checking hyper v1.13.1
+    Checking tower v0.5.3
+   Compiling ico v0.6.0
+    Checking sha2 v0.11.3
+   Compiling tauri-winres v0.3.7
+   Compiling dirs v7.0.0
+    Checking tracing v0.1.44
+    Checking futures-channel v0.3.34
+   Compiling cargo_toml v1.0.1
+   Compiling tauri-runtime-wry v2.13.0
+   Compiling getrandom v0.3.4
+    Checking ipnet v2.12.3
+    Checking ndk-context v0.1.1
+   Compiling static_vcruntime v3.0.0
+    Checking futures-sink v0.3.34
+    Checking tokio-util v0.7.20
+    Checking tao v0.38.0
+    Checking hyper-util v0.1.22
+    Checking tower-http v0.6.11
+    Checking http-body-util v0.1.5
+   Compiling serialize-to-javascript-impl v0.1.2
+    Checking reqwest v0.13.5
+    Checking serialize-to-javascript v0.1.2
+   Compiling serde_repr v0.1.21
+    Checking mime v0.3.18
+    Checking http-range v0.1.6
+   Compiling markup5ever v0.40.0
+   Compiling html5ever v0.40.1
+   Compiling dom_query v0.30.0
+   Compiling tauri-codegen v2.8.0
+   Compiling tauri-build v2.8.0
+   Compiling tauri v2.13.0
+   Compiling xuyumob v0.1.0 (<用户主目录>\Desktop\moli\xuyumob\src-tauri)
+   Compiling tauri-macros v2.8.0
+    Finished `dev` profile [unoptimized + debuginfo] target(s) in 20m 45s
+cargo_check_exit=0
