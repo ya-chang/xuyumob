@@ -1,0 +1,98 @@
+//! SQLite 数据层：打开/配置连接、迁移、事务与朋友隔离的业务查询原语。
+
+pub mod migrate;
+pub mod ops;
+
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use rusqlite::{Connection, Transaction};
+
+use crate::error::Result;
+use migrate::{migrate_with, Migration, MigrationReport};
+
+/// 数据库句柄。所有写操作都通过事务（`with_transaction`）或迁移链执行。
+pub struct Database {
+    conn: Connection,
+    path: Option<PathBuf>,
+}
+
+impl Database {
+    /// 打开（或创建）文件数据库：自动建父目录，启用外键、WAL、busy_timeout。
+    pub fn open(path: &Path) -> Result<Self> {
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent)?;
+        }
+        let conn = Connection::open(path)?;
+        let db = Self {
+            conn,
+            path: Some(path.to_path_buf()),
+        };
+        db.configure()?;
+        Ok(db)
+    }
+
+    /// 内存数据库（单测用）。外键同样开启，保证隔离/约束测试与真库一致。
+    pub fn open_in_memory() -> Result<Self> {
+        let conn = Connection::open_in_memory()?;
+        let db = Self { conn, path: None };
+        db.configure()?;
+        Ok(db)
+    }
+
+    fn configure(&self) -> Result<()> {
+        self.conn.pragma_update(None, "foreign_keys", "ON")?;
+        self.conn.busy_timeout(Duration::from_secs(5))?;
+        if self.path.is_some() {
+            let _: String = self
+                .conn
+                .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))?;
+            self.conn.pragma_update(None, "synchronous", "NORMAL")?;
+        }
+        Ok(())
+    }
+
+    /// 按迁移链升级到最新版本；已有数据的库在升级前自动快照到 `snapshot_dir`。
+    pub fn migrate(&mut self, snapshot_dir: &Path) -> Result<MigrationReport> {
+        let path = self.path.clone();
+        migrate_with(&mut self.conn, path.as_deref(), snapshot_dir, migrate::MIGRATIONS)
+    }
+
+    /// 自定义迁移链（测试迁移框架 / 快照 / 回滚用）。
+    pub fn migrate_with(
+        &mut self,
+        snapshot_dir: &Path,
+        migrations: &[Migration],
+    ) -> Result<MigrationReport> {
+        let path = self.path.clone();
+        migrate_with(&mut self.conn, path.as_deref(), snapshot_dir, migrations)
+    }
+
+    pub fn conn(&self) -> &Connection {
+        &self.conn
+    }
+
+    pub fn conn_mut(&mut self) -> &mut Connection {
+        &mut self.conn
+    }
+
+    pub fn path(&self) -> Option<&Path> {
+        self.path.as_deref()
+    }
+
+    pub fn schema_version(&self) -> Result<i64> {
+        migrate::current_version(&self.conn)
+    }
+
+    pub fn get_meta(&self, key: &str) -> Result<Option<String>> {
+        migrate::get_meta(&self.conn, key)
+    }
+
+    /// 所有写操作的统一入口：闭包返回 Err 时事务自动回滚，返回 Ok 时提交。
+    pub fn with_transaction<T>(&mut self, f: impl FnOnce(&Transaction<'_>) -> Result<T>) -> Result<T> {
+        let tx = self.conn.transaction()?;
+        let value = f(&tx)?;
+        tx.commit()?;
+        Ok(value)
+    }
+}

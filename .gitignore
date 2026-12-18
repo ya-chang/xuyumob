@@ -1,9 +1,23 @@
 node_modules/
 out/
 dist/
+target/
 src-tauri/target/
-src-tauri/gen/
 .tools/
 .DS_Store
 *.log
 !evidence/*.log
+
+# 签名密钥永远不入库（正式密钥库放在仓库外 仓库外密钥目录/）
+*.jks
+*.keystore
+keystore.properties
+
+# Android 本地生成/缓存产物（gen/android 下定制过的工程文件需要入库）
+src-tauri/gen/android/.gradle/
+src-tauri/gen/android/build/
+src-tauri/gen/android/app/build/
+src-tauri/gen/android/local.properties
+src-tauri/gen/android/.idea/
+src-tauri/gen/android/key.properties
+src-tauri/gen/android/app/src/main/jniLibs/

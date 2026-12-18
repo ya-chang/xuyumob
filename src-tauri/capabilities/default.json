@@ -1,7 +1,7 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "S1 validation scaffold: core defaults only. No dialog/shell/fs plugins granted yet.",
+  "description": "M0 默认能力：只开 Tauri 核心 API，不授予额外插件/网络/文件权限",
   "windows": ["main"],
   "permissions": ["core:default"]
 }

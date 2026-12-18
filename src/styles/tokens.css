@@ -1,0 +1,137 @@
+/*
+ * 絮语移动端 · 原版主题设计变量（唯一主题）
+ * 规则：所有页面样式只引用变量，禁止写死颜色 / 圆角 / 字号 / 间距；
+ * 后续主题包（P10/M3）只需覆盖这些变量即可整体换肤，导航栏同步跟随。
+ */
+:root {
+  color-scheme: light;
+
+  /* ---- 颜色（原版：灰白克制、单一强调色）---- */
+  --color-bg: #f2f3f5;
+  --color-bg-elevated: #ffffff;
+  --color-surface: #ffffff;
+  --color-surface-2: #eceef1;
+  --color-surface-3: #e2e5e9;
+  --color-text: #1c1c1e;
+  --color-text-2: #63666d;
+  --color-text-3: #9a9da4;
+  --color-accent: #2f6fed;
+  --color-accent-soft: rgba(47, 111, 237, 0.12);
+  --color-on-accent: #ffffff;
+  --color-border: rgba(60, 60, 67, 0.14);
+  --color-border-strong: rgba(60, 60, 67, 0.24);
+  --color-danger: #e5484d;
+  --color-overlay: rgba(0, 0, 0, 0.32);
+
+  /* 导航栏（底栏 / 顶栏）独立变量：外观调整时必须同步 */
+  --color-tabbar-bg: rgba(255, 255, 255, 0.96);
+  --color-tab-active: var(--color-accent);
+  --color-tab-inactive: #8b8e95;
+  --color-header-bg: rgba(242, 243, 245, 0.96);
+
+  /* 占位骨架 */
+  --color-skeleton: #e3e6ea;
+  --color-skeleton-soft: #eef0f2;
+
+  /* ---- 圆角 ---- */
+  --radius-xs: 6px;
+  --radius-sm: 10px;
+  --radius-md: 14px;
+  --radius-lg: 20px;
+  --radius-pill: 999px;
+  /* 圆滑程度（对应 P10 滑杆，全局含导航栏与搜索框） */
+  --radius-smooth: 14px;
+  --radius-tabbar: 0px;
+
+  /* ---- 字体与字号 ---- */
+  --font-family: system-ui, -apple-system, "PingFang SC", "HarmonyOS Sans SC", "Noto Sans SC",
+    "Microsoft YaHei", sans-serif;
+  --font-xs: 11px;
+  --font-sm: 13px;
+  --font-md: 15px;
+  --font-lg: 17px;
+  --font-title: 22px;
+  --font-xl: 28px;
+  --font-weight-regular: 400;
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 700;
+  --line-height-base: 1.45;
+
+  /* ---- 间距刻度 ---- */
+  --space-1: 4px;
+  --space-2: 8px;
+  --space-3: 12px;
+  --space-4: 16px;
+  --space-5: 20px;
+  --space-6: 24px;
+  --space-8: 32px;
+  --page-padding: 16px;
+
+  /* ---- 尺寸 ---- */
+  --topbar-height: 52px;
+  --topbar-height-primary: 56px;
+  --tabbar-height: 58px;
+  --touch-min: 44px;
+  --touch-key: 48px;
+  --content-max-width: 560px;
+
+  /* ---- 安全区（刘海 / 挖孔 / 手势条）---- */
+  --safe-top: env(safe-area-inset-top, 0px);
+  --safe-bottom: env(safe-area-inset-bottom, 0px);
+  --safe-left: env(safe-area-inset-left, 0px);
+  --safe-right: env(safe-area-inset-right, 0px);
+  --keyboard-inset: 0px;
+
+  /* ---- 动效 ---- */
+  --dur-fast: 120ms;
+  --dur-base: 200ms;
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+}
+
+/* 深色模式：跟随系统（data-theme="system"）或强制深色（data-theme="dark"） */
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --color-bg: #121214;
+    --color-bg-elevated: #1c1c1f;
+    --color-surface: #1e1e21;
+    --color-surface-2: #28282c;
+    --color-surface-3: #333338;
+    --color-text: #f2f2f4;
+    --color-text-2: #a4a6ad;
+    --color-text-3: #74767d;
+    --color-accent: #5b8df5;
+    --color-accent-soft: rgba(91, 141, 245, 0.18);
+    --color-on-accent: #0d1424;
+    --color-border: rgba(235, 235, 245, 0.14);
+    --color-border-strong: rgba(235, 235, 245, 0.26);
+    --color-tabbar-bg: rgba(24, 24, 27, 0.97);
+    --color-tab-inactive: #8e9097;
+    --color-header-bg: rgba(18, 18, 20, 0.96);
+    --color-skeleton: #2a2a2f;
+    --color-skeleton-soft: #222226;
+  }
+}
+
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --color-bg: #121214;
+  --color-bg-elevated: #1c1c1f;
+  --color-surface: #1e1e21;
+  --color-surface-2: #28282c;
+  --color-surface-3: #333338;
+  --color-text: #f2f2f4;
+  --color-text-2: #a4a6ad;
+  --color-text-3: #74767d;
+  --color-accent: #5b8df5;
+  --color-accent-soft: rgba(91, 141, 245, 0.18);
+  --color-on-accent: #0d1424;
+  --color-border: rgba(235, 235, 245, 0.14);
+  --color-border-strong: rgba(235, 235, 245, 0.26);
+  --color-tabbar-bg: rgba(24, 24, 27, 0.97);
+  --color-tab-inactive: #8e9097;
+  --color-header-bg: rgba(18, 18, 20, 0.96);
+  --color-skeleton: #2a2a2f;
+  --color-skeleton-soft: #222226;
+}

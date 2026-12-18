@@ -1,24 +1,28 @@
-import { defineConfig } from 'vite'
-import react from '@vitejs/plugin-react'
-import { resolve } from 'path'
+import { readFileSync } from "node:fs";
+import { defineConfig } from "vite";
+import react from "@vitejs/plugin-react";
 
-const root = resolve(__dirname)
+const pkg = JSON.parse(readFileSync(new URL("./package.json", import.meta.url), "utf8")) as {
+  version: string;
+};
 
+// Tauri 2 移动端前端配置：产物进 out/renderer，由 src-tauri 嵌入安装包。
 export default defineConfig({
   plugins: [react()],
-  root: resolve(root, 'src/renderer'),
-  base: './',
-  build: {
-    outDir: resolve(root, 'out/renderer'),
-    emptyOutDir: true
-  },
-  resolve: {
-    alias: {
-      '@': resolve(root, 'src/renderer')
-    }
+  clearScreen: false,
+  define: {
+    __APP_VERSION__: JSON.stringify(pkg.version),
   },
   server: {
     port: 5173,
-    host: true
-  }
-})
+    strictPort: true,
+    host: "127.0.0.1",
+  },
+  build: {
+    outDir: "out/renderer",
+    emptyOutDir: true,
+    target: "es2020",
+    sourcemap: false,
+    minify: "esbuild",
+  },
+});

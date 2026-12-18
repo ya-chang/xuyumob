@@ -1,0 +1,104 @@
+import { useEffect } from "react";
+import { invoke } from "@tauri-apps/api/core";
+
+interface NativeInsets {
+  top: number;
+  right: number;
+  bottom: number;
+  left: number;
+  imeBottom: number;
+  density: number;
+}
+
+function isEditable(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) return false;
+  const tag = target.tagName;
+  return tag === "INPUT" || tag === "TEXTAREA" || target.isContentEditable;
+}
+
+function isTauriRuntime(): boolean {
+  return typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+}
+
+/**
+ * 系统栏 / 键盘统一管理：
+ * - Tauri Android 下向 Rust 查询 systemBars / displayCutout / ime insets，写入
+ *   --safe-top/right/bottom/left 与 --keyboard-inset（WebView 不支持 env(safe-area-inset-*)）；
+ * - visualViewport 高度被压缩（>60px）或原生 IME 高度 >60px 时，html[data-keyboard="open"]；
+ * - 纯浏览器 / 单测环境没有原生桥时，退化为「可编辑控件聚焦即视为键盘弹起」；
+ * - CSS 据 [data-keyboard="open"] 隐藏底部导航，避免底栏浮在键盘上方。
+ */
+export function useKeyboardWatcher(): void {
+  useEffect(() => {
+    const root = document.documentElement;
+    let editableFocused = false;
+    let nativeIme = 0;
+    let nativeAvailable = false;
+
+    const refreshNativeInsets = async (): Promise<void> => {
+      if (!isTauriRuntime()) return;
+      try {
+        const insets = await invoke<NativeInsets>("system_insets");
+        nativeAvailable = true;
+        nativeIme = Math.max(0, insets.imeBottom || 0);
+        root.style.setProperty("--safe-top", `${Math.max(0, insets.top || 0)}px`);
+        root.style.setProperty("--safe-right", `${Math.max(0, insets.right || 0)}px`);
+        root.style.setProperty("--safe-bottom", `${Math.max(0, insets.bottom || 0)}px`);
+        root.style.setProperty("--safe-left", `${Math.max(0, insets.left || 0)}px`);
+      } catch {
+        nativeAvailable = false;
+      }
+    };
+
+    const update = () => {
+      const vv = window.visualViewport;
+      const viewportKb = vv ? Math.max(0, window.innerHeight - vv.height - vv.offsetTop) : 0;
+      const keyboard = Math.max(viewportKb, nativeIme);
+      root.style.setProperty("--keyboard-inset", `${Math.round(keyboard)}px`);
+      const browserFallback = editableFocused && !nativeAvailable;
+      root.dataset.keyboard = keyboard > 60 || browserFallback ? "open" : "closed";
+    };
+
+    const probe = () => {
+      void refreshNativeInsets().then(update);
+      window.setTimeout(() => void refreshNativeInsets().then(update), 140);
+      window.setTimeout(() => void refreshNativeInsets().then(update), 420);
+    };
+
+    const onFocusIn = (event: FocusEvent) => {
+      if (isEditable(event.target)) {
+        editableFocused = true;
+        update();
+        probe();
+      }
+    };
+    const onFocusOut = () => {
+      editableFocused = false;
+      window.setTimeout(update, 0);
+      probe();
+    };
+    const onResize = () => {
+      update();
+      probe();
+    };
+    const onViewport = () => update();
+
+    document.addEventListener("focusin", onFocusIn);
+    document.addEventListener("focusout", onFocusOut);
+    window.addEventListener("resize", onResize);
+    window.addEventListener("orientationchange", onResize);
+    window.visualViewport?.addEventListener("resize", onViewport);
+    window.visualViewport?.addEventListener("scroll", onViewport);
+    void refreshNativeInsets().then(update);
+    update();
+
+    return () => {
+      document.removeEventListener("focusin", onFocusIn);
+      document.removeEventListener("focusout", onFocusOut);
+      window.removeEventListener("resize", onResize);
+      window.removeEventListener("orientationchange", onResize);
+      window.visualViewport?.removeEventListener("resize", onViewport);
+      window.visualViewport?.removeEventListener("scroll", onViewport);
+    };
+  }, []);
+}

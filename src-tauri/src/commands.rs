@@ -1,0 +1,158 @@
+use std::path::Path;
+
+use serde::Serialize;
+use tauri::State;
+use xuyu_engine::keystore::{status_of, validate_key_ref, SecretStatus};
+
+use crate::keystore_bridge;
+use crate::state::{append_log, AppState};
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct AppInfo {
+    pub version: String,
+    pub version_code: u32,
+    pub data_format_version: String,
+    pub schema_version: i64,
+    pub platform: String,
+    pub keystore_backend: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DbStatus {
+    pub schema_version: i64,
+    pub table_count: usize,
+    pub business_table_count: usize,
+    pub fts_enabled: bool,
+    pub journal_mode: String,
+    pub db_bytes: u64,
+}
+
+/// 应用版本与数据版本信息（关于页 / 诊断用）。
+#[tauri::command]
+pub fn app_info(state: State<'_, AppState>) -> Result<AppInfo, String> {
+    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let schema_version = db.schema_version().map_err(|e| e.to_string())?;
+    let data_format_version = db
+        .get_meta("data_format_version")
+        .map_err(|e| e.to_string())?
+        .unwrap_or_else(|| "0".to_string());
+    let backend = keystore_bridge::backend().map(|b| b.backend_name().to_string())?;
+    Ok(AppInfo {
+        version: env!("CARGO_PKG_VERSION").to_string(),
+        version_code: env!("XUYU_VERSION_CODE").parse::<u32>().unwrap_or(0),
+        data_format_version,
+        schema_version,
+        platform: std::env::consts::OS.to_string(),
+        keystore_backend: backend,
+    })
+}
+
+/// 数据库地基自检：表数量、FTS 是否就绪、日志模式与文件大小（不返回任何业务数据）。
+#[tauri::command]
+pub fn db_status(state: State<'_, AppState>) -> Result<DbStatus, String> {
+    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let conn = db.conn();
+    let schema_version = db.schema_version().map_err(|e| e.to_string())?;
+    let table_count: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let business_table_count: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'
+               AND name NOT LIKE '%_fts%' AND name NOT LIKE 'schema_%'",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    let fts_enabled = conn
+        .query_row(
+            "SELECT count(*) FROM sqlite_master WHERE type = 'table' AND name IN ('messages_fts', 'friends_fts')",
+            [],
+            |r| r.get::<_, i64>(0),
+        )
+        .map_err(|e| e.to_string())?
+        == 2;
+    let journal_mode: String = conn
+        .query_row("PRAGMA journal_mode", [], |r| r.get(0))
+        .map_err(|e| e.to_string())?;
+    let db_bytes = std::fs::metadata(&state.db_path).map(|m| m.len()).unwrap_or(0);
+    Ok(DbStatus {
+        schema_version,
+        table_count: table_count as usize,
+        business_table_count: business_table_count as usize,
+        fts_enabled,
+        journal_mode,
+        db_bytes,
+    })
+}
+
+/// Keystore 存：前端提交明文 Key → Rust 交给 Keystore 后端加密保管；只回掩码状态。
+#[tauri::command]
+pub fn keystore_store(
+    state: State<'_, AppState>,
+    key_ref: String,
+    secret: String,
+) -> Result<SecretStatus, String> {
+    validate_key_ref(&key_ref).map_err(|e| e.to_string())?;
+    let backend = keystore_bridge::backend()?;
+    backend.put(&key_ref, &secret).map_err(|e| e.to_string())?;
+    let status = status_of(backend.as_ref(), &key_ref).map_err(|e| e.to_string())?;
+    // 日志只记 key_ref 与掩码，不碰明文；同时走一遍脱敏兜底
+    state.log(
+        "INFO",
+        &format!(
+            "keystore store key_ref={} masked={} backend={}",
+            status.key_ref,
+            status.masked.as_deref().unwrap_or(""),
+            status.backend
+        ),
+    );
+    Ok(status)
+}
+
+/// Keystore 取：只返回是否存在与掩码，明文永不离开 Rust 层。
+#[tauri::command]
+pub fn keystore_get(key_ref: String) -> Result<SecretStatus, String> {
+    let backend = keystore_bridge::backend()?;
+    status_of(backend.as_ref(), &key_ref).map_err(|e| e.to_string())
+}
+
+/// Keystore 删：删除后返回已不存在的状态。
+#[tauri::command]
+pub fn keystore_delete(
+    state: State<'_, AppState>,
+    key_ref: String,
+) -> Result<SecretStatus, String> {
+    validate_key_ref(&key_ref).map_err(|e| e.to_string())?;
+    let backend = keystore_bridge::backend()?;
+    let removed = backend.delete(&key_ref).map_err(|e| e.to_string())?;
+    let status = status_of(backend.as_ref(), &key_ref).map_err(|e| e.to_string())?;
+    state.log(
+        "INFO",
+        &format!("keystore delete key_ref={key_ref} removed={removed}"),
+    );
+    Ok(status)
+}
+
+/// Android 系统栏 / 输入法 insets（CSS px）；桌面返回全 0。
+#[tauri::command]
+pub fn system_insets() -> crate::system_ui_bridge::Insets {
+    crate::system_ui_bridge::current_insets()
+}
+
+/// 写一条诊断日志（自动脱敏形似 Key 的长串）；不自动上传，只落本地。
+#[tauri::command]
+pub fn log_line(state: State<'_, AppState>, level: String, message: String) -> Result<(), String> {
+    let level = match level.to_ascii_uppercase().as_str() {
+        "WARN" => "WARN",
+        "ERROR" => "ERROR",
+        _ => "INFO",
+    };
+    append_log(Path::new(&state.log_dir), level, &message).map_err(|e| e.to_string())
+}

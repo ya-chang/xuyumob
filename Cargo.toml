@@ -1,0 +1,16 @@
+[workspace]
+resolver = "2"
+members = ["crates/xuyu-engine", "src-tauri"]
+
+[workspace.package]
+version = "1.0.0"
+edition = "2021"
+license = "MIT"
+authors = ["Xuyu"]
+
+[profile.release]
+opt-level = "s"
+lto = true
+codegen-units = 1
+panic = "abort"
+strip = "symbols"
