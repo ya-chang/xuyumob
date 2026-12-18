@@ -50,7 +50,7 @@ fn schema_v1_creates_all_tables_and_fts() {
 
     assert_eq!(report.from_version, 0);
     assert_eq!(report.to_version, SCHEMA_VERSION);
-    assert_eq!(report.applied, vec![1]);
+    assert_eq!(report.applied, vec![1, 2]);
     assert!(report.snapshot.is_none(), "新库没有旧数据，不应产生快照");
 
     let names = table_names(&db);
@@ -75,7 +75,7 @@ fn schema_v1_creates_all_tables_and_fts() {
         assert!(names.contains(table), "缺少表 {table}，实际：{names:?}");
     }
 
-    assert_eq!(db.schema_version().unwrap(), 1);
+    assert_eq!(db.schema_version().unwrap(), SCHEMA_VERSION);
     assert_eq!(
         db.get_meta("data_format_version").unwrap(),
         Some(DATA_FORMAT_VERSION.to_string())
@@ -84,13 +84,13 @@ fn schema_v1_creates_all_tables_and_fts() {
         .conn()
         .query_row("SELECT count(*) FROM schema_migrations", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(migration_rows, 1);
+    assert_eq!(migration_rows, 2);
 
     // 二次调用幂等
     let again = db.migrate(dir.path()).unwrap();
     assert!(again.applied.is_empty());
-    assert_eq!(again.from_version, 1);
-    assert_eq!(again.to_version, 1);
+    assert_eq!(again.from_version, SCHEMA_VERSION);
+    assert_eq!(again.to_version, SCHEMA_VERSION);
 }
 
 #[test]
@@ -269,23 +269,23 @@ fn failed_migration_keeps_old_schema_and_snapshot_protects_data() {
 
     let mut db = Database::open(&db_path).unwrap();
     let first = db.migrate(&snap_dir).unwrap();
-    assert_eq!(first.applied, vec![1]);
+    assert_eq!(first.applied, vec![1, 2]);
 
     // 写入一条旧版本数据
     let legacy_id = seed_friend(&db, "LegacyFriend");
 
-    const BAD_V2: Migration = Migration {
-        version: 2,
-        name: "0002_broken",
+    const BAD_V3: Migration = Migration {
+        version: 3,
+        name: "0003_broken",
         sql: "CREATE TABLE should_rollback (id TEXT);
               INSERT INTO not_existing_table VALUES (1);",
     };
-    let chain = [MIGRATIONS[0], BAD_V2];
+    let chain = [MIGRATIONS[0], MIGRATIONS[1], BAD_V3];
     let err = db.migrate_with(&snap_dir, &chain).unwrap_err();
     assert!(matches!(err, EngineError::Migration(_)), "错误类型应为 Migration: {err:?}");
 
     // 失败后：版本不前进、半截 DDL 被回滚、旧的 schema 完好
-    assert_eq!(db.schema_version().unwrap(), 1);
+    assert_eq!(db.schema_version().unwrap(), 2);
     let names = table_names(&db);
     assert!(!names.contains("should_rollback"));
     assert!(names.contains("friends"));
@@ -302,26 +302,26 @@ fn failed_migration_keeps_old_schema_and_snapshot_protects_data() {
         .file_name()
         .unwrap()
         .to_string_lossy()
-        .starts_with("pre-migrate-v1-to-v2-"));
+        .starts_with("pre-migrate-v2-to-v3-"));
     let snap = Database::open(snap_file).unwrap();
-    assert_eq!(snap.schema_version().unwrap(), 1);
+    assert_eq!(snap.schema_version().unwrap(), 2);
     let legacy_messages = list_messages(snap.conn(), &legacy_id, None, 10, None).unwrap();
     assert!(legacy_messages.is_empty());
     let found = search_friends(snap.conn(), "LegacyFriend", 10).unwrap();
     assert_eq!(found.len(), 1);
 
-    // 换成合法 v2：正常升级，升级前同样先快照
-    const GOOD_V2: Migration = Migration {
-        version: 2,
-        name: "0002_add_note",
+    // 换成合法 v3：正常升级，升级前同样先快照
+    const GOOD_V3: Migration = Migration {
+        version: 3,
+        name: "0003_add_note",
         sql: "CREATE TABLE notes (id TEXT PRIMARY KEY NOT NULL, body TEXT NOT NULL);",
     };
-    let ok = db.migrate_with(&snap_dir, &[MIGRATIONS[0], GOOD_V2]).unwrap();
-    assert_eq!(ok.from_version, 1);
-    assert_eq!(ok.to_version, 2);
-    assert_eq!(ok.applied, vec![2]);
+    let ok = db.migrate_with(&snap_dir, &[MIGRATIONS[0], MIGRATIONS[1], GOOD_V3]).unwrap();
+    assert_eq!(ok.from_version, 2);
+    assert_eq!(ok.to_version, 3);
+    assert_eq!(ok.applied, vec![3]);
     assert!(ok.snapshot.is_some());
-    assert_eq!(db.schema_version().unwrap(), 2);
+    assert_eq!(db.schema_version().unwrap(), 3);
     assert!(table_names(&db).contains("notes"));
     let snap_count = std::fs::read_dir(&snap_dir)
         .unwrap()
@@ -340,22 +340,22 @@ fn migration_chain_must_strictly_increase() {
     db.migrate(&dir.path().join("snap")).unwrap();
 
     const DUP_A: Migration = Migration {
-        version: 2,
+        version: 3,
         name: "dup_a",
         sql: "SELECT 1;",
     };
     const DUP_B: Migration = Migration {
-        version: 2,
+        version: 3,
         name: "dup_b",
         sql: "SELECT 1;",
     };
     // 版本号重复的待执行迁移链必须被拒绝（不能悄悄跳过或重复执行）
     let err = db
-        .migrate_with(&dir.path().join("snap"), &[MIGRATIONS[0], DUP_A, DUP_B])
+        .migrate_with(&dir.path().join("snap"), &[MIGRATIONS[0], MIGRATIONS[1], DUP_A, DUP_B])
         .unwrap_err();
     assert!(matches!(err, EngineError::Migration(_)));
-    // 被拒绝后版本保持 1
-    assert_eq!(db.schema_version().unwrap(), 1);
+    // 被拒绝后版本保持 2
+    assert_eq!(db.schema_version().unwrap(), 2);
 }
 
 #[test]

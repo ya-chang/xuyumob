@@ -1,5 +1,6 @@
 //! SQLite 数据层：打开/配置连接、迁移、事务与朋友隔离的业务查询原语。
 
+pub mod memory_store;
 pub mod migrate;
 pub mod ops;
 

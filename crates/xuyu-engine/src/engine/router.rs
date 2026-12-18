@@ -1,0 +1,450 @@
+// ModelRouter.ts → router.rs
+// OpenAI 兼容 SSE 流式解析：reqwest 流式读取 → 按 data: 行切分 → [DONE] 结束。
+// 2.2.13：去掉「失败/空响应静默换兜底台词」语义——失败就是失败，返回 Err 由前端说人话。
+
+use futures_util::StreamExt;
+use reqwest::Client;
+use serde::Serialize;
+use serde_json::{json, Value};
+use tokio::sync::mpsc::UnboundedSender;
+use tokio::time::Duration;
+
+use crate::engine::sampling::SamplingParams;
+
+#[derive(Debug, Clone)]
+pub struct ChatRequest {
+    pub messages: Vec<Value>,
+    pub provider: String,
+    pub model: String,
+    pub temperature: f64,
+    pub max_tokens: u64,
+    pub api_key: Option<String>,
+    pub base_url: Option<String>,
+    pub sampling: SamplingParams,
+}
+
+fn round2(value: f64) -> f64 {
+    (value * 100.0).round() / 100.0
+}
+
+/// 兼容用户把完整端点粘进来的情况：`.../v1/chat/completions` 再去拼一次路径
+/// 会变成 `.../chat/completions/chat/completions`，服务商只会回 404。
+fn normalize_base_url(base: &str) -> String {
+    let trimmed = base.trim().trim_end_matches('/');
+    let stripped = trimmed
+        .strip_suffix("/chat/completions")
+        .unwrap_or(trimmed);
+    stripped.trim_end_matches('/').to_string()
+}
+
+fn endpoint(request: &ChatRequest) -> Result<(String, String), String> {
+    // 移植注：桌面端此处按 provider 名回查全局 provider 表（store::models）。
+    // 移动端 Key 只在 Rust/Keystore、配置在 providers 表，均由壳层解析好后
+    // 显式传入 base_url/api_key，引擎不持有任何全局密钥表。
+    let base = request
+        .base_url
+        .clone()
+        .filter(|value| !value.is_empty())
+        .ok_or_else(|| "缺少服务商 baseUrl（请先在模型服务页完成绑定）".to_string())?;
+    let api_key = request.api_key.clone().filter(|value| !value.is_empty()).unwrap_or_default();
+    Ok((
+        format!("{}/chat/completions", normalize_base_url(&base)),
+        api_key,
+    ))
+}
+
+fn request_body(request: &ChatRequest, stream: bool) -> Value {
+    json!({
+        "model": request.model,
+        "messages": request.messages,
+        "temperature": request.sampling.temperature,
+        "top_p": round2(request.sampling.top_p),
+        "max_tokens": request.max_tokens,
+        "frequency_penalty": request.sampling.frequency_penalty,
+        "presence_penalty": request.sampling.presence_penalty,
+        "stream": stream
+    })
+}
+
+fn client() -> Result<Client, String> {
+    Client::builder()
+        .timeout(Duration::from_secs(300))
+        .build()
+        .map_err(|error| error.to_string())
+}
+
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenUsage {
+    pub prompt_tokens: u64,
+    pub completion_tokens: u64,
+    pub total_tokens: u64,
+}
+
+fn parse_usage(value: &Value) -> Option<TokenUsage> {
+    let usage = value.get("usage")?;
+    let prompt = usage
+        .get("prompt_tokens")
+        .or_else(|| usage.get("input_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let completion = usage
+        .get("completion_tokens")
+        .or_else(|| usage.get("output_tokens"))
+        .and_then(Value::as_u64)
+        .unwrap_or(0);
+    let total = usage
+        .get("total_tokens")
+        .and_then(Value::as_u64)
+        .unwrap_or(prompt + completion);
+    if prompt == 0 && completion == 0 && total == 0 {
+        return None;
+    }
+    Some(TokenUsage {
+        prompt_tokens: prompt,
+        completion_tokens: completion,
+        total_tokens: total,
+    })
+}
+
+/// 一个模型流增量：正文 或 思考过程。
+/// 豆包/火山方舟、DeepSeek-R1 等思考模型会先吐 `reasoning_content`（工作痕迹），
+/// 正文才走 `content`；两者必须分开透传，否则思考过程会被拼进正文或整段丢弃。
+#[derive(Debug, Clone, PartialEq)]
+pub enum ModelDelta {
+    Content(String),
+    Reasoning(String),
+}
+
+/// 解析一行 SSE 文本；返回 (正文增量, 思考增量, 是否收到 [DONE], token 用量)。
+/// 商家之间格式有差异：有的带 `data:` 前缀，有的在末尾补 `\r`，一律容忍。
+fn parse_sse_line(line: &str) -> (Option<String>, Option<String>, bool, Option<TokenUsage>) {
+    let Some(data) = line.trim().strip_prefix("data:") else {
+        return (None, None, false, None);
+    };
+    let data = data.trim();
+    if data.is_empty() {
+        return (None, None, false, None);
+    }
+    if data == "[DONE]" {
+        return (None, None, true, None);
+    }
+    let Ok(parsed) = serde_json::from_str::<Value>(data) else {
+        return (None, None, false, None);
+    };
+    let usage = parse_usage(&parsed);
+    let delta = parsed
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|choices| choices.first())
+        .and_then(|choice| choice.get("delta"));
+    let content = delta
+        .and_then(|delta| delta.get("content"))
+        .and_then(Value::as_str)
+        .filter(|delta| !delta.is_empty())
+        .map(|delta| delta.to_string());
+    // 思考过程：豆包/火山方舟用 reasoning_content，个别商家用 reasoning
+    let reasoning = delta
+        .and_then(|delta| {
+            delta
+                .get("reasoning_content")
+                .or_else(|| delta.get("reasoning"))
+        })
+        .and_then(Value::as_str)
+        .filter(|text| !text.is_empty())
+        .map(|text| text.to_string());
+    (content, reasoning, false, usage)
+}
+
+/// 流式调用：每解析出一个增量就通过 tx 推送（正文与思考过程分开），
+/// 返回完整正文与 token 用量。
+/// 用量只在服务商于流里回传 usage 时才有值；没有时由前端按字符估算。
+pub async fn chat_stream(
+    request: &ChatRequest,
+    tx: UnboundedSender<ModelDelta>,
+) -> Result<(String, Option<TokenUsage>), String> {
+    let (url, api_key) = endpoint(request)?;
+    // 本地中转站（custom）常免密，只填 baseUrl 不填 key；此时不发 Authorization，
+    // 避免个别严格网关对 "Bearer " 空头直接拒绝。这里与 provider_models/probe 保持一致。
+    let mut builder = client()?
+        .post(url)
+        .header("Content-Type", "application/json");
+    if !api_key.is_empty() {
+        builder = builder.header("Authorization", format!("Bearer {}", api_key));
+    }
+    let response = builder
+        .json(&request_body(request, true))
+        .send()
+        .await
+        .map_err(|error| format!("API 调用失败: {}", error))?;
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        return Err(format!("API 调用失败: {} {}", status, text));
+    }
+
+    let mut stream = response.bytes_stream();
+    let mut buffer = String::new();
+    let mut full_content = String::new();
+    let mut usage: Option<TokenUsage> = None;
+    let mut done = false;
+
+    while !done {
+        let item = match stream.next().await {
+            Some(item) => item.map_err(|error| format!("流式读取失败: {}", error))?,
+            None => break,
+        };
+        buffer.push_str(&String::from_utf8_lossy(&item));
+
+        while let Some(index) = buffer.find('\n') {
+            let line: String = buffer[..index].to_string();
+            buffer.drain(..=index);
+            let (delta, reasoning, finished, line_usage) = parse_sse_line(&line);
+            if let Some(line_usage) = line_usage {
+                usage = Some(line_usage);
+            }
+            if finished {
+                done = true;
+                break;
+            }
+            if let Some(reasoning) = reasoning {
+                let _ = tx.send(ModelDelta::Reasoning(reasoning));
+            }
+            if let Some(delta) = delta {
+                full_content.push_str(&delta);
+                let _ = tx.send(ModelDelta::Content(delta));
+            }
+        }
+    }
+
+    // 审计修复：流的最后一行常常没有结尾换行（有的商家连 [DONE] 都不带 \n），
+    // 原实现直接丢掉残留 buffer，最后一段正文会整段丢失。
+    if !done && !buffer.trim().is_empty() {
+        let (delta, reasoning, _, line_usage) = parse_sse_line(&buffer);
+        if let Some(line_usage) = line_usage {
+            usage = Some(line_usage);
+        }
+        if let Some(reasoning) = reasoning {
+            let _ = tx.send(ModelDelta::Reasoning(reasoning));
+        }
+        if let Some(delta) = delta {
+            full_content.push_str(&delta);
+            let _ = tx.send(ModelDelta::Content(delta));
+        }
+    }
+
+    // 2.2.13：模型返回空正文不再静默替换为随机兜底——直接报错让前端提示
+    // 「可能触发内容审核 / 额度不足」，用户能知道发生了什么并重试。
+    if full_content.is_empty() {
+        return Err("模型返回为空（可能触发内容审核、额度不足，或该模型不支持当前接口）".to_string());
+    }
+    Ok((full_content, usage))
+}
+
+/// 非流式调用：失败/空正文一律返回 Err（不再用随机兜底回复掩盖故障）。
+pub async fn chat(request: &ChatRequest) -> Result<String, String> {
+    let (url, api_key) = endpoint(request)?;
+    let mut builder = client()?
+        .post(url)
+        .header("Content-Type", "application/json");
+    if !api_key.is_empty() {
+        builder = builder.header("Authorization", format!("Bearer {}", api_key));
+    }
+    let response = builder
+        .json(&request_body(request, false))
+        .send()
+        .await
+        .map_err(|error| format!("API 调用失败: {}", error))?;
+
+    if !response.status().is_success() {
+        let status = response.status();
+        let text = response.text().await.unwrap_or_default();
+        return Err(format!("API 调用失败: {} {}", status, text));
+    }
+    let body: Value = response
+        .json()
+        .await
+        .map_err(|error| format!("响应解析失败: {}", error))?;
+    let content = body
+        .get("choices")
+        .and_then(Value::as_array)
+        .and_then(|choices| choices.first())
+        .and_then(|choice| choice.get("message"))
+        .and_then(|message| message.get("content"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if content.is_empty() {
+        return Err("模型返回为空（可能触发内容审核、额度不足，或该模型不支持当前接口）".to_string());
+    }
+    Ok(content)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::sampling::SamplingParams;
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::TcpListener;
+
+    #[tokio::test]
+    async fn sse_stream_parses_deltas_and_done() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = vec![0u8; 8192];
+            let _ = socket.read(&mut request).await.unwrap();
+            let body = "data: {\"choices\":[{\"delta\":{\"content\":\"你\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\ndata: [DONE]\n\n";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ModelDelta>();
+        let request = ChatRequest {
+            messages: vec![json!({ "role": "user", "content": "hi" })],
+            provider: "custom".to_string(),
+            model: "mock".to_string(),
+            temperature: 0.7,
+            max_tokens: 64,
+            api_key: Some("test".to_string()),
+            base_url: Some(format!("http://{}", address)),
+            sampling: SamplingParams {
+                temperature: 0.7,
+                top_p: 0.9,
+                frequency_penalty: 0.0,
+                presence_penalty: 0.0,
+            },
+        };
+        let (full, _usage) = chat_stream(&request, tx).await.unwrap();
+        let mut deltas = Vec::new();
+        while let Ok(delta) = rx.try_recv() {
+            deltas.push(delta);
+        }
+        assert_eq!(
+            deltas,
+            vec![ModelDelta::Content("你".into()), ModelDelta::Content("好".into())]
+        );
+        assert_eq!(full, "你好");
+    }
+
+    #[test]
+    fn base_url_tolerates_full_endpoint() {
+        assert_eq!(normalize_base_url("https://a.com/v1"), "https://a.com/v1");
+        assert_eq!(normalize_base_url("https://a.com/v1/"), "https://a.com/v1");
+        assert_eq!(
+            normalize_base_url("https://a.com/v1/chat/completions"),
+            "https://a.com/v1"
+        );
+        assert_eq!(
+            normalize_base_url(" https://a.com/v1/chat/completions/ "),
+            "https://a.com/v1"
+        );
+    }
+
+    #[test]
+    fn sse_line_parser_tolerates_crlf_and_plain_text() {
+        let (delta, reasoning, done, usage) =
+            parse_sse_line("data: {\"choices\":[{\"delta\":{\"content\":\"末\"}}]}\r");
+        assert_eq!(delta.as_deref(), Some("末"));
+        assert!(reasoning.is_none());
+        assert!(!done);
+        assert!(usage.is_none());
+
+        let (delta, _, done, _) = parse_sse_line("data: [DONE]\r");
+        assert!(delta.is_none());
+        assert!(done);
+
+        assert_eq!(parse_sse_line(": keep-alive").0, None);
+        assert_eq!(parse_sse_line("data: not-json").0, None);
+    }
+
+    /// 豆包等思考模型的 reasoning_content 是「工作痕迹」，必须与正文分开透传，
+    /// 不能拼进正文（原先被整段丢弃，思考过程在前台完全看不到）。
+    #[test]
+    fn sse_line_parser_keeps_reasoning_separate_from_content() {
+        let (content, reasoning, done, _) = parse_sse_line(
+            r#"data: {"choices":[{"delta":{"reasoning_content":"想一想…","content":"你好"}}]}"#,
+        );
+        assert_eq!(content.as_deref(), Some("你好"));
+        assert_eq!(reasoning.as_deref(), Some("想一想…"));
+        assert!(!done);
+
+        // 只有思考、正文为空的片段也要能识别
+        let (content, reasoning, _, _) =
+            parse_sse_line(r#"data: {"choices":[{"delta":{"reasoning_content":"继续想"}}]}"#);
+        assert!(content.is_none());
+        assert_eq!(reasoning.as_deref(), Some("继续想"));
+
+        // 个别商家用 reasoning 字段名
+        let (_, reasoning, _, _) =
+            parse_sse_line(r#"data: {"choices":[{"delta":{"reasoning":"另一种叫法"}}]}"#);
+        assert_eq!(reasoning.as_deref(), Some("另一种叫法"));
+    }
+
+    #[test]
+    fn sse_line_parser_reads_usage_chunk() {
+        let (delta, _, done, usage) = parse_sse_line(
+            r#"data: {"choices":[],"usage":{"prompt_tokens":120,"completion_tokens":30,"total_tokens":150}}"#,
+        );
+        assert!(delta.is_none());
+        assert!(!done);
+        let usage = usage.unwrap();
+        assert_eq!(usage.prompt_tokens, 120);
+        assert_eq!(usage.completion_tokens, 30);
+        assert_eq!(usage.total_tokens, 150);
+    }
+
+    /// 审计回归：最后一行没有结尾换行时，残留 buffer 必须补解析，
+    /// 否则末段正文（有时整条回复）会丢。
+    #[tokio::test]
+    async fn sse_stream_flushes_trailing_line_without_newline() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut request = vec![0u8; 8192];
+            let _ = socket.read(&mut request).await.unwrap();
+            // 结尾故意不带 \n，也没有 [DONE]
+            let body = "data: {\"choices\":[{\"delta\":{\"content\":\"前半\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"后半\"}}]}";
+            let response = format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                body.len(),
+                body
+            );
+            socket.write_all(response.as_bytes()).await.unwrap();
+        });
+
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ModelDelta>();
+        let request = ChatRequest {
+            messages: vec![json!({ "role": "user", "content": "hi" })],
+            provider: "custom".to_string(),
+            model: "mock".to_string(),
+            temperature: 0.7,
+            max_tokens: 64,
+            api_key: Some("test".to_string()),
+            base_url: Some(format!("http://{}", address)),
+            sampling: SamplingParams {
+                temperature: 0.7,
+                top_p: 0.9,
+                frequency_penalty: 0.0,
+                presence_penalty: 0.0,
+            },
+        };
+        let (full, _usage) = chat_stream(&request, tx).await.unwrap();
+        let mut deltas = Vec::new();
+        while let Ok(delta) = rx.try_recv() {
+            deltas.push(delta);
+        }
+        assert_eq!(
+            deltas,
+            vec![ModelDelta::Content("前半".into()), ModelDelta::Content("后半".into())]
+        );
+        assert_eq!(full, "前半后半");
+    }
+}

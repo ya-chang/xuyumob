@@ -16,14 +16,21 @@ pub struct Migration {
 }
 
 /// 迁移脚本链（只增不改：新版本只能往末尾追加）。
-pub const MIGRATIONS: &[Migration] = &[Migration {
-    version: 1,
-    name: "0001_init",
-    sql: include_str!("../../migrations/0001_init.sql"),
-}];
+pub const MIGRATIONS: &[Migration] = &[
+    Migration {
+        version: 1,
+        name: "0001_init",
+        sql: include_str!("../../migrations/0001_init.sql"),
+    },
+    Migration {
+        version: 2,
+        name: "0002_memory_nmafc",
+        sql: include_str!("../../migrations/0002_memory_nmafc.sql"),
+    },
+];
 
 /// 当前代码支持的最新 schema 版本。
-pub const SCHEMA_VERSION: i64 = 1;
+pub const SCHEMA_VERSION: i64 = 2;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MigrationReport {

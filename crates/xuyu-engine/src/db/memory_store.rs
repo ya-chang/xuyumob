@@ -1,0 +1,226 @@
+//! NMAFC 记忆的 SQLite 存储层（M1-D 移植改造点，见报告）。
+//!
+//! 映射：mem 条目 → memories 表；sum 条目 → summaries 表（method/token_count 语义保留）；
+//! raw 环形缓冲（含 uses/lr 检索计数）→ memory_raw 表 JSON 快照；
+//! 倒排索引为派生数据，加载时 rebuild_index 重建。save 为整会话快照写
+//! （mem/sum 按 friend 全量替换 + raw upsert），单事务提交。
+
+use std::sync::{Arc, Mutex};
+
+use rusqlite::{params, OptionalExtension};
+
+use crate::db::Database;
+use crate::engine::memory::{layer_name, Entry, MemoryStore, RawMessage, SessionMemory};
+use crate::error::Result;
+use crate::time::now_ms;
+
+pub struct SqliteMemoryStore {
+    db: Arc<Mutex<Database>>,
+}
+
+impl SqliteMemoryStore {
+    pub fn new(db: Arc<Mutex<Database>>) -> Self {
+        Self { db }
+    }
+
+    fn est_tokens(text: &str) -> i64 {
+        let n = text.chars().count() / 2;
+        let n = if n == 0 { 1 } else { n };
+        n as i64
+    }
+
+    fn load_session_inner(&self, friend_id: &str) -> Result<SessionMemory> {
+        let db = self.db.lock().expect("db mutex poisoned");
+        let conn = db.conn();
+        let mut sess = SessionMemory::default();
+
+        let raw_json: Option<String> = conn
+            .query_row(
+                "SELECT raw_json FROM memory_raw WHERE friend_id = ?1",
+                params![friend_id],
+                |row| row.get(0),
+            )
+            .optional()?;
+        if let Some(raw_json) = raw_json {
+            if let Ok(raw) = serde_json::from_str::<Vec<RawMessage>>(&raw_json) {
+                sess.raw = raw;
+            }
+        }
+
+        let mut stmt = conn.prepare(
+            "SELECT content, category, use_count, layer, last_turn, importance, last_used, created_at, source_message_ids
+             FROM memories WHERE friend_id = ?1 AND deleted_at IS NULL ORDER BY created_at, id",
+        )?;
+        let rows = stmt.query_map(params![friend_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, f64>(5)?,
+                row.get::<_, i64>(6)?,
+                row.get::<_, i64>(7)?,
+                row.get::<_, String>(8)?,
+            ))
+        })?;
+        for row in rows {
+            let (content, category, use_count, layer, last_turn, importance, last_used, created_at, src_json) = row?;
+            let tau = layer as u8;
+            sess.mem.push(Entry {
+                c: content,
+                cat: category,
+                from: 0,
+                to: 0,
+                src_ids: serde_json::from_str(&src_json).unwrap_or_default(),
+                seq: 0,
+                ts: created_at,
+                w: 1.0,
+                k: use_count as u32,
+                tau,
+                layer: layer_name(tau).to_string(),
+                lr: last_turn,
+                imp: importance as i32,
+                lu: last_used,
+                state: String::new(),
+                method: String::new(),
+            });
+        }
+
+        let mut stmt = conn.prepare(
+            "SELECT content, method, range_start_turn, range_end_turn, token_count, seq, src_ids,
+                    weight, use_count, layer, last_turn, importance, last_used, state, created_at
+             FROM summaries WHERE friend_id = ?1 AND deleted_at IS NULL ORDER BY seq, created_at",
+        )?;
+        let rows = stmt.query_map(params![friend_id], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, i64>(2)?,
+                row.get::<_, i64>(3)?,
+                row.get::<_, i64>(4)?,
+                row.get::<_, i64>(5)?,
+                row.get::<_, String>(6)?,
+                row.get::<_, f64>(7)?,
+                row.get::<_, i64>(8)?,
+                row.get::<_, i64>(9)?,
+                row.get::<_, i64>(10)?,
+                row.get::<_, f64>(11)?,
+                row.get::<_, i64>(12)?,
+                row.get::<_, String>(13)?,
+                row.get::<_, i64>(14)?,
+            ))
+        })?;
+        for row in rows {
+            let (content, method, from, to, _token_count, seq, src_json, weight, use_count, layer, last_turn, importance, last_used, state, created_at) = row?;
+            let tau = layer as u8;
+            sess.sum.push(Entry {
+                c: content,
+                cat: String::new(),
+                from,
+                to,
+                src_ids: serde_json::from_str(&src_json).unwrap_or_default(),
+                seq: seq as usize,
+                ts: created_at,
+                w: weight,
+                k: use_count as u32,
+                tau,
+                layer: layer_name(tau).to_string(),
+                lr: last_turn,
+                imp: importance as i32,
+                lu: last_used,
+                state,
+                method,
+            });
+        }
+
+        Ok(sess)
+    }
+
+    fn save_session_inner(&self, friend_id: &str, sess: &SessionMemory) -> Result<()> {
+        let mut db = self.db.lock().expect("db mutex poisoned");
+        let now = now_ms();
+        db.with_transaction(|tx| {
+            tx.execute("DELETE FROM memories WHERE friend_id = ?1", params![friend_id])?;
+            for entry in &sess.mem {
+                tx.execute(
+                    "INSERT INTO memories (id, friend_id, content, layer, weight, importance, last_turn, source_message_ids, created_at, updated_at, category, use_count, last_used)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                    params![
+                        uuid_v4(),
+                        friend_id,
+                        entry.c,
+                        entry.tau as i64,
+                        entry.w,
+                        entry.imp as f64,
+                        entry.lr,
+                        serde_json::to_string(&entry.src_ids).unwrap_or_else(|_| "[]".to_string()),
+                        entry.ts,
+                        now,
+                        entry.cat,
+                        entry.k as i64,
+                        entry.lu,
+                    ],
+                )?;
+            }
+
+            tx.execute("DELETE FROM summaries WHERE friend_id = ?1", params![friend_id])?;
+            for entry in &sess.sum {
+                tx.execute(
+                    "INSERT INTO summaries (id, friend_id, content, method, range_start_turn, range_end_turn, token_count, created_at, updated_at,
+                                            seq, src_ids, weight, use_count, layer, last_turn, last_used, importance, state)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                    params![
+                        uuid_v4(),
+                        friend_id,
+                        entry.c,
+                        if entry.method.is_empty() { "local" } else { entry.method.as_str() },
+                        entry.from,
+                        entry.to,
+                        Self::est_tokens(&entry.c),
+                        entry.ts,
+                        now,
+                        entry.seq as i64,
+                        serde_json::to_string(&entry.src_ids).unwrap_or_else(|_| "[]".to_string()),
+                        entry.w,
+                        entry.k as i64,
+                        entry.tau as i64,
+                        entry.lr,
+                        entry.lu,
+                        entry.imp as f64,
+                        entry.state,
+                    ],
+                )?;
+            }
+
+            let raw_json = serde_json::to_string(&sess.raw).unwrap_or_else(|_| "[]".to_string());
+            tx.execute(
+                "INSERT INTO memory_raw (friend_id, raw_json, updated_at) VALUES (?1, ?2, ?3)
+                 ON CONFLICT(friend_id) DO UPDATE SET raw_json = excluded.raw_json, updated_at = excluded.updated_at",
+                params![friend_id, raw_json, now],
+            )?;
+            Ok(())
+        })
+    }
+}
+
+impl MemoryStore for SqliteMemoryStore {
+    fn load_session(&self, friend_id: &str) -> SessionMemory {
+        match self.load_session_inner(friend_id) {
+            Ok(mut sess) => {
+                crate::engine::memory::rebuild_index(&mut sess, friend_id);
+                sess
+            }
+            Err(_) => SessionMemory::default(),
+        }
+    }
+
+    fn save_session(&self, friend_id: &str, sess: &SessionMemory) {
+        let _ = self.save_session_inner(friend_id, sess);
+    }
+}
+
+/// UUID v4（复用 uuid 依赖）。
+fn uuid_v4() -> String {
+    uuid::Uuid::new_v4().to_string()
+}

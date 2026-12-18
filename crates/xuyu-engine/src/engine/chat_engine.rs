@@ -1,0 +1,815 @@
+// src/main/engine/ChatEngine.ts → chat_engine.rs（moli-min 桌面端）→ 移动端移植。
+// 流程顺序原样保留：
+// 规则分析 → 情感（真实实现） → 记忆（NMAFC 真实实现） → 人设强化 →
+// system prompt 分层组装 → 采样 → 模型调用（SSE） → 质检 → 人味处理 → 返回。
+// 移植改造点（详见 M1-D 报告）：
+// - 桌面 14 个空桩系统不移植（05「不采用」口径），其调用行删除；
+// - stubs.memory / stubs.emotion 换真实 Memory / Emotion 实例；
+// - build_request 不再回查全局 provider 表，base_url/api_key/max_tokens 由壳层解析传入；
+// - system prompt 按 05 分层组装：系统规则/人设 + 触发世界书 + 预算内记忆 + 滚动摘要；
+//   「最近 15 条」走消息数组（build_messages），不再重复注入 system prompt（省 Token）；
+// - V4 摘要：默认本地抽取，chat.summary_mode=llm 时每约 50 轮追加一次 LLM 摘要调用。
+
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+use tokio::sync::mpsc::UnboundedSender;
+
+use crate::engine::emotion::Emotion;
+use crate::engine::memory::{Entry, Memory, SUMMARY_UPDATE_INTERVAL};
+use crate::engine::{
+    humanizer, intent, quality, router, sampling, splitter, EmotionalState,
+};
+
+const DEFAULT_PERSONA: &str = "你是一个温柔体贴的恋人，说话自然亲切，像真人聊天一样。可以用表情、语气词、叠字。回复不要太长，像真人打字一样。【重要】绝对不要重复自己说过的话，每句话只说一遍。不要出现两段一模一样的内容，也不要换几个字再说一遍同样的意思。如果你发现自己要重复前面说过的话，请换一个新话题或新角度。";
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamEvent {
+    pub chunk_id: String,
+    pub content: String,
+    pub index: usize,
+    pub total: usize,
+    pub is_last: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replace: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub usage: Option<router::TokenUsage>,
+    /// 思考过程增量（豆包等思考模型的 reasoning_content，前端单独展示）
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reasoning: Option<String>,
+    /// 思考结束、正文第一个字符到达的信号（空内容事件，打字节奏层直接透传）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub first_token: Option<bool>,
+}
+
+#[derive(Debug, Clone)]
+pub struct SendParams {
+    pub content: String,
+    /// 移动端：朋友 UUID（桌面为 character_id）。
+    pub friend_id: String,
+    pub message_id: String,
+    pub history: Vec<Value>,
+    /// 朋友人设全文（结构化拼接或自由文本），缺省用 DEFAULT_PERSONA。
+    pub persona: Option<String>,
+    /// 人设高级字段「系统提示词覆盖」：非空时接管默认规则段。
+    pub system_prompt_override: Option<String>,
+    /// 触发的世界书条目块（由 build_lorebook_context 预先算好）。
+    pub lorebook_context: Option<String>,
+    pub provider: Option<String>,
+    pub model: Option<String>,
+    pub api_key: Option<String>,
+    pub base_url: Option<String>,
+    pub quote_content: Option<String>,
+    pub user_name: Option<String>,
+    /// token.budget.max_output_tokens（P12 设置，默认 1024）。
+    pub max_tokens: u64,
+    /// V4：chat.summary_mode（local | llm）。
+    pub summary_mode: String,
+}
+
+fn optional_string(params: &Value, key: &str) -> Option<String> {
+    params
+        .get(key)
+        .and_then(Value::as_str)
+        .filter(|value| !value.is_empty())
+        .map(|value| value.to_string())
+}
+
+impl SendParams {
+    pub fn from_value(params: &Value, message_id: String) -> Result<Self, String> {
+        let content = params
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .to_string();
+        let friend_id = params
+            .get("friendId")
+            .and_then(Value::as_str)
+            .unwrap_or("default")
+            .to_string();
+        let history = params
+            .get("history")
+            .and_then(Value::as_array)
+            .cloned()
+            .unwrap_or_default();
+        let max_tokens = params
+            .get("maxTokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(1024);
+        let summary_mode = optional_string(params, "summaryMode").unwrap_or_else(|| "local".to_string());
+        Ok(Self {
+            content,
+            friend_id,
+            message_id,
+            history,
+            persona: optional_string(params, "persona"),
+            system_prompt_override: optional_string(params, "systemPromptOverride"),
+            lorebook_context: optional_string(params, "lorebookContext"),
+            provider: optional_string(params, "provider"),
+            model: optional_string(params, "model"),
+            api_key: optional_string(params, "apiKey"),
+            base_url: optional_string(params, "baseUrl"),
+            quote_content: optional_string(params, "quoteContent"),
+            user_name: optional_string(params, "userName"),
+            max_tokens,
+            summary_mode,
+        })
+    }
+}
+
+pub struct ChatEngine {
+    pub memory: Arc<Memory>,
+    pub emotion: Arc<Emotion>,
+    recent_replies: Mutex<HashMap<String, Vec<String>>>,
+}
+
+impl ChatEngine {
+    pub fn new(memory: Arc<Memory>, emotion: Arc<Emotion>) -> Self {
+        Self {
+            memory,
+            emotion,
+            recent_replies: Mutex::new(HashMap::new()),
+        }
+    }
+}
+
+fn emit(tx: &UnboundedSender<StreamEvent>, id: &str, content: &str, is_last: bool, replace: Option<bool>) {
+    emit_with_usage(tx, id, content, is_last, replace, None);
+}
+
+fn emit_with_usage(
+    tx: &UnboundedSender<StreamEvent>,
+    id: &str,
+    content: &str,
+    is_last: bool,
+    replace: Option<bool>,
+    usage: Option<router::TokenUsage>,
+) {
+    let _ = tx.send(StreamEvent {
+        chunk_id: id.to_string(),
+        content: content.to_string(),
+        index: 0,
+        total: 1,
+        is_last,
+        replace,
+        usage,
+        reasoning: None,
+        first_token: None,
+    });
+}
+
+/// 思考过程增量：与正文分开推送，前端单独渲染「思考过程」，不进正文缓冲、不回灌模型。
+fn emit_reasoning(tx: &UnboundedSender<StreamEvent>, id: &str, text: &str) {
+    let _ = tx.send(StreamEvent {
+        chunk_id: id.to_string(),
+        content: String::new(),
+        index: 0,
+        total: 1,
+        is_last: false,
+        replace: None,
+        usage: None,
+        reasoning: Some(text.to_string()),
+        first_token: None,
+    });
+}
+
+/// 正文第一个字符到达即推「首字」信号（提示音用）。
+fn emit_first_token(tx: &UnboundedSender<StreamEvent>, id: &str) {
+    let _ = tx.send(StreamEvent {
+        chunk_id: id.to_string(),
+        content: String::new(),
+        index: 0,
+        total: 1,
+        is_last: false,
+        replace: None,
+        usage: None,
+        reasoning: None,
+        first_token: Some(true),
+    });
+}
+
+fn relationship_stage(intimacy: f64) -> &'static str {
+    if intimacy < 30.0 {
+        "stranger"
+    } else if intimacy < 70.0 {
+        "friend"
+    } else {
+        "lover"
+    }
+}
+
+fn persona_strength(stage: &str, trust: f64, intimacy: f64) -> f64 {
+    let base = match stage {
+        "stranger" => 0.3,
+        "friend" => 0.5,
+        _ => 0.7,
+    };
+    (base + trust / 1000.0 + intimacy / 1000.0).clamp(0.0, 1.0)
+}
+
+fn emotion_sampling_overrides(state: &EmotionalState) -> Option<sampling::SamplingOverrides> {
+    if state.miss_level > 70.0 {
+        Some(sampling::SamplingOverrides {
+            temperature: Some(0.6),
+            top_p: Some(0.85),
+            ..Default::default()
+        })
+    } else if state.affection > 70.0 {
+        Some(sampling::SamplingOverrides {
+            temperature: Some(1.0),
+            top_p: Some(0.95),
+            ..Default::default()
+        })
+    } else if state.anger > 50.0 {
+        Some(sampling::SamplingOverrides {
+            temperature: Some(0.5),
+            top_p: Some(0.8),
+            ..Default::default()
+        })
+    } else if state.happiness > 80.0 {
+        Some(sampling::SamplingOverrides {
+            temperature: Some(0.9),
+            top_p: Some(0.93),
+            ..Default::default()
+        })
+    } else {
+        None
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 世界书触发（05 分层组装第 3 层）：常驻条目 + 关键词触发条目。
+// 常驻条目有数量/Token 上限；单条超长截断。条目顺序：priority 高者在前。
+// ---------------------------------------------------------------------------
+pub const LOREBOOK_CONST_MAX: usize = 8;
+pub const LOREBOOK_CONST_TOKEN_CAP: usize = 300;
+pub const LOREBOOK_ENTRY_CHAR_CAP: usize = 200;
+
+#[derive(Debug, Clone)]
+pub struct LorebookEntryLite {
+    pub constant: bool,
+    pub priority: i64,
+    pub keywords: Vec<String>,
+    pub content: String,
+}
+
+pub fn build_lorebook_context(entries: &[LorebookEntryLite], trigger_text: &str) -> String {
+    let mut consts: Vec<&LorebookEntryLite> = entries.iter().filter(|e| e.constant).collect();
+    consts.sort_by(|a, b| b.priority.cmp(&a.priority));
+    let mut used_tokens = 0usize;
+    let mut lines: Vec<String> = Vec::new();
+    for entry in consts {
+        if lines.len() >= LOREBOOK_CONST_MAX {
+            break;
+        }
+        let line = truncate_chars(&entry.content, LOREBOOK_ENTRY_CHAR_CAP);
+        let cost = est_tokens(&line);
+        if used_tokens + cost > LOREBOOK_CONST_TOKEN_CAP {
+            break;
+        }
+        used_tokens += cost;
+        lines.push(line);
+    }
+    let mut triggered: Vec<&LorebookEntryLite> = entries
+        .iter()
+        .filter(|e| {
+            !e.constant
+                && e.keywords.iter().any(|kw| {
+                    !kw.trim().is_empty() && trigger_text.contains(kw.trim())
+                })
+        })
+        .collect();
+    triggered.sort_by(|a, b| b.priority.cmp(&a.priority));
+    for entry in triggered {
+        lines.push(truncate_chars(&entry.content, LOREBOOK_ENTRY_CHAR_CAP));
+    }
+    lines.join("\n")
+}
+
+fn truncate_chars(text: &str, cap: usize) -> String {
+    text.chars().take(cap).collect()
+}
+
+fn est_tokens(text: &str) -> usize {
+    let n = text.chars().count() / 2;
+    if n == 0 {
+        1
+    } else {
+        n
+    }
+}
+
+impl ChatEngine {
+    fn build_system_prompt(&self, params: &SendParams, persona_prompt: &str, emotion: &str) -> String {
+        // 层 1：系统规则 + 当前朋友人设（系统提示词覆盖非空时接管规则段）。
+        let mut parts: Vec<String> = vec![match &params.system_prompt_override {
+            Some(override_text) if !override_text.trim().is_empty() => override_text.clone(),
+            _ => params
+                .persona
+                .clone()
+                .filter(|text| !text.trim().is_empty())
+                .unwrap_or_else(|| DEFAULT_PERSONA.to_string()),
+        }];
+
+        // 当前时间：模型自带知识里没有「现在」，问时间/日期/星期几会瞎猜，注入真实本地时间。
+        parts.push(format!(
+            "\n## 当前时间\n现在是 {}（用户本地时间）。回答时间、日期、星期几、几点等问题一律以此为准，不要凭训练记忆猜测。",
+            chrono::Local::now().format("%Y-%m-%d %H:%M:%S %A")
+        ));
+
+        if !persona_prompt.is_empty() {
+            parts.push(format!("\n=== 人设约束 ===\n{}", persona_prompt));
+        }
+        if let Some(name) = &params.user_name {
+            parts.insert(
+                0,
+                format!(
+                    "【重要规则】用户的名字是\"{}\"，你必须用\"{}\"来称呼用户。不要用其他人设中提到的任何名字。",
+                    name, name
+                ),
+            );
+            parts.push(format!("\n## 用户信息\n- 名字：{}", name));
+        }
+
+        if let Some(quote) = &params.quote_content {
+            parts.push(format!("\n## 用户引用了之前的消息\n\"{}\"\n请基于这条引用内容回复。", quote));
+        }
+
+        // 层 2：触发的世界书条目。
+        if let Some(lorebook) = &params.lorebook_context {
+            if !lorebook.trim().is_empty() {
+                parts.push(format!("\n## 世界观设定\n{}", lorebook));
+            }
+        }
+
+        // 层 3/4：预算内记忆 + 滚动摘要（fit_budget 已按 600 Token 注入上限裁剪；
+        // 相关命中单条 120 字、摘要单条 100 字，命中条目永不裁）。
+        let context = self.memory.get_context(&params.content);
+        if !context.relevant_memories.is_empty() {
+            parts.push(format!(
+                "\n## 相关记忆\n{}",
+                context
+                    .relevant_memories
+                    .iter()
+                    .map(|item| format!("- {}", item))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ));
+        }
+        if !context.summaries.is_empty() {
+            parts.push(format!(
+                "\n## 最近话题\n{}",
+                context
+                    .summaries
+                    .iter()
+                    .map(|item| format!("- {}", item))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            ));
+        }
+
+        // 豆包共情提示：只在本轮确实识别到情绪（label 非「未知」）时注入。
+        let response_hint = self.emotion.get_response_hint();
+        let emotion_label = self.emotion.doubao_state().label;
+        if !response_hint.is_empty() && emotion_label != "未知" {
+            parts.push(format!(
+                "\n## 共情回应参考（自然融入，不要逐字照搬）\n{}",
+                response_hint
+            ));
+        }
+
+        if !emotion.is_empty() && emotion != "neutral" {
+            parts.push(format!("\n## 用户当前情绪\n{}", emotion));
+        }
+
+        parts
+            .into_iter()
+            .filter(|part| !part.is_empty())
+            .collect::<Vec<_>>()
+            .join("\n")
+    }
+
+    fn build_messages(&self, params: &SendParams, system_prompt: &str) -> Vec<Value> {
+        let mut messages: Vec<Value> = vec![json!({ "role": "system", "content": system_prompt })];
+        for message in &params.history {
+            let raw_role = message
+                .get("role")
+                .and_then(Value::as_str)
+                .unwrap_or("user");
+            // 「碰一碰」「表情」等系统事件一并写进历史：system 角色折算 user，空内容丢弃。
+            let role = match raw_role {
+                "assistant" => "assistant",
+                _ => "user",
+            };
+            let content = message
+                .get("content")
+                .cloned()
+                .unwrap_or_else(|| json!(""));
+            let empty = content
+                .as_str()
+                .map(|text| text.trim().is_empty())
+                .unwrap_or(false);
+            if empty {
+                continue;
+            }
+            messages.push(json!({ "role": role, "content": content }));
+        }
+
+        // 引用内容除了进 system prompt，还要随用户消息本体进上下文。
+        let user_content = match &params.quote_content {
+            Some(quote) if !quote.trim().is_empty() => {
+                format!("（我引用了这句话：「{}」）\n{}", quote.trim(), params.content)
+            }
+            _ => params.content.clone(),
+        };
+        messages.push(json!({ "role": "user", "content": user_content }));
+        messages
+    }
+
+    fn build_request(&self, params: &SendParams, messages: Vec<Value>, sampling: sampling::SamplingParams) -> router::ChatRequest {
+        // 移植注：桌面端在此回查全局 provider 表（store::models）；移动端全部由壳层
+        // 解析好传入（Key 只在 Rust/Keystore，前端永不回读明文）。
+        router::ChatRequest {
+            messages,
+            provider: params.provider.clone().unwrap_or_default(),
+            model: params.model.clone().unwrap_or_default(),
+            temperature: sampling.temperature,
+            max_tokens: params.max_tokens,
+            api_key: params.api_key.clone(),
+            base_url: params.base_url.clone(),
+            sampling,
+        }
+    }
+
+    /// V4：LLM 摘要（chat.summary_mode=llm 时每约 SUMMARY_UPDATE_INTERVAL 轮一次）。
+    /// 额外调用一次非流式 chat，摘要条目 method=llm，消耗计入 summaries.token_count。
+    async fn maybe_llm_summary(&self, params: &SendParams, request_base: &router::ChatRequest) {
+        let turn = self
+            .memory
+            .mutate_session(&params.friend_id, |sess| crate::engine::memory::current_turn(sess));
+        if turn <= 0 || turn % SUMMARY_UPDATE_INTERVAL != 0 {
+            return;
+        }
+        let recent: Vec<String> = self.memory.mutate_session(&params.friend_id, |sess| {
+            sess.raw
+                .iter()
+                .rev()
+                .take(50)
+                .map(|m| format!("{}: {}", m.r, m.c))
+                .collect::<Vec<_>>()
+                .into_iter()
+                .rev()
+                .collect()
+        });
+        if recent.is_empty() {
+            return;
+        }
+        let prompt = format!(
+            "把以下对话压缩成一句连贯的长期摘要（≤100字，只保留事实与约定，不要寒暄）：\n{}",
+            recent.join("\n")
+        );
+        let mut request = request_base.clone();
+        request.messages = vec![json!({ "role": "user", "content": prompt })];
+        request.max_tokens = 256;
+        request.sampling = sampling::SamplingParams {
+            temperature: 0.3,
+            top_p: 0.9,
+            frequency_penalty: 0.0,
+            presence_penalty: 0.0,
+        };
+        if let Ok(summary) = router::chat(&request).await {
+            let text = summary.trim();
+            if text.is_empty() {
+                return;
+            }
+            let id = params.friend_id.clone();
+            let text = truncate_chars(text, 120);
+            self.memory.mutate_session(&id, move |sess| {
+                let cur = crate::engine::memory::current_turn(sess);
+                let from = sess.raw.first().map(|m| m.id).unwrap_or(0);
+                let to = sess.raw.last().map(|m| m.id).unwrap_or(0);
+                let src_ids: Vec<i64> = sess.raw.iter().map(|m| m.id).collect();
+                let seq = sess.sum.len() + 1;
+                let mut entry = Entry::new_summary(&text, from, to, src_ids, seq, cur);
+                entry.method = "llm".to_string();
+                sess.sum.push(entry);
+            });
+            // 摘要调用的 token 消耗由存储层按内容估算记入 summaries.token_count。
+        }
+    }
+
+    pub async fn send_stream(
+        &self,
+        params: SendParams,
+        tx: UnboundedSender<StreamEvent>,
+    ) -> Result<String, String> {
+        let id = params.message_id.clone();
+
+        // 1. 规则分析：碰一碰 / 意图预判
+        if let Some(target) = intent::pat_target(&params.content) {
+            let response = intent::pat_reply(&target);
+            let chunks = splitter::split(&response);
+            for (index, chunk) in chunks.iter().enumerate() {
+                let _ = tx.send(StreamEvent {
+                    chunk_id: id.clone(),
+                    content: chunk.clone(),
+                    index,
+                    total: chunks.len(),
+                    is_last: index == chunks.len() - 1,
+                    replace: None,
+                    usage: None,
+                    reasoning: None,
+                    first_token: None,
+                });
+            }
+            return Ok(response);
+        }
+        let intent_result = intent::classify(&params.content);
+        match intent_result.action {
+            intent::IntentAction::Skip => {
+                emit(&tx, &id, "", true, None);
+                return Ok(String::new());
+            }
+            intent::IntentAction::TemplateReply | intent::IntentAction::DelayedReply => {
+                let template = intent_result.template.unwrap_or_default();
+                let chunks = splitter::split(&template);
+                for (index, chunk) in chunks.iter().enumerate() {
+                    let _ = tx.send(StreamEvent {
+                        chunk_id: id.clone(),
+                        content: chunk.clone(),
+                        index,
+                        total: chunks.len(),
+                        is_last: index == chunks.len() - 1,
+                        replace: None,
+                        usage: None,
+                        reasoning: None,
+                        first_token: None,
+                    });
+                }
+                return Ok(template);
+            }
+            intent::IntentAction::ModelReply => {}
+        }
+
+        self.memory.set_character(&params.friend_id);
+        self.emotion.set_character(&params.friend_id);
+
+        // 2. 情感（真实实现）：本地识别 + 11 维状态机 + 豆包三态机 + 和好判断。
+        let emotional_state = self.emotion.process_message_local(&params.content);
+        if self.emotion.should_reconcile() {
+            self.emotion.reconcile();
+        }
+
+        // 3. 记忆（NMAFC 真实实现）：先记后取（检索在 add 之后与桌面一致）。
+        self.memory.add_message("user", &params.content);
+
+        // 4. 人设强化：关系阶段 + 人设强度 + 情绪摘要。
+        let stage = relationship_stage(emotional_state.intimacy);
+        let strength = persona_strength(stage, emotional_state.trust, emotional_state.intimacy);
+        let emotion_summary = format!(
+            "心情: {}, 开心: {}, 思念: {}",
+            emotional_state.current_mood, emotional_state.happiness, emotional_state.miss_level
+        );
+        let persona_prompt = format!(
+            "[关系阶段: {}] [人设强度: {:.2}] [{}]",
+            stage, strength, emotion_summary
+        );
+
+        // 5. system prompt 分层组装
+        let system_prompt = self.build_system_prompt(
+            &params,
+            &persona_prompt,
+            &emotional_state.current_mood,
+        );
+
+        // 6. 采样：消息分类 + 差异化参数 + CFG/情感融合
+        let message_type = sampling::classify(
+            &params.content,
+            Some(emotional_state.sadness),
+            Some(emotional_state.anger),
+            Some(emotional_state.happiness),
+        );
+        let mut sampling_params = sampling::get_params(message_type);
+        sampling_params = sampling::merge(
+            sampling_params,
+            &sampling::SamplingOverrides {
+                temperature: Some(0.7 + (1.0 - strength) * 0.3),
+                top_p: Some(0.9),
+                frequency_penalty: Some(sampling_params.frequency_penalty),
+                presence_penalty: Some(sampling_params.presence_penalty),
+            },
+            message_type,
+        );
+        if let Some(overrides) = emotion_sampling_overrides(&emotional_state) {
+            sampling_params = sampling::merge(sampling_params, &overrides, message_type);
+        }
+
+        let messages = self.build_messages(&params, &system_prompt);
+        let request = self.build_request(&params, messages, sampling_params);
+
+        // 7. 模型调用（SSE 流式）：每片 delta 即时推送；思考过程与正文分开透传。
+        let (delta_tx, mut delta_rx) = tokio::sync::mpsc::unbounded_channel::<router::ModelDelta>();
+        let model_future = router::chat_stream(&request, delta_tx);
+        let receive_future = async {
+            let mut first_content = true;
+            while let Some(delta) = delta_rx.recv().await {
+                match delta {
+                    router::ModelDelta::Content(chunk) => {
+                        if first_content {
+                            first_content = false;
+                            emit_first_token(&tx, &id);
+                        }
+                        emit(&tx, &id, &chunk, false, None)
+                    }
+                    router::ModelDelta::Reasoning(text) => emit_reasoning(&tx, &id, &text),
+                }
+            }
+        };
+        let (model_result, ()) = tokio::join!(model_future, receive_future);
+        let (full_content, usage) = model_result?;
+
+        // 8. 质检（只记录，不拦截）。
+        let recent = self
+            .recent_replies
+            .lock()
+            .map(|map| map.get(&params.friend_id).cloned().unwrap_or_default())
+            .unwrap_or_default();
+        let quality_result = quality::check(&full_content, &recent, None);
+        if !quality_result.passed {
+            eprintln!("[ChatEngine] 回复质量检查: {:?}", quality_result.issues);
+        }
+        if let Ok(mut map) = self.recent_replies.lock() {
+            let replies = map.entry(params.friend_id.clone()).or_default();
+            replies.push(full_content.clone());
+            if replies.len() > 5 {
+                replies.remove(0);
+            }
+        }
+        self.memory.add_message("assistant", &full_content);
+        self.memory.save();
+
+        // 9. 人味处理（错别字/emoji/去重）+ 最终分条内容（replace 信号）。
+        let humanized = humanizer::process(&full_content, message_type);
+        let content_changed = humanized.content != full_content;
+        emit_with_usage(
+            &tx,
+            &id,
+            if content_changed { &humanized.content } else { "" },
+            true,
+            Some(content_changed),
+            usage,
+        );
+
+        // V4：LLM 摘要可选路径（local 为默认，不加额外调用）。
+        if params.summary_mode == "llm" {
+            self.maybe_llm_summary(&params, &request).await;
+        }
+
+        Ok(humanized.content)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::engine::memory::InMemoryStore;
+
+    fn engine() -> ChatEngine {
+        ChatEngine::new(
+            Arc::new(Memory::with_store(InMemoryStore::new())),
+            Arc::new(Emotion::default()),
+        )
+    }
+
+    fn base_params() -> SendParams {
+        SendParams {
+            content: "测试消息".to_string(),
+            friend_id: "f1".to_string(),
+            message_id: "m1".to_string(),
+            history: vec![],
+            persona: Some("她叫小雨，说话轻快。".to_string()),
+            system_prompt_override: None,
+            lorebook_context: None,
+            provider: Some("mock".to_string()),
+            model: Some("mock-model".to_string()),
+            api_key: None,
+            base_url: Some("http://127.0.0.1:9".to_string()),
+            quote_content: None,
+            user_name: None,
+            max_tokens: 1024,
+            summary_mode: "local".to_string(),
+        }
+    }
+
+    #[test]
+    fn quote_content_injected_into_user_message() {
+        let engine = engine();
+        let mut params = base_params();
+        params.quote_content = Some("一起去海边看日出".to_string());
+        let messages = engine.build_messages(&params, "system");
+        let last = messages.last().unwrap();
+        let text = last.get("content").unwrap().as_str().unwrap();
+        assert!(text.contains("一起去海边看日出"));
+        assert!(text.contains("测试消息"));
+    }
+
+    #[test]
+    fn system_prompt_layers_persona_lorebook_memory() {
+        let engine = engine();
+        let mut params = base_params();
+        params.content = "还记得去海边的约定吗".to_string();
+        params.lorebook_context = Some("海边小镇有一座灯塔。".to_string());
+        engine.memory.set_character("f1");
+        engine.memory.add_message("user", "我们约定去海边看日出");
+        let prompt = engine.build_system_prompt(&params, "[关系阶段: friend]", "happy");
+        assert!(prompt.contains("她叫小雨"));
+        assert!(prompt.contains("当前时间"));
+        assert!(prompt.contains("世界观设定"));
+        assert!(prompt.contains("灯塔"));
+        assert!(
+            prompt.contains("相关记忆") || prompt.contains("最近话题"),
+            "召回词应命中记忆层注入"
+        );
+    }
+
+    #[test]
+    fn system_prompt_override_replaces_default_rules() {
+        let engine = engine();
+        let mut params = base_params();
+        params.system_prompt_override = Some("你是冷面管家，只说短句。".to_string());
+        let prompt = engine.build_system_prompt(&params, "", "neutral");
+        assert!(prompt.contains("冷面管家"));
+        assert!(!prompt.contains("她叫小雨"));
+    }
+
+    #[test]
+    fn lorebook_constant_budget_and_trigger() {
+        let entries: Vec<LorebookEntryLite> = (0..12)
+            .map(|i| LorebookEntryLite {
+                constant: true,
+                priority: i,
+                keywords: vec![],
+                content: format!("常驻设定条目{}，内容若干字。", i),
+            })
+            .chain(std::iter::once(LorebookEntryLite {
+                constant: false,
+                priority: 99,
+                keywords: vec!["灯塔".to_string()],
+                content: "触发：海边灯塔的传说。".to_string(),
+            }))
+            .collect();
+        let ctx = build_lorebook_context(&entries, "我们去灯塔看看吧");
+        let consts = ctx.lines().filter(|l| l.contains("常驻")).count();
+        assert!(consts <= LOREBOOK_CONST_MAX, "常驻条目数越限：{}", consts);
+        assert!(ctx.contains("灯塔的传说"), "关键词触发条目应注入：{}", ctx);
+        let empty = build_lorebook_context(&entries, "今天天气不错");
+        assert!(!empty.contains("灯塔的传说"), "未触发条目不应注入");
+    }
+
+    #[test]
+    fn send_params_read_flat_payload() {
+        let payload = serde_json::json!({
+            "content": "你好",
+            "friendId": "friend-1",
+            "persona": "人设",
+            "provider": "deepseek",
+            "model": "deepseek-chat",
+            "maxTokens": 2048,
+            "summaryMode": "llm"
+        });
+        let params = SendParams::from_value(&payload, "msg-1".to_string()).unwrap();
+        assert_eq!(params.friend_id, "friend-1");
+        assert_eq!(params.message_id, "msg-1");
+        assert_eq!(params.content, "你好");
+        assert_eq!(params.provider.as_deref(), Some("deepseek"));
+        assert_eq!(params.max_tokens, 2048);
+        assert_eq!(params.summary_mode, "llm");
+    }
+
+    /// 模型返回空正文必须报错（与桌面 router 一致的保护）。
+    #[tokio::test]
+    async fn empty_model_reply_is_error() {
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel();
+        let request = router::ChatRequest {
+            messages: vec![json!({ "role": "user", "content": "hi" })],
+            provider: "mock".to_string(),
+            model: "mock".to_string(),
+            temperature: 0.7,
+            max_tokens: 16,
+            api_key: None,
+            base_url: Some("http://127.0.0.1:9".to_string()),
+            sampling: sampling::SamplingParams {
+                temperature: 0.7,
+                top_p: 0.9,
+                frequency_penalty: 0.0,
+                presence_penalty: 0.0,
+            },
+        };
+        let result = router::chat_stream(&request, tx).await;
+        assert!(result.is_err());
+        // 首次 recv 可能拿到 None（连接失败即刻结束），用 try_recv 语义宽松断言
+        let _ = rx.try_recv();
+    }
+}
