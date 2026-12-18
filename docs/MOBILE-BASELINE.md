@@ -7,8 +7,10 @@
 
 | 包 | 状态 | 体积 | 说明 |
 |---|---|---|---|
-| `xuyu-1.0.0-arm64-release.apk`（arm64-v8a） | ✅ 实测 | **4.52 MB** | M0 门禁 ≤20MB，通过 |
-| `xuyu-1.0.0-universal-release.apk`（arm64-v8a + armeabi-v7a + x86_64） | ✅ 实测 | **8.79 MB** | 兜底包，不设体积门禁 |
+| `xuyu-1.0.0-arm64-release.apk`（arm64-v8a） | ✅ 实测 | M0: **4.52 MB** → M1: **5.78 MB** | 门禁 ≤20MB，通过（M1 增量为聊天引擎 + P05/P07/P08/P12） |
+| `xuyu-1.0.0-universal-release.apk`（arm64-v8a + armeabi-v7a + x86_64） | ✅ 实测 | M0: **8.79 MB** → M1: **12.43 MB** | 兜底包，不设体积门禁 |
+
+> 签名（M1 实测，`apksigner verify`）：两包均 v3 scheme 通过，版本 `versionCode='1000001' versionName='1.0.0'`（aapt2 badging），debuggable 无标记。证书指纹与 M0 相同（同一密钥）：SHA-256 `90BA7AB7BE76EA4E8B552F5EEF49497078B37245F84C65D176E76A8A56B27B83`。
 
 口径：APK 文件字节数（`Get-Item` 实测），保留两位小数 MB（1 MB = 1,048,576 B）。原生库 release 已 `llvm-strip --strip-unneeded`，`jniLibs.useLegacyPackaging = true` 压缩存储。
 
