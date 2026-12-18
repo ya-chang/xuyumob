@@ -28,8 +28,6 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
         .setup(|_app, _api| {
             #[cfg(target_os = "android")]
             {
-                use tauri::Manager;
-                let _ = &_app;
                 let handle = _api.register_android_plugin("app.xuyu.mobile.keystore", "KeystorePlugin")?;
                 install_backend(Arc::new(AndroidVault { handle }))
                     .map_err(|e| -> Box<dyn std::error::Error> { e.into() })?;
@@ -53,8 +51,6 @@ pub fn init<R: Runtime>() -> TauriPlugin<R> {
 
 #[cfg(target_os = "android")]
 mod android {
-    use std::sync::Arc;
-
     use serde::{Deserialize, Serialize};
     use tauri::plugin::PluginHandle;
     use tauri::Runtime;

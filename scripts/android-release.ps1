@@ -126,7 +126,14 @@ if (-not $SkipRust) {
         if (-not (Test-Path $so)) { throw "Rust 产物缺失：$so" }
         $jni = Join-Path $genDir "app\src\main\jniLibs\$($info.jni)"
         New-Item -ItemType Directory -Force -Path $jni | Out-Null
-        Copy-Item $so (Join-Path $jni 'libxuyumob_lib.so') -Force
+        # 先清掉 tauri 遗留的符号链接/同名文件（Copy-Item 遇到自引用 symlink 会报"不能覆盖自身"）
+        $dst = Join-Path $jni 'libxuyumob_lib.so'
+        if (Test-Path $dst) {
+            $item = Get-Item $dst -Force
+            if ($item.LinkType) { Remove-Item $dst -Force }
+            elseif ($item.Length -eq 0) { Remove-Item $dst -Force }
+        }
+        Copy-Item $so $dst -Force
         if (Test-Path $strip) {
             & $strip --strip-unneeded (Join-Path $jni 'libxuyumob_lib.so') 2>&1 | Out-Null
         }
@@ -145,6 +152,8 @@ foreach ($name in $order) {
     Write-Output "== Gradle 组装 $($v.flavor) Release =="
     Push-Location $genDir
     try {
+        # 签名配置走环境变量传入（-P 带盘符路径会被 PowerShell 拆断成任务名）
+        $env:XUYU_KEYSTORE_PROPERTIES = (Resolve-Path -LiteralPath $ReleaseProps).Path
         $gradleArgs = @(
             "assemble$($v.flavor)Release",
             '-x', "rustBuild$($v.flavor)Release",
@@ -152,12 +161,14 @@ foreach ($name in $order) {
             '-x', 'rustBuildArm64Release',
             '-x', 'rustBuildArmRelease',
             '-x', 'rustBuildX86_64Release',
-            '-PxuyuReleaseProps=' + (Resolve-Path -LiteralPath $ReleaseProps).Path,
             '--console=plain'
         )
         if ($v.abiList) { $gradleArgs += "-PabiList=$($v.abiList)" }
-        & $gradle @gradleArgs 2>&1 | Select-Object -Last 12
-        if ($LASTEXITCODE -ne 0) { throw "gradle 失败（$name）" }
+        # 完整输出落盘便于排障，控制台只看尾部
+        $gradleLog = Join-Path $RepoRoot "tmp\gradle-$name.log"
+        New-Item -ItemType Directory -Force -Path (Split-Path $gradleLog) | Out-Null
+        & $gradle @gradleArgs 2>&1 | Tee-Object -FilePath $gradleLog | Select-Object -Last 12
+        if ($LASTEXITCODE -ne 0) { throw "gradle 失败（$name），完整日志：$gradleLog" }
     } finally { Pop-Location }
 
     $apkDir = Join-Path $genDir "app\build\outputs\apk\$($v.flavor.ToLower())\release"

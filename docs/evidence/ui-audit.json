@@ -1,0 +1,221 @@
+{
+  "generatedAt": "2026-12-18T00:49:01.506Z",
+  "baseUrl": "http://127.0.0.1:9451/",
+  "widths": {
+    "360": {
+      "innerWidth": 360,
+      "docScrollWidth": 360,
+      "bodyScrollWidth": 360,
+      "hasHScroll": false,
+      "touchCount": 8,
+      "touchViolations": [],
+      "clippedElements": [],
+      "visibleHeadings": [
+        "消息"
+      ],
+      "tabbarVisible": true,
+      "tabbarBottom": 820,
+      "viewportHeight": 820,
+      "versionLine": "絮语 Xuyu 安卓移动端 · 版本 1.0.0 · M0 地基"
+    },
+    "390": {
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "bodyScrollWidth": 390,
+      "hasHScroll": false,
+      "touchCount": 8,
+      "touchViolations": [],
+      "clippedElements": [],
+      "visibleHeadings": [
+        "消息"
+      ],
+      "tabbarVisible": true,
+      "tabbarBottom": 820,
+      "viewportHeight": 820,
+      "versionLine": "絮语 Xuyu 安卓移动端 · 版本 1.0.0 · M0 地基"
+    },
+    "412": {
+      "innerWidth": 412,
+      "docScrollWidth": 412,
+      "bodyScrollWidth": 412,
+      "hasHScroll": false,
+      "touchCount": 8,
+      "touchViolations": [],
+      "clippedElements": [],
+      "visibleHeadings": [
+        "消息"
+      ],
+      "tabbarVisible": true,
+      "tabbarBottom": 820,
+      "viewportHeight": 820,
+      "versionLine": "絮语 Xuyu 安卓移动端 · 版本 1.0.0 · M0 地基"
+    }
+  },
+  "flow": {
+    "scrollRetention": {
+      "before": 240,
+      "mid": 240,
+      "midActive": "false",
+      "after": 240,
+      "preserved": true
+    },
+    "secondaryFromMessages": {
+      "entered": {
+        "path": "/chat",
+        "tabbar": false,
+        "secondary": true
+      },
+      "back": {
+        "path": "/messages",
+        "tabbar": true,
+        "activeTab": "tab-messages"
+      }
+    },
+    "secondaryFromMeAndAllRoutes": [
+      {
+        "route": "/appearance",
+        "pageId": "P10",
+        "hasSecondary": true,
+        "noTabbar": true,
+        "hasBack": true,
+        "h1": [
+          "主题外观"
+        ],
+        "afterPath": "/me"
+      },
+      {
+        "route": "/plugins",
+        "pageId": "P11",
+        "hasSecondary": true,
+        "noTabbar": true,
+        "hasBack": true,
+        "h1": [
+          "插件中心"
+        ],
+        "afterPath": "/me"
+      },
+      {
+        "route": "/model-service",
+        "pageId": "P12",
+        "hasSecondary": true,
+        "noTabbar": true,
+        "hasBack": true,
+        "h1": [
+          "模型服务"
+        ],
+        "afterPath": "/me"
+      },
+      {
+        "route": "/backup",
+        "pageId": "P13",
+        "hasSecondary": true,
+        "noTabbar": true,
+        "hasBack": true,
+        "h1": [
+          "数据备份"
+        ],
+        "afterPath": "/me"
+      },
+      {
+        "route": "/settings",
+        "pageId": "P14",
+        "hasSecondary": true,
+        "noTabbar": true,
+        "hasBack": true,
+        "h1": [
+          "设置"
+        ],
+        "afterPath": "/me"
+      },
+      {
+        "route": "/about",
+        "pageId": "P15",
+        "hasSecondary": true,
+        "noTabbar": true,
+        "hasBack": true,
+        "h1": [
+          "关于"
+        ],
+        "afterPath": "/me"
+      },
+      {
+        "route": "/friend",
+        "pageId": "P06",
+        "hasSecondary": true,
+        "noTabbar": true,
+        "hasBack": true,
+        "h1": [
+          "朋友详情"
+        ],
+        "afterPath": "/contacts"
+      },
+      {
+        "route": "/friend-edit",
+        "pageId": "P07",
+        "hasSecondary": true,
+        "noTabbar": true,
+        "hasBack": true,
+        "h1": [
+          "编辑朋友"
+        ],
+        "afterPath": "/contacts"
+      },
+      {
+        "route": "/friend-new",
+        "pageId": "P08",
+        "hasSecondary": true,
+        "noTabbar": true,
+        "hasBack": true,
+        "h1": [
+          "新建朋友"
+        ],
+        "afterPath": "/contacts"
+      },
+      {
+        "route": "/moment",
+        "pageId": "P09",
+        "hasSecondary": true,
+        "noTabbar": true,
+        "hasBack": true,
+        "h1": [
+          "动态详情 / 发布"
+        ],
+        "afterPath": "/moments"
+      }
+    ],
+    "meEntryClickThrough": {
+      "entered": {
+        "path": "/settings",
+        "secondary": true,
+        "noTabbar": true
+      },
+      "back": {
+        "path": "/me",
+        "activeTab": "tab-me"
+      }
+    }
+  },
+  "keyboard": {
+    "openState": {
+      "focused": true,
+      "attr": "open",
+      "tabbarPresent": true,
+      "tabbarDisplay": "none",
+      "tabbarVisible": false,
+      "keyboardInsetVar": "0px"
+    },
+    "closedState": {
+      "attr": "closed",
+      "tabbarDisplay": "flex"
+    },
+    "chatState": {
+      "hasComposer": true,
+      "noTabbar": true,
+      "padBefore": 8,
+      "padAfter": 308
+    }
+  },
+  "consoleErrors": [],
+  "failures": [],
+  "passed": true
+}

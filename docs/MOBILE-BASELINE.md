@@ -7,8 +7,8 @@
 
 | 包 | 状态 | 体积 | 说明 |
 |---|---|---|---|
-| `xuyu-1.0.0-arm64-release.apk`（arm64-v8a） | 待构建回填 | — | M0 门禁 ≤20MB |
-| `xuyu-1.0.0-universal-release.apk`（arm64-v8a + armeabi-v7a + x86_64） | 待构建回填 | — | 兜底包，不设体积门禁 |
+| `xuyu-1.0.0-arm64-release.apk`（arm64-v8a） | ✅ 实测 | **4.52 MB** | M0 门禁 ≤20MB，通过 |
+| `xuyu-1.0.0-universal-release.apk`（arm64-v8a + armeabi-v7a + x86_64） | ✅ 实测 | **8.79 MB** | 兜底包，不设体积门禁 |
 
 口径：APK 文件字节数（`Get-Item` 实测），保留两位小数 MB（1 MB = 1,048,576 B）。原生库 release 已 `llvm-strip --strip-unneeded`，`jniLibs.useLegacyPackaging = true` 压缩存储。
 
@@ -30,11 +30,25 @@ pwsh -NoProfile -File scripts/measure-startup.ps1 -Apk dist/android/xuyu-1.0.0-a
 
 ## 三、三档宽度布局实测（360 / 390 / 412dp 与键盘态）
 
-| 项目 | 结果 | 方法 |
-|---|---|---|
-| 360dp / 390dp / 412dp 无横向滚动、无右侧截断 | 待审计回填（见 `docs/M0-ACCEPTANCE.md`） | 无头 Chrome 390/360/412 视口自动量测 `scrollWidth <= innerWidth` + 截图存 `docs/evidence/screens/` |
-| 触控目标 ≥44dp（`--touch-min: 44px`） | 待审计回填 | 同上量测 tab / 返回 / 入口行 rect |
-| 键盘弹起底栏不遮挡不上浮 | 待审计回填（Web 层：`html[data-keyboard="open"] .tabbar{display:none}` + 占位输入框） | 同上触发 `keyboard-probe-input` 验证 `data-keyboard=open` 与底栏隐藏；真机 IME 复核待设备 |
+无头 Chrome（CDP，mobile 视口 820px 高，2x DPR）自动量测 `node scripts/ui-audit.mjs`，结果 `docs/evidence/ui-audit.json` 全部 **passed=true**：
+
+| 项目 | 360dp | 390dp | 412dp |
+|---|---|---|---|
+| `documentElement` / `body` 横向滚动 | 无（360/360） | 无（390/390） | 无（412/412） |
+| 元素超出视口（截断） | 0 | 0 | 0 |
+| 可见触控目标（全部 ≥44px） | 8 个，违规 0 | 8 个，违规 0 | 8 个，违规 0 |
+| 可见 h1 数量（单页标题） | 1 | 1 | 1 |
+| 底栏可见且贴底 | 是（bottom 820/820） | 是 | 是 |
+| 截图 | `docs/evidence/screens/shell-360.png` | `shell-390.png`、`shell-390-keyboard.png` | `shell-412.png` |
+
+交互与键盘态实测（390dp）：
+
+- 四 Tab 切换滚动保留：消息页 `scrollTop=240` → 切通讯录/动态/我的/回消息后 `240`，`preserved=true`。
+- 二级页返回：消息页 → `/chat` → 页内返回回到 `/messages` 且激活 `tab-messages`；`/messages`→设置 `/settings` 返回 `/me` 激活 `tab-me`；其余 10 个二级页（P06–P15）均可渲染、无底栏、有返回按钮、可见 h1=1，返回后回到各自来源 Tab（`/contacts` / `/moments` / `/me`）。
+- 键盘占位输入框真实点击聚焦：`html[data-keyboard="open"]`，底栏 `display: none`（不遮挡、不上浮）；失焦后恢复 `data-keyboard="closed"` 与 `display: flex`。
+- `/chat` 二级页无底栏；聊天占位输入栏 `padding-bottom` 在 `--keyboard-inset: 300px` 时由 8px 增至 308px，按键盘高度避让。
+- 控制台错误：0。
+- 说明：以上为 Web 层无头浏览器实测；真机 WebView / 系统软键盘 IME 的 insets 桥（`SystemUiPlugin.getInsets`）需真机复核（当前无设备连接）。
 
 ## 四、SQLite 与 Keystore 自动化测试（实测）
 
@@ -46,5 +60,6 @@ pwsh -NoProfile -File scripts/measure-startup.ps1 -Apk dist/android/xuyu-1.0.0-a
 
 ## 五、签名与版本机制
 
-- 正式签名：`apksigner verify --print-certs` 证书 SHA-256 指纹与 versionCode 递增验证记录见 `docs/M0-ACCEPTANCE.md`。
-- 密钥位置（仓库外）：`仓库外密钥目录\release.jks` 与 `keystore.properties`；`.gitignore` 已覆盖 `*.jks` / `*.keystore` / `keystore.properties`。
+- 正式签名（实测，`apksigner verify --print-certs`，两包一致）：v3 scheme 通过，Signer #1 DN `CN=Xuyu, OU=Mobile, O=Xuyu, L=Hangzhou, ST=Zhejiang, C=CN`，证书 SHA-256 指纹 `90BA7AB7BE76EA4E8B552F5EEF49497078B37245F84C65D176E76A8A56B27B83`。
+- versionCode 递增验证（实测）：`node scripts/version.mjs bump` 1000000 → 1000001 后重打 arm64 包，`aapt2 dump badging` 读到 `versionCode='1000001'`，递增链路生效；验证后已回滚首发 1000000 并重打，`version.mjs check` 通过。
+- 密钥位置（仓库外）：`仓库外密钥目录\release.jks` 与 `keystore.properties`；`.gitignore` 已覆盖 `*.jks` / `*.keystore` / `keystore.properties`。密钥需另行双备份（README 有要求）。
