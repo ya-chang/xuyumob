@@ -58,7 +58,8 @@ $env:CARGO_TARGET_DIR = 'D:\moli-cargo-target'
 cargo test -p xuyu-engine                    # 数据层 + Keystore 12 passed
 cargo test -p xuyumob --lib                  # 壳状态层 2 passed
 
-# 正式签名双包（arm64 + universal），产物在 dist/android/
+# 正式签名双包（arm64 + universal），产物在 dist/android/（需先指定仓库外签名配置）
+$env:XUYU_KEYSTORE_PROPERTIES = '<仓库外 keystore.properties 路径>'
 pwsh -NoProfile -File scripts/android-release.ps1
 
 # Web 层三档宽度 / 键盘 / 滚动保留自动审计与截图
@@ -70,8 +71,8 @@ pwsh -NoProfile -File scripts/measure-startup.ps1
 
 ## 正式签名与密钥保管（必读）
 
-- 正式密钥库**不进仓库**，放在仓库外：`仓库外密钥目录\`（`release.jks` + `keystore.properties`，PKCS12 / RSA 2048 / 有效期 10000 天 / alias `xuyumob`）。`.gitignore` 已覆盖 `*.jks`、`*.keystore`、`keystore.properties`。
-- 构建脚本通过 `-PxuyuReleaseProps=<path>` 或环境变量 `XUYU_KEYSTORE_PROPERTIES` 把 properties 路径交给 Gradle；`app/build.gradle.kts` 在缺少正式签名配置时会让任何 `assemble/bundle/package *Release` 任务**直接失败**，绝不退化为 debug 签名。release 构建 `debuggable=false`、`usesCleartextTraffic=false`、`allowBackup=false`。
+- 正式密钥库**不进仓库**，放在仓库外的私密目录（**具体路径不入库、不进任何文档**）：`release.jks` + `keystore.properties`（PKCS12 / RSA 2048 / 有效期 10000 天 / alias `xuyumob`）。`.gitignore` 已覆盖 `*.jks`、`*.keystore`、`keystore.properties`。
+- 构建脚本通过环境变量 `XUYU_KEYSTORE_PROPERTIES`（或 `-ReleaseProps` 参数）把 properties 路径交给 Gradle；`app/build.gradle.kts` 在缺少正式签名配置时会让任何 `assemble/bundle/package *Release` 任务**直接失败**，绝不退化为 debug 签名。release 构建 `debuggable=false`、`usesCleartextTraffic=false`、`allowBackup=false`。
 - **保管要求**：密钥与密码必须做**双备份**（例如两份离线加密介质 / 密码管理器 + 离线介质），且密钥与 `keystore.properties` 分开存放；丢失正式密钥将无法对已上架应用发布更新。禁止提交到任何 Git 仓库、云盘公共链接或聊天工具。
 - `version.json` 是 versionCode 唯一来源；`scripts/android-release.ps1` 每次构建会把 `versionName/versionCode` 写入 `src-tauri/gen/android/app/tauri.properties` 供 Gradle 读取，并在构建后用 `aapt2` 与 `apksigner` 回读校验。
 

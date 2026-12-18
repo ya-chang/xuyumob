@@ -6,8 +6,8 @@
 #   （-x 跳过 tauri 的 rustBuild 钩子，正式签名由 app/build.gradle.kts 读取仓库外密钥配置）。
 #
 # 前置：
-#   1. 正式签名配置在仓库外：仓库外密钥目录\keystore.properties
-#      也可通过环境变量 XUYU_KEYSTORE_PROPERTIES 或 -ReleaseProps 指定。
+#   1. 正式签名配置在仓库外（路径不入库），通过环境变量 XUYU_KEYSTORE_PROPERTIES
+#      或 -ReleaseProps 指定 keystore.properties 的位置。
 #   2. gen/android 已存在（npm run tauri -- android init）且已包含 Tauri 生成的
 #      tauri.build.gradle.kts / generated Kotlin（缺失时脚本会调用 android-studio-script 补生成）。
 #
@@ -39,10 +39,7 @@ if (-not $ReleaseProps) {
     $ReleaseProps = $env:XUYU_KEYSTORE_PROPERTIES
 }
 if (-not $ReleaseProps) {
-    $ReleaseProps = Join-Path $RepoRoot '仓库外密钥目录\keystore.properties'
-}
-if (-not (Test-Path -LiteralPath $ReleaseProps)) {
-    throw "缺少正式签名配置：$ReleaseProps（密钥文件不得入库，也不要退化为 debug 签名）"
+    throw "缺少正式签名配置：请设置环境变量 XUYU_KEYSTORE_PROPERTIES 或传 -ReleaseProps（密钥文件不入库、路径不入库，也不要退化为 debug 签名）"
 }
 
 # ---- 环境 ----

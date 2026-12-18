@@ -8,7 +8,7 @@ src-tauri/target/
 *.log
 !evidence/*.log
 
-# 签名密钥永远不入库（正式密钥库放在仓库外 仓库外密钥目录/）
+# 签名密钥永远不入库（正式密钥库与 keystore.properties 放在仓库外私密目录）
 *.jks
 *.keystore
 keystore.properties
