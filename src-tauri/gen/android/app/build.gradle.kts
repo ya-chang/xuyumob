@@ -43,8 +43,11 @@ android {
         if (hasReleaseKeystore) {
             create("release") {
                 val storePath = releaseProps.getProperty("storeFile")
-                // Project.file() 对绝对路径原样返回、相对路径按项目目录解析，无需再判绝对/相对
-                storeFile = file(storePath)
+                // 相对路径以 keystore.properties 所在目录为基准（密钥目录不入库、可整体搬移）；
+                // 绝对路径原样使用。
+                val propsDir = releasePropsPath?.let { file(it).parentFile }
+                val storeAbs = propsDir?.resolve(storePath)
+                storeFile = if (storeAbs != null && storeAbs.exists()) storeAbs else file(storePath)
                 storePassword = releaseProps.getProperty("storePassword")
                 keyAlias = releaseProps.getProperty("keyAlias")
                 keyPassword = releaseProps.getProperty("keyPassword")
