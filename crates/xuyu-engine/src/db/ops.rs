@@ -126,10 +126,42 @@ pub struct FriendHit {
     pub remark: Option<String>,
 }
 
+/// 朋友级模型绑定（N5B：无全局默认模型，每位朋友单独绑定服务商+模型）。
+/// `context_window` 为该朋友对该模型上下文窗口的覆盖值（P12 可配；None = 用服务商配置）。
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct ModelBinding {
+    pub provider_id: String,
+    pub model: Option<String>,
+    pub context_window: Option<i64>,
+}
+
+impl ModelBinding {
+    pub fn to_json(&self) -> String {
+        serde_json::to_string(self).unwrap_or_else(|_| "{}".to_string())
+    }
+}
+
+/// 解析 `friends.model_binding` 列。容错：M0 曾只存 provider id 裸字符串，
+/// 无 `{` 前缀时按 provider_id 解析；解析失败返回 None（视为未绑定）。
+pub fn parse_model_binding(raw: Option<&str>) -> Option<ModelBinding> {
+    let s = raw?.trim();
+    if s.is_empty() {
+        return None;
+    }
+    if s.starts_with('{') {
+        return serde_json::from_str::<ModelBinding>(s).ok();
+    }
+    Some(ModelBinding {
+        provider_id: s.to_string(),
+        model: None,
+        context_window: None,
+    })
+}
+
 fn fts_query(input: &str) -> Option<String> {
     let tokens: Vec<String> = input
         .split_whitespace()
-        .filter(|t| !t.is_empty())
+        .filter(|t| t.chars().count() >= 3)
         .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
         .collect();
     if tokens.is_empty() {
@@ -139,29 +171,58 @@ fn fts_query(input: &str) -> Option<String> {
     }
 }
 
-/// 在指定朋友的范围内全文搜索消息（FTS5，软删除与别的朋友的消息不会命中）。
+/// 1–2 字短查询（trigram 索引最短 3 字）走 LIKE 兜底，返回转义后的模式。
+fn like_patterns(input: &str) -> Vec<String> {
+    input
+        .split_whitespace()
+        .filter(|t| !t.is_empty() && t.chars().count() < 3)
+        .map(|t| format!("%{}%", t.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")))
+        .collect()
+}
+
+/// 在指定朋友的范围内全文搜索消息（FTS5 trigram + 短查询 LIKE 兜底，
+/// 软删除与别的朋友的消息不会命中）。
 pub fn search_messages(
     conn: &Connection,
     friend_id: &str,
     query: &str,
     limit: u32,
 ) -> Result<Vec<MessageHit>> {
-    let Some(q) = fts_query(query) else {
+    let fts = fts_query(query);
+    let likes = like_patterns(query);
+    if fts.is_none() && likes.is_empty() {
         return Ok(Vec::new());
-    };
+    }
     let limit = limit.clamp(1, 200) as i64;
-    let mut stmt = conn.prepare(
+
+    let mut sql = String::from(
         "SELECT m.id, m.friend_id, m.conversation_id, m.content, m.created_at
-         FROM messages_fts
-         JOIN messages m ON m.rowid = messages_fts.rowid
-         WHERE messages_fts MATCH ?1
-           AND m.friend_id = ?2
-           AND m.deleted_at IS NULL
-         ORDER BY m.created_at DESC
-         LIMIT ?3",
-    )?;
+         FROM messages m",
+    );
+    let mut args: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(friend_id.to_string())];
+    let mut conds = vec!["m.friend_id = ?1".to_string(), "m.deleted_at IS NULL".to_string()];
+    let mut arg_i = 1usize;
+    if let Some(q) = &fts {
+        sql.push_str(" JOIN messages_fts ON messages_fts.rowid = m.rowid");
+        arg_i += 1;
+        conds.push(format!("messages_fts MATCH ?{arg_i}"));
+        args.push(Box::new(q.clone()));
+    }
+    for p in &likes {
+        arg_i += 1;
+        conds.push(format!("m.content LIKE ?{arg_i} ESCAPE '\\'"));
+        args.push(Box::new(p.clone()));
+    }
+    arg_i += 1;
+    sql.push_str(" WHERE ");
+    sql.push_str(&conds.join(" AND "));
+    sql.push_str(&format!(" ORDER BY m.created_at DESC LIMIT ?{arg_i}"));
+    args.push(Box::new(limit));
+    let params_ref: Vec<&dyn rusqlite::ToSql> = args.iter().map(|b| b.as_ref()).collect();
+
+    let mut stmt = conn.prepare(&sql)?;
     let rows = stmt
-        .query_map(params![q, friend_id, limit], |row| {
+        .query_map(params_ref.as_slice(), |row| {
             Ok(MessageHit {
                 id: row.get(0)?,
                 friend_id: row.get(1)?,
@@ -174,23 +235,42 @@ pub fn search_messages(
     Ok(rows)
 }
 
-/// 按名字 / 备注 / 签名全文搜索朋友（排除软删除）。
+/// 按名字 / 备注 / 签名全文搜索朋友（FTS5 trigram + 短查询 LIKE 兜底，排除软删除）。
 pub fn search_friends(conn: &Connection, query: &str, limit: u32) -> Result<Vec<FriendHit>> {
-    let Some(q) = fts_query(query) else {
+    let fts = fts_query(query);
+    let likes = like_patterns(query);
+    if fts.is_none() && likes.is_empty() {
         return Ok(Vec::new());
-    };
+    }
     let limit = limit.clamp(1, 200) as i64;
-    let mut stmt = conn.prepare(
-        "SELECT f.id, f.name, f.remark
-         FROM friends_fts
-         JOIN friends f ON f.rowid = friends_fts.rowid
-         WHERE friends_fts MATCH ?1
-           AND f.deleted_at IS NULL
-         ORDER BY f.updated_at DESC
-         LIMIT ?2",
-    )?;
+
+    let mut sql = String::from("SELECT f.id, f.name, f.remark FROM friends f");
+    let mut args: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+    let mut conds = vec!["f.deleted_at IS NULL".to_string()];
+    let mut arg_i = 0usize;
+    if let Some(q) = &fts {
+        sql.push_str(" JOIN friends_fts ON friends_fts.rowid = f.rowid");
+        arg_i += 1;
+        conds.push(format!("friends_fts MATCH ?{arg_i}"));
+        args.push(Box::new(q.clone()));
+    }
+    for p in &likes {
+        arg_i += 1;
+        conds.push(format!(
+            "(f.name LIKE ?{arg_i} ESCAPE '\\' OR f.remark LIKE ?{arg_i} ESCAPE '\\' OR f.signature LIKE ?{arg_i} ESCAPE '\\')"
+        ));
+        args.push(Box::new(p.clone()));
+    }
+    arg_i += 1;
+    sql.push_str(" WHERE ");
+    sql.push_str(&conds.join(" AND "));
+    sql.push_str(&format!(" ORDER BY f.updated_at DESC LIMIT ?{arg_i}"));
+    args.push(Box::new(limit));
+    let params_ref: Vec<&dyn rusqlite::ToSql> = args.iter().map(|b| b.as_ref()).collect();
+
+    let mut stmt = conn.prepare(&sql)?;
     let rows = stmt
-        .query_map(params![q, limit], |row| {
+        .query_map(params_ref.as_slice(), |row| {
             Ok(FriendHit {
                 id: row.get(0)?,
                 name: row.get(1)?,

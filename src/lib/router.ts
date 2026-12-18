@@ -21,18 +21,20 @@ export interface SecondaryDef {
   pageId: string;
   title: string;
   parentTab: TabKey;
+  /** 路径参数名（如 friendId）；配置后同时匹配 `/path/:param` 形式的深链 */
+  param?: string;
 }
 
 /** 二级页占位路由（对应 S2 页面地图 P05–P15），M0 只做路由与返回行为。 */
 export const SECONDARY_ROUTES: readonly SecondaryDef[] = [
-  { path: "/chat", pageId: "P05", title: "聊天", parentTab: "messages" },
-  { path: "/friend", pageId: "P06", title: "朋友详情", parentTab: "contacts" },
-  { path: "/friend-edit", pageId: "P07", title: "编辑朋友", parentTab: "contacts" },
+  { path: "/chat", pageId: "P05", title: "聊天", parentTab: "messages", param: "friendId" },
+  { path: "/friend", pageId: "P06", title: "朋友详情", parentTab: "contacts", param: "id" },
+  { path: "/friend-edit", pageId: "P07", title: "编辑朋友", parentTab: "contacts", param: "id" },
   { path: "/friend-new", pageId: "P08", title: "新建朋友", parentTab: "contacts" },
-  { path: "/moment", pageId: "P09", title: "动态详情 / 发布", parentTab: "moments" },
+  { path: "/moment", pageId: "P09", title: "动态详情 / 发布", parentTab: "moments", param: "id" },
   { path: "/appearance", pageId: "P10", title: "主题外观", parentTab: "me" },
   { path: "/plugins", pageId: "P11", title: "插件中心", parentTab: "me" },
-  { path: "/model-service", pageId: "P12", title: "模型服务", parentTab: "me" },
+  { path: "/model-service", pageId: "P12", title: "模型服务", parentTab: "me", param: "id" },
   { path: "/backup", pageId: "P13", title: "数据备份", parentTab: "me" },
   { path: "/settings", pageId: "P14", title: "设置", parentTab: "me" },
   { path: "/about", pageId: "P15", title: "关于", parentTab: "me" },
@@ -40,7 +42,14 @@ export const SECONDARY_ROUTES: readonly SecondaryDef[] = [
 
 export type Route =
   | { kind: "tab"; tab: TabKey }
-  | { kind: "secondary"; path: string; pageId: string; title: string; parentTab: TabKey };
+  | {
+      kind: "secondary";
+      path: string;
+      pageId: string;
+      title: string;
+      parentTab: TabKey;
+      params: Record<string, string>;
+    };
 
 export interface NavState {
   route: Route;
@@ -65,11 +74,33 @@ export function matchRoute(pathname: string): Route | null {
   if (sec) {
     return {
       kind: "secondary",
-      path: sec.path,
+      path,
       pageId: sec.pageId,
       title: sec.title,
       parentTab: sec.parentTab,
+      params: {},
     };
+  }
+  // 带参数深链：/chat/:friendId、/friend/:id、/friend-edit/:id 等
+  const segs = path.split("/").filter((s) => s !== "");
+  if (segs.length === 2) {
+    const def = SECONDARY_ROUTES.find((r) => r.param && r.path === `/${segs[0]}`);
+    if (def) {
+      let value = segs[1];
+      try {
+        value = decodeURIComponent(value);
+      } catch {
+        /* 保留原样 */
+      }
+      return {
+        kind: "secondary",
+        path,
+        pageId: def.pageId,
+        title: def.title,
+        parentTab: def.parentTab,
+        params: { [def.param as string]: value },
+      };
+    }
   }
   return null;
 }
@@ -138,17 +169,19 @@ function routePathForTab(tab: TabKey): string {
   return pathForTab(tab);
 }
 
-/** 前往某个路由：一级 Tab 用 replaceState（不堆栈），二级页 pushState（可返回）。 */
+/** 前往某个路由：一级 Tab 用 replaceState（不堆栈），二级页 pushState（可返回）。
+ *  depth 语义：Tab 条目一律 depth=0（二级页内跳 Tab 时归零，防止 goBack 误退历史）；
+ *  二级页 depth = 父条目 depth + 1。 */
 export function navigate(path: string): void {
   const route = matchRoute(path);
   if (!route) return;
-  const depth = depthOf(window.history.state);
   if (route.kind === "tab") {
-    window.history.replaceState({ xuyu: true, depth }, "", pathForTab(route.tab));
+    window.history.replaceState({ xuyu: true, depth: 0 }, "", pathForTab(route.tab));
     emit({ route, activeTab: route.tab });
     return;
   }
   if (state.route.kind === "secondary" && state.route.path === route.path) return;
+  const depth = depthOf(window.history.state);
   window.history.pushState({ xuyu: true, depth: depth + 1 }, "", route.path);
   emit({ route, activeTab: state.activeTab });
 }

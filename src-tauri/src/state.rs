@@ -50,14 +50,33 @@ pub fn sanitize_log_message(message: &str) -> String {
     out
 }
 
+/// 单个日志文件上限：超过后轮转（app.log → app.log.1 → …）。
+pub const MAX_LOG_BYTES: u64 = 2 * 1024 * 1024;
+/// 轮转文件保留上限（app.log.1 … app.log.N，超出删最旧）。
+pub const MAX_LOG_ROTATED: u32 = 3;
+
+fn rotate_logs(log_dir: &Path) {
+    let _ = fs::remove_file(log_dir.join(format!("app.log.{MAX_LOG_ROTATED}")));
+    for i in (1..MAX_LOG_ROTATED).rev() {
+        let _ = fs::rename(
+            log_dir.join(format!("app.log.{i}")),
+            log_dir.join(format!("app.log.{}", i + 1)),
+        );
+    }
+    let _ = fs::rename(log_dir.join("app.log"), log_dir.join("app.log.1"));
+}
+
 pub fn append_log(log_dir: &Path, level: &str, message: &str) -> std::io::Result<()> {
     fs::create_dir_all(log_dir)?;
+    let path = log_dir.join("app.log");
+    if let Ok(meta) = fs::metadata(&path) {
+        if meta.len() >= MAX_LOG_BYTES {
+            rotate_logs(log_dir);
+        }
+    }
     let clean = sanitize_log_message(message).replace(['\r', '\n'], " ");
     let line = format!("{} {} {}\n", now_ms(), level, clean);
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(log_dir.join("app.log"))?;
+    let mut file = fs::OpenOptions::new().create(true).append(true).open(path)?;
     file.write_all(line.as_bytes())
 }
 
@@ -129,6 +148,40 @@ mod tests {
         assert!(clean.contains("call provider with"));
         // 普通短横线文本不受影响
         assert_eq!(sanitize_log_message("key_ref=provider:openai masked=sk-…7766"), "key_ref=provider:openai masked=sk-…7766");
+    }
+
+    #[test]
+    fn append_log_rotates_and_caps_files() {
+        let dir = tempfile::tempdir().unwrap();
+        let log_dir = dir.path().join("logs");
+        // 造一个超过上限的日志
+        let big = "x".repeat((MAX_LOG_BYTES + 16) as usize);
+        append_log(&log_dir, "INFO", &big).unwrap();
+        assert!(log_dir.join("app.log").exists());
+
+        // 再写一条触发轮转
+        append_log(&log_dir, "INFO", "after-rotate").unwrap();
+        assert!(log_dir.join("app.log.1").exists(), "旧日志应轮转为 app.log.1");
+        let current = fs::read_to_string(log_dir.join("app.log")).unwrap();
+        assert!(current.contains("after-rotate"));
+        assert!(current.len() < 512, "轮转后当前日志不应还带着超限内容");
+
+        // 反复轮转不超上限：最多 MAX_LOG_ROTATED 个轮转文件
+        for i in 0..(MAX_LOG_ROTATED + 2) {
+            let _ = fs::write(log_dir.join("app.log"), "x".repeat(MAX_LOG_BYTES as usize + 1));
+            append_log(&log_dir, "INFO", &format!("turn-{i}")).unwrap();
+        }
+        let rotated = fs::read_dir(&log_dir)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("app.log.")
+            })
+            .count();
+        assert!(rotated <= MAX_LOG_ROTATED as usize, "轮转文件超过上限：{rotated}");
     }
 
     #[test]

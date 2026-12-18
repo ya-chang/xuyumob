@@ -402,3 +402,183 @@ fn providers_table_has_no_plaintext_key_column() {
         assert!(has_friend, "{table} 缺少 friend_id 隔离列");
     }
 }
+
+fn seed_cn_friend(db: &Database, name: &str, signature: &str) -> String {
+    let id = xuyu_engine::time::new_id();
+    let now = now_ms();
+    insert_friend(
+        db.conn(),
+        &Friend {
+            id: id.clone(),
+            name: name.to_string(),
+            remark: None,
+            signature: Some(signature.to_string()),
+            created_at: now,
+            updated_at: now,
+        },
+    )
+    .unwrap();
+    id
+}
+
+fn seed_cn_message(db: &Database, friend_id: &str, conv_id: &str, content: &str, ts: i64) -> String {
+    let id = xuyu_engine::time::new_id();
+    insert_message(
+        db.conn(),
+        &NewMessage {
+            id: &id,
+            friend_id,
+            conversation_id: conv_id,
+            role: "user",
+            content,
+            created_at: ts,
+        },
+    )
+    .unwrap();
+    id
+}
+
+#[test]
+fn chinese_fts_trigram_and_short_query_like_fallback() {
+    let dir = tempdir().unwrap();
+    let mut db = Database::open_in_memory().unwrap();
+    db.migrate(dir.path()).unwrap();
+
+    let rain = seed_cn_friend(&db, "小雨", "喜欢在公园散步");
+    let zhe = seed_cn_friend(&db, "阿哲", "篮球爱好者");
+    let conv_r = xuyu_engine::time::new_id();
+    let conv_z = xuyu_engine::time::new_id();
+    let t0 = now_ms();
+    insert_conversation(db.conn(), &conv_r, &rain, t0).unwrap();
+    insert_conversation(db.conn(), &conv_z, &zhe, t0).unwrap();
+
+    let m1 = seed_cn_message(&db, &rain, &conv_r, "今天天气真好，我们去公园散步吧", t0 + 1);
+    let m2 = seed_cn_message(&db, &rain, &conv_r, "明天天气如何还不确定", t0 + 2);
+    let _m3 = seed_cn_message(&db, &zhe, &conv_z, "我在公园跑步", t0 + 3);
+
+    // ≥3 字走 trigram：中文词组整句命中
+    let hits = search_messages(db.conn(), &rain, "公园散步", 20).unwrap();
+    assert_eq!(hits.len(), 1, "「公园散步」应命中 m1：{hits:?}");
+    assert_eq!(hits[0].id, m1);
+
+    // 2 字与 1 字走 LIKE 兜底
+    let hits2 = search_messages(db.conn(), &rain, "天气", 20).unwrap();
+    assert_eq!(hits2.len(), 2, "「天气」应命中 m1+m2：{hits2:?}");
+    let hits1 = search_messages(db.conn(), &rain, "天", 20).unwrap();
+    assert_eq!(hits1.len(), 2, "单字「天」应命中 m1+m2：{hits1:?}");
+
+    // 朋友隔离：小雨搜「公园」不能串到阿哲的「我在公园跑步」
+    let iso = search_messages(db.conn(), &rain, "公园", 20).unwrap();
+    assert_eq!(iso.len(), 1);
+    assert_eq!(iso[0].id, m1);
+    let zhe_hits = search_messages(db.conn(), &zhe, "公园", 20).unwrap();
+    assert_eq!(zhe_hits.len(), 1);
+
+    // 软删除后不命中
+    assert_eq!(soft_delete_message(db.conn(), &rain, &m1, t0 + 9).unwrap(), 1);
+    assert!(search_messages(db.conn(), &rain, "公园散步", 20).unwrap().is_empty());
+    assert!(search_messages(db.conn(), &rain, "天气", 20)
+        .unwrap()
+        .iter()
+        .all(|h| h.id != m1));
+
+    // 朋友：中文名/签名可搜（词组 + 短查询），软删除后不命中
+    assert_eq!(search_friends(db.conn(), "公园散步", 10).unwrap().len(), 1);
+    assert_eq!(search_friends(db.conn(), "小雨", 10).unwrap().len(), 1);
+    assert!(search_friends(db.conn(), "篮", 10).unwrap().iter().any(|f| f.id == zhe));
+    assert_eq!(soft_delete_friend(db.conn(), &rain, t0 + 10).unwrap(), 1);
+    assert!(search_friends(db.conn(), "小雨", 10).unwrap().is_empty());
+    assert!(search_friends(db.conn(), "公园散步", 10).unwrap().is_empty());
+}
+
+#[test]
+fn usage_source_only_allows_real_api_values() {
+    let dir = tempdir().unwrap();
+    let mut db = Database::open_in_memory().unwrap();
+    db.migrate(dir.path()).unwrap();
+    let fid = seed_friend(&db, "UsageFriend");
+    let conv = xuyu_engine::time::new_id();
+    let t0 = now_ms();
+    insert_conversation(db.conn(), &conv, &fid, t0).unwrap();
+
+    // estimated 被 CHECK 拒绝（T5B：只认真实 usage）
+    let err = db.conn().execute(
+        "INSERT INTO messages (id, friend_id, conversation_id, role, content, usage_source, created_at, updated_at)
+         VALUES ('m-est', ?1, ?2, 'assistant', 'x', 'estimated', ?3, ?3)",
+        params![fid, conv, t0],
+    );
+    assert!(err.is_err(), "usage_source='estimated' 必须被拒绝");
+
+    // 'api' 与 NULL 允许
+    db.conn().execute(
+        "INSERT INTO messages (id, friend_id, conversation_id, role, content, usage_source, created_at, updated_at)
+         VALUES ('m-api', ?1, ?2, 'assistant', 'x', 'api', ?3, ?3)",
+        params![fid, conv, t0],
+    ).unwrap();
+    db.conn().execute(
+        "INSERT INTO messages (id, friend_id, conversation_id, role, content, created_at, updated_at)
+         VALUES ('m-null', ?1, ?2, 'assistant', 'x', ?3, ?3)",
+        params![fid, conv, t0],
+    ).unwrap();
+}
+
+#[test]
+fn model_binding_json_roundtrip_and_legacy_provider_id() {
+    use xuyu_engine::db::ops::{parse_model_binding, ModelBinding};
+
+    let b = ModelBinding {
+        provider_id: "prov-1".into(),
+        model: Some("qwen3-32b".into()),
+        context_window: Some(131072),
+    };
+    let json = b.to_json();
+    assert_eq!(parse_model_binding(Some(&json)).unwrap(), b);
+
+    // M0 遗留：裸 provider id 也解析为只带 provider_id 的绑定
+    let legacy = parse_model_binding(Some("prov-2")).unwrap();
+    assert_eq!(legacy.provider_id, "prov-2");
+    assert_eq!(legacy.model, None);
+    assert_eq!(legacy.context_window, None);
+
+    assert!(parse_model_binding(None).is_none());
+    assert!(parse_model_binding(Some("")).is_none());
+    assert!(parse_model_binding(Some("{坏 JSON")).is_none());
+}
+
+#[test]
+fn snapshot_prune_keeps_latest_only() {
+    let dir = tempdir().unwrap();
+    let snap_dir = dir.path().join("snapshots");
+    std::fs::create_dir_all(&snap_dir).unwrap();
+    for i in 0..7u64 {
+        std::fs::write(
+            snap_dir.join(format!("pre-migrate-v1-to-v2-{i}.db")),
+            vec![0u8; 8],
+        )
+        .unwrap();
+        // 保证修改时间可区分
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    // 不相关文件不许被删
+    std::fs::write(snap_dir.join("user-note.txt"), "keep").unwrap();
+
+    xuyu_engine::db::migrate::prune_snapshots(&snap_dir, 5);
+    let left = std::fs::read_dir(&snap_dir)
+        .unwrap()
+        .filter(|e| {
+            e.as_ref()
+                .unwrap()
+                .path()
+                .extension()
+                .map(|x| x == "db")
+                .unwrap_or(false)
+        })
+        .count();
+    assert_eq!(left, 5, "快照应保留上限 5 份");
+    assert!(snap_dir.join("user-note.txt").exists());
+    // 保留的是最新的（后写的）
+    assert!(snap_dir.join("pre-migrate-v1-to-v2-6.db").exists());
+    assert!(snap_dir.join("pre-migrate-v1-to-v2-2.db").exists());
+    assert!(!snap_dir.join("pre-migrate-v1-to-v2-1.db").exists());
+    assert!(!snap_dir.join("pre-migrate-v1-to-v2-0.db").exists());
+}

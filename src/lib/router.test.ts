@@ -124,3 +124,72 @@ describe("router 导航与返回", () => {
     expect(window.location.pathname).toBe("/me");
   });
 });
+
+describe("路由参数与 depth 语义", () => {
+  it("/chat/:friendId 等参数深链可匹配并解析 params", () => {
+    const chat = matchRoute("/chat/f-123");
+    expect(chat?.kind).toBe("secondary");
+    if (chat?.kind === "secondary") {
+      expect(chat.pageId).toBe("P05");
+      expect(chat.params).toEqual({ friendId: "f-123" });
+    }
+    const friend = matchRoute("/friend/abc");
+    if (friend?.kind === "secondary") {
+      expect(friend.pageId).toBe("P06");
+      expect(friend.params).toEqual({ id: "abc" });
+    }
+    const edit = matchRoute("/friend-edit/a%20b");
+    if (edit?.kind === "secondary") {
+      expect(edit.pageId).toBe("P07");
+      expect(edit.params).toEqual({ id: "a b" });
+    }
+    // 无参基础路径依旧可用，多余段与未知段不匹配
+    expect(matchRoute("/chat")?.kind).toBe("secondary");
+    expect(matchRoute("/chat/a/b")).toBeNull();
+    expect(matchRoute("/nope/x")).toBeNull();
+  });
+
+  it("参数深链直开补哨兵：params 保留、返回回消息页", async () => {
+    reset("/chat/f-123");
+    initRouter();
+    const r = getNavSnapshot().route;
+    expect(r.kind === "secondary" ? r.pageId : null).toBe("P05");
+    if (r.kind === "secondary") expect(r.params.friendId).toBe("f-123");
+    expect((window.history.state as { depth: number }).depth).toBe(1);
+
+    window.history.back();
+    await new Promise((res) => setTimeout(res, 20));
+    expect(getNavSnapshot().route).toEqual({ kind: "tab", tab: "messages" });
+  });
+
+  it("二级页内跳 Tab：depth 归零，goBack 不再误退历史", async () => {
+    reset("/");
+    initRouter();
+    navigate("/contacts");
+    navigate("/friend-edit/f1");
+    expect((window.history.state as { depth: number }).depth).toBe(1);
+
+    // 二级页内直接跳 Tab（如完成编辑回通讯录）
+    navigate("/contacts");
+    expect(getNavSnapshot().route).toEqual({ kind: "tab", tab: "contacts" });
+    expect((window.history.state as { depth: number }).depth).toBe(0);
+
+    // goBack 在 depth=0 不触发 history.back，不跳回二级页
+    const lenBefore = window.history.length;
+    goBack();
+    await new Promise((res) => setTimeout(res, 20));
+    expect(getNavSnapshot().route).toEqual({ kind: "tab", tab: "contacts" });
+    expect(window.location.pathname).toBe("/contacts");
+    expect(window.history.length).toBe(lenBefore);
+  });
+
+  it("不同朋友的聊天深链不互相顶替（参数化路径参与去重）", () => {
+    reset("/");
+    initRouter();
+    navigate("/chat/f1");
+    navigate("/chat/f2");
+    expect((window.history.state as { depth: number }).depth).toBe(2);
+    const r = getNavSnapshot().route;
+    if (r.kind === "secondary") expect(r.params.friendId).toBe("f2");
+  });
+});

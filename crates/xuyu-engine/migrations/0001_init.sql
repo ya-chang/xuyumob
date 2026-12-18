@@ -22,7 +22,7 @@ CREATE TABLE friends (
   group_name     TEXT,
   persona        TEXT NOT NULL DEFAULT '{}',      -- JSON：人设全字段（结构化 / 自由文本）
   schedule       TEXT NOT NULL DEFAULT '{}',      -- JSON：作息，驱动清醒/休息状态点
-  model_binding  TEXT,                            -- 绑定的 provider id（N5B 逐朋友绑定）
+  model_binding  TEXT,                            -- JSON：{provider_id, model, context_window}（N5B 逐朋友绑定，可覆盖窗口）
   is_pinned      INTEGER NOT NULL DEFAULT 0,
   is_muted       INTEGER NOT NULL DEFAULT 0,
   sort_order     INTEGER NOT NULL DEFAULT 0,
@@ -34,7 +34,7 @@ CREATE INDEX idx_friends_deleted ON friends (deleted_at);
 
 CREATE VIRTUAL TABLE friends_fts USING fts5(
   name, remark, signature,
-  content='friends', content_rowid='rowid', tokenize='unicode61'
+  content='friends', content_rowid='rowid', tokenize='trigram'
 );
 CREATE TRIGGER friends_fts_ai AFTER INSERT ON friends BEGIN
   INSERT INTO friends_fts(rowid, name, remark, signature)
@@ -87,7 +87,7 @@ CREATE TABLE messages (
   input_tokens      INTEGER,
   output_tokens     INTEGER,
   total_tokens      INTEGER,
-  usage_source      TEXT CHECK (usage_source IN ('api', 'estimated') OR usage_source IS NULL),
+  usage_source      TEXT CHECK (usage_source IS NULL OR usage_source = 'api'), -- 只认模型 API 真实 usage（T5B），无 estimated
   model             TEXT,
   meta              TEXT NOT NULL DEFAULT '{}',  -- JSON：思考内容、错误码、附件引用等
   created_at        INTEGER NOT NULL,
@@ -103,7 +103,7 @@ CREATE INDEX idx_messages_reply_group ON messages (reply_group_id);
 
 CREATE VIRTUAL TABLE messages_fts USING fts5(
   content,
-  content='messages', content_rowid='rowid', tokenize='unicode61'
+  content='messages', content_rowid='rowid', tokenize='trigram'
 );
 CREATE TRIGGER messages_fts_ai AFTER INSERT ON messages BEGIN
   INSERT INTO messages_fts(rowid, content) VALUES (new.rowid, new.content);

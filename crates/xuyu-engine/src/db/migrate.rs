@@ -33,6 +33,37 @@ pub struct MigrationReport {
     pub snapshot: Option<PathBuf>,
 }
 
+/// 迁移前快照保留上限：超出后删最旧（仅限本框架产出的 pre-migrate-*.db）。
+pub const SNAPSHOT_RETENTION: usize = 5;
+
+/// 按文件修改时间排序，只保留最新 `keep` 份快照（仅限本框架产出的 pre-migrate-*.db）。
+pub fn prune_snapshots(snapshot_dir: &Path, keep: usize) {
+    let Ok(rd) = std::fs::read_dir(snapshot_dir) else {
+        return;
+    };
+    let mut snaps: Vec<(std::time::SystemTime, PathBuf)> = Vec::new();
+    for entry in rd.flatten() {
+        let p = entry.path();
+        let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
+        if p.extension().map(|e| e == "db").unwrap_or(false)
+            && name.starts_with("pre-migrate-v")
+        {
+            let ts = entry
+                .metadata()
+                .and_then(|m| m.modified())
+                .unwrap_or(std::time::SystemTime::UNIX_EPOCH);
+            snaps.push((ts, p));
+        }
+    }
+    if snaps.len() <= keep {
+        return;
+    }
+    snaps.sort_by_key(|(ts, _)| *ts);
+    for (_, p) in snaps.iter().take(snaps.len() - keep) {
+        let _ = std::fs::remove_file(p);
+    }
+}
+
 pub fn bootstrap(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "CREATE TABLE IF NOT EXISTS schema_meta (
@@ -177,6 +208,9 @@ pub fn migrate_with(
     if get_meta(conn, "created_at")?.is_none() {
         set_meta(conn, "created_at", &now_ms().to_string())?;
     }
+
+    // 迁移成功后清理旧快照，保留最近 SNAPSHOT_RETENTION 份
+    prune_snapshots(snapshot_dir, SNAPSHOT_RETENTION);
 
     Ok(MigrationReport {
         from_version,
