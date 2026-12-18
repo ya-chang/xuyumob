@@ -1,6 +1,9 @@
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
 import { goBack, type Route } from "../lib/router";
+import { FriendDetailPage } from "./FriendDetailPage";
+import { FriendEditPage } from "./FriendEditPage";
+import { NewFriendPage } from "./NewFriendPage";
 import { ProviderPage } from "./ProviderPage";
 
 type SecondaryRoute = Extract<Route, { kind: "secondary" }>;
@@ -28,6 +31,15 @@ export function SecondaryPage({ route }: SecondaryPageProps) {
   const isChat = route.path === "/chat";
   if (route.pageId === "P12") {
     return <ProviderPage parentTab={route.parentTab} />;
+  }
+  if (route.pageId === "P08") {
+    return <NewFriendPage parentTab={route.parentTab} />;
+  }
+  if (route.pageId === "P07") {
+    return <FriendEditPage parentTab={route.parentTab} friendId={route.params.id ?? "new"} />;
+  }
+  if (route.pageId === "P06") {
+    return <FriendDetailPage parentTab={route.parentTab} friendId={route.params.id ?? ""} />;
   }
   return (
     <section

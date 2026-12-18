@@ -491,3 +491,286 @@ pub fn friends_missing_model(conn: &Connection) -> Result<Vec<FriendHit>> {
         .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(rows)
 }
+
+// ============ M1-C：朋友完整资料（P07/P08 新建与编辑） ============
+
+/// 朋友完整行（persona / schedule / tags 为 JSON 原文透传，由上层负责结构）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FriendFull {
+    pub id: String,
+    pub name: String,
+    pub remark: Option<String>,
+    pub avatar_path: Option<String>,
+    pub cover_path: Option<String>,
+    pub signature: Option<String>,
+    pub gender: Option<String>,
+    pub age: Option<i64>,
+    pub birthday: Option<String>,
+    pub region: Option<String>,
+    pub tags: String,
+    pub group_name: Option<String>,
+    pub persona: String,
+    pub schedule: String,
+    pub model_binding: Option<String>,
+    pub is_pinned: bool,
+    pub is_muted: bool,
+    pub sort_order: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+const FRIEND_FULL_COLS: &str = "id, name, remark, avatar_path, cover_path, signature, gender, age,
+    birthday, region, tags, group_name, persona, schedule, model_binding,
+    is_pinned, is_muted, sort_order, created_at, updated_at";
+
+fn row_to_friend_full(row: &rusqlite::Row<'_>) -> rusqlite::Result<FriendFull> {
+    Ok(FriendFull {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        remark: row.get(2)?,
+        avatar_path: row.get(3)?,
+        cover_path: row.get(4)?,
+        signature: row.get(5)?,
+        gender: row.get(6)?,
+        age: row.get(7)?,
+        birthday: row.get(8)?,
+        region: row.get(9)?,
+        tags: row.get(10)?,
+        group_name: row.get(11)?,
+        persona: row.get(12)?,
+        schedule: row.get(13)?,
+        model_binding: row.get(14)?,
+        is_pinned: row.get::<_, i64>(15)? != 0,
+        is_muted: row.get::<_, i64>(16)? != 0,
+        sort_order: row.get(17)?,
+        created_at: row.get(18)?,
+        updated_at: row.get(19)?,
+    })
+}
+
+pub fn insert_friend_full(conn: &Connection, f: &FriendFull) -> Result<()> {
+    conn.execute(
+        &format!(
+            "INSERT INTO friends ({FRIEND_FULL_COLS}) VALUES
+             (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20)"
+        ),
+        params![
+            f.id,
+            f.name,
+            f.remark,
+            f.avatar_path,
+            f.cover_path,
+            f.signature,
+            f.gender,
+            f.age,
+            f.birthday,
+            f.region,
+            f.tags,
+            f.group_name,
+            f.persona,
+            f.schedule,
+            f.model_binding,
+            f.is_pinned as i64,
+            f.is_muted as i64,
+            f.sort_order,
+            f.created_at,
+            f.updated_at
+        ],
+    )?;
+    Ok(())
+}
+
+pub fn update_friend_full(conn: &Connection, f: &FriendFull) -> Result<usize> {
+    let n = conn.execute(
+        "UPDATE friends SET
+           name = ?1, remark = ?2, avatar_path = ?3, cover_path = ?4, signature = ?5,
+           gender = ?6, age = ?7, birthday = ?8, region = ?9, tags = ?10, group_name = ?11,
+           persona = ?12, schedule = ?13, model_binding = ?14,
+           is_pinned = ?15, is_muted = ?16, sort_order = ?17, updated_at = ?18
+         WHERE id = ?19 AND deleted_at IS NULL",
+        params![
+            f.name,
+            f.remark,
+            f.avatar_path,
+            f.cover_path,
+            f.signature,
+            f.gender,
+            f.age,
+            f.birthday,
+            f.region,
+            f.tags,
+            f.group_name,
+            f.persona,
+            f.schedule,
+            f.model_binding,
+            f.is_pinned as i64,
+            f.is_muted as i64,
+            f.sort_order,
+            f.updated_at,
+            f.id
+        ],
+    )?;
+    Ok(n)
+}
+
+pub fn get_friend_full(conn: &Connection, id: &str) -> Result<Option<FriendFull>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {FRIEND_FULL_COLS} FROM friends WHERE id = ?1 AND deleted_at IS NULL"
+    ))?;
+    let row = stmt
+        .query_row(params![id], row_to_friend_full)
+        .optional()?;
+    Ok(row)
+}
+
+pub fn list_friends_full(conn: &Connection) -> Result<Vec<FriendFull>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {FRIEND_FULL_COLS} FROM friends
+         WHERE deleted_at IS NULL
+         ORDER BY is_pinned DESC, sort_order ASC, created_at ASC"
+    ))?;
+    let rows = stmt
+        .query_map([], row_to_friend_full)?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// 重名检查（不含软删除；exclude_id 用于编辑时排除自己）。
+pub fn find_friend_by_name(
+    conn: &Connection,
+    name: &str,
+    exclude_id: Option<&str>,
+) -> Result<Option<FriendFull>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {FRIEND_FULL_COLS} FROM friends
+         WHERE deleted_at IS NULL AND name = ?1 AND (?2 IS NULL OR id != ?2)
+         LIMIT 1"
+    ))?;
+    let row = stmt
+        .query_row(params![name, exclude_id], row_to_friend_full)
+        .optional()?;
+    Ok(row)
+}
+
+/// 删朋友 = 人设/记忆/摘要/世界书/记录全删（软删除逐表落 deleted_at，隔离原语不变）。
+pub fn purge_friend(conn: &Connection, friend_id: &str, now: i64) -> Result<usize> {
+    let tables = [
+        "friends",
+        "conversations",
+        "messages",
+        "memories",
+        "summaries",
+        "lorebook_entries",
+    ];
+    let mut total = 0;
+    for t in tables {
+        let key = if t == "friends" { "id" } else { "friend_id" };
+        total += conn.execute(
+            &format!(
+                "UPDATE {t} SET deleted_at = ?1, updated_at = ?1
+                 WHERE {key} = ?2 AND deleted_at IS NULL"
+            ),
+            params![now, friend_id],
+        )?;
+    }
+    Ok(total)
+}
+
+// ============ 世界书（lorebook_entries，朋友级隔离） ============
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LorebookEntry {
+    pub id: String,
+    pub friend_id: String,
+    pub title: String,
+    pub keywords: Vec<String>,
+    pub content: String,
+    pub is_constant: bool,
+    pub priority: i64,
+    pub order_index: i64,
+    pub enabled: bool,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+pub fn list_lorebook(conn: &Connection, friend_id: &str) -> Result<Vec<LorebookEntry>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, friend_id, title, keywords, content, is_constant, priority, order_index,
+                enabled, created_at, updated_at
+         FROM lorebook_entries
+         WHERE friend_id = ?1 AND deleted_at IS NULL
+         ORDER BY order_index ASC",
+    )?;
+    let rows = stmt
+        .query_map(params![friend_id], |row| {
+            let keywords_raw: String = row.get(3)?;
+            Ok(LorebookEntry {
+                id: row.get(0)?,
+                friend_id: row.get(1)?,
+                title: row.get(2)?,
+                keywords: serde_json::from_str(&keywords_raw).unwrap_or_default(),
+                content: row.get(4)?,
+                is_constant: row.get::<_, i64>(5)? != 0,
+                priority: row.get(6)?,
+                order_index: row.get(7)?,
+                enabled: row.get::<_, i64>(8)? != 0,
+                created_at: row.get(9)?,
+                updated_at: row.get(10)?,
+            })
+        })?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// 全量替换某朋友的世界书条目（编辑页保存用；旧条目软删除，触发索引同步重建）。
+pub fn replace_lorebook(
+    conn: &Connection,
+    friend_id: &str,
+    entries: &[LorebookEntry],
+    now: i64,
+) -> Result<()> {
+    conn.execute(
+        "UPDATE lorebook_entries SET deleted_at = ?1, updated_at = ?1
+         WHERE friend_id = ?2 AND deleted_at IS NULL",
+        params![now, friend_id],
+    )?;
+    conn.execute(
+        "DELETE FROM lorebook_triggers WHERE friend_id = ?1",
+        params![friend_id],
+    )?;
+    for e in entries {
+        conn.execute(
+            "INSERT INTO lorebook_entries
+               (id, friend_id, title, keywords, content, is_constant, priority, order_index,
+                enabled, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            params![
+                e.id,
+                e.friend_id,
+                e.title,
+                serde_json::to_string(&e.keywords).unwrap_or_else(|_| "[]".into()),
+                e.content,
+                e.is_constant as i64,
+                e.priority,
+                e.order_index,
+                e.enabled as i64,
+                e.created_at,
+                e.updated_at
+            ],
+        )?;
+        for kw in &e.keywords {
+            let kw = kw.trim();
+            if kw.is_empty() {
+                continue;
+            }
+            conn.execute(
+                "INSERT OR IGNORE INTO lorebook_triggers (keyword, entry_id, friend_id)
+                 VALUES (?1, ?2, ?3)",
+                params![kw, e.id, friend_id],
+            )?;
+        }
+    }
+    Ok(())
+}

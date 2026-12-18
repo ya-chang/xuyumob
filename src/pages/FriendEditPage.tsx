@@ -1,0 +1,703 @@
+// P07 朋友编辑页（F1A/F2B/F3C/F4A/F5A/F6B/F7A）：新建与编辑共用。
+// 手动保存；有未保存修改时任何返回（页内返回/系统返回键/侧滑）都先弹三选一弹窗。
+import { useEffect, useMemo, useRef, useState } from "react";
+import { Icon } from "../components/Icon";
+import { PageHeader } from "../components/ShellParts";
+import {
+  api,
+  roughTokens,
+  type FriendInput,
+  type LorebookInput,
+  type PersonaInput,
+  type SamplingInput,
+} from "../lib/api";
+import {
+  forceLeave,
+  goBack,
+  replaceRoute,
+  setLeaveGuard,
+  type LeaveIntent,
+  type TabKey,
+} from "../lib/router";
+import { takePendingDraft } from "../lib/pendingDraft";
+
+type EditTab = "basic" | "persona" | "advanced";
+
+const ROUGH_TOKEN_WARN = 600;
+
+function emptyPersona(): PersonaInput {
+  return {
+    mode: "structured",
+    fields: { personality: "", background: "", speaking: "", relation: "", bottomLine: "" },
+    text: "",
+    greeting: "",
+    examples: "",
+    systemPromptOverride: "",
+    sampling: null,
+  };
+}
+
+export function emptyFriendDraft(): FriendInput {
+  return {
+    id: null,
+    name: "",
+    remark: null,
+    avatar: null,
+    cover: null,
+    signature: null,
+    gender: null,
+    age: null,
+    birthday: null,
+    region: null,
+    tags: [],
+    groupName: null,
+    persona: emptyPersona(),
+    schedule: { start: "08:00", end: "22:00" },
+  };
+}
+
+/** 图片选择 → canvas 压缩 → data URL（本地小图，不落密钥类信息）。 */
+async function pickImageDataUrl(file: File, maxSide: number): Promise<string> {
+  const bitmap = await createImageBitmap(file);
+  const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
+  const canvas = document.createElement("canvas");
+  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
+  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
+  canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+  bitmap.close();
+  return canvas.toDataURL("image/jpeg", 0.85);
+}
+
+interface FriendEditPageProps {
+  parentTab: TabKey;
+  friendId: string;
+}
+
+export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
+  const isNew = friendId === "new";
+  const [loaded, setLoaded] = useState(isNew);
+  const [loadError, setLoadError] = useState(false);
+  const [draft, setDraft] = useState<FriendInput>(emptyFriendDraft);
+  const [lorebook, setLorebook] = useState<LorebookInput[]>([]);
+  const [baseline, setBaseline] = useState("");
+  const [tab, setTab] = useState<EditTab>("basic");
+  const [leaveDialog, setLeaveDialog] = useState<LeaveIntent | null>(null);
+  const [saving, setSaving] = useState(false);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [dup, setDup] = useState<{ id: string; name: string } | null>(null);
+  const [advancedOpen, setAdvancedOpen] = useState({ worldbook: false, opening: false, params: false });
+  const avatarInput = useRef<HTMLInputElement>(null);
+  const coverInput = useRef<HTMLInputElement>(null);
+
+  const snapshot = JSON.stringify([draft, lorebook]);
+  const dirty = loaded && snapshot !== baseline;
+
+  useEffect(() => {
+    let alive = true;
+    (async () => {
+      if (isNew) {
+        const pending = takePendingDraft();
+        const d = pending ?? emptyFriendDraft();
+        if (!alive) return;
+        setDraft(d);
+        setLorebook([]);
+        setBaseline(JSON.stringify([d, []]));
+        setLoaded(true);
+        return;
+      }
+      try {
+        const view = await api.friendGet(friendId);
+        if (!alive) return;
+        if (!view) {
+          setLoadError(true);
+          return;
+        }
+        const f = view.full;
+        const d: FriendInput = {
+          id: f.id,
+          name: f.name,
+          remark: f.remark,
+          avatar: f.avatarPath,
+          cover: f.coverPath,
+          signature: f.signature,
+          gender: f.gender,
+          age: f.age,
+          birthday: f.birthday,
+          region: f.region,
+          tags: f.tags,
+          groupName: f.groupName,
+          persona: f.persona,
+          schedule: f.schedule,
+        };
+        setDraft(d);
+        setLorebook(view.lorebook);
+        setBaseline(JSON.stringify([d, view.lorebook]));
+        setLoaded(true);
+      } catch {
+        if (alive) setLoadError(true);
+      }
+    })();
+    return () => {
+      alive = false;
+    };
+  }, [friendId, isNew]);
+
+  // 未保存守卫：注册期间任何返回路径都会先弹三选一弹窗（弹窗出现前不退出页面）
+  useEffect(() => {
+    if (!dirty) {
+      setLeaveGuard(null);
+      return;
+    }
+    setLeaveGuard((intent) => {
+      setLeaveDialog(intent);
+      return false;
+    });
+    return () => setLeaveGuard(null);
+  }, [dirty]);
+
+  const personaText = useMemo(() => {
+    const p = draft.persona;
+    return p.mode === "structured"
+      ? Object.values(p.fields).join("\n")
+      : p.text;
+  }, [draft.persona]);
+
+  const setP = (patch: Partial<PersonaInput>) =>
+    setDraft((d) => ({ ...d, persona: { ...d.persona, ...patch } }));
+
+  const setField = (key: keyof PersonaInput["fields"], value: string) =>
+    setDraft((d) => ({ ...d, persona: { ...d.persona, fields: { ...d.persona.fields, [key]: value } } }));
+
+  const setSampling = (patch: Partial<SamplingInput>) =>
+    setDraft((d) => ({
+      ...d,
+      persona: {
+        ...d.persona,
+        sampling: {
+          temperature: null,
+          topP: null,
+          presencePenalty: null,
+          frequencyPenalty: null,
+          maxReplyTokens: null,
+          ...(d.persona.sampling ?? {}),
+          ...patch,
+        },
+      },
+    }));
+
+  /** 保存；返回朋友 id。重名走覆盖/副本/取消弹窗（创建流程 G4A）。 */
+  const save = async (): Promise<string | null> => {
+    setSaveError(null);
+    const name = draft.name.trim();
+    if (!name) {
+      setSaveError("请填写名字");
+      return null;
+    }
+    setSaving(true);
+    try {
+      const target: FriendInput = { ...draft, name };
+      if (isNew) {
+        const dupId = await api.friendNameExists(name);
+        if (dupId) {
+          setDup({ id: dupId, name });
+          return null;
+        }
+      }
+      const saved = await api.friendSave(target);
+      await api.friendSaveLorebook(saved.full.id, lorebook);
+      setBaseline(JSON.stringify([target, lorebook]));
+      setDraft(target);
+      return saved.full.id;
+    } catch (e) {
+      setSaveError(String(e));
+      return null;
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  /** 重名三选一：覆盖（写入已有朋友）/ 副本（改名新建）/ 取消。 */
+  const resolveDup = async (mode: "replace" | "copy" | "cancel") => {
+    if (!dup) return;
+    if (mode === "cancel") {
+      setDup(null);
+      return;
+    }
+    setSaving(true);
+    try {
+      const target: FriendInput =
+        mode === "replace"
+          ? { ...draft, id: dup.id, name: dup.name }
+          : { ...draft, id: null, name: `${dup.name}(副本)` };
+      const saved = await api.friendSave(target);
+      await api.friendSaveLorebook(saved.full.id, lorebook);
+      setDup(null);
+      setLeaveGuard(null);
+      replaceRoute(`/friend/${saved.full.id}`);
+    } catch (e) {
+      setSaveError(String(e));
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  const saveAndExit = async (intent: LeaveIntent) => {
+    const id = await save();
+    if (!id) return;
+    setLeaveGuard(null);
+    setLeaveDialog(null);
+    if (isNew) {
+      // G6B：创建完成落朋友详情
+      replaceRoute(`/friend/${id}`);
+    } else {
+      forceLeave(intent, parentTab);
+    }
+  };
+
+  const headerSave = async () => {
+    const id = await save();
+    if (!id) return;
+    setLeaveGuard(null);
+    if (isNew) {
+      replaceRoute(`/friend/${id}`);
+    } else {
+      goBack(parentTab);
+    }
+  };
+
+  if (loadError) {
+    return (
+      <section className="secondary-page" data-testid="secondary-P07" data-page-id="P07">
+        <PageHeader title="编辑朋友" onBack={() => goBack(parentTab)} testId="secondary-header-P07" />
+        <div className="state-card" data-testid="p07-load-error">
+          <p>朋友不存在或加载失败</p>
+          <button type="button" className="ghost-button" onClick={() => goBack(parentTab)}>
+            返回
+          </button>
+        </div>
+      </section>
+    );
+  }
+
+  return (
+    <section className="secondary-page" data-testid="secondary-P07" data-page-id="P07">
+      <PageHeader
+        title={isNew ? "新建朋友" : "编辑朋友"}
+        onBack={() => goBack(parentTab)}
+        testId="secondary-header-P07"
+        right={
+          <button type="button" className="text-button" onClick={() => void headerSave()} data-testid="p07-save">
+            保存
+          </button>
+        }
+      />
+      <div className="page-scroll" data-testid="secondary-scroll-P07">
+        <div className="segmented" role="tablist" aria-label="编辑分段">
+          {(["basic", "persona", "advanced"] as const).map((t) => (
+            <button
+              key={t}
+              type="button"
+              role="tab"
+              aria-selected={tab === t}
+              className={`segmented__item ${tab === t ? "segmented__item--active" : ""}`}
+              onClick={() => setTab(t)}
+              data-testid={`p07-tab-${t}`}
+            >
+              {t === "basic" ? "基础" : t === "persona" ? "人设" : "高级"}
+            </button>
+          ))}
+        </div>
+
+        {tab === "basic" ? (
+          <div data-testid="p07-basic">
+            <div className="avatar-row">
+              <button
+                type="button"
+                className="avatar-picker"
+                onClick={() => avatarInput.current?.click()}
+                data-testid="p07-avatar"
+              >
+                {draft.avatar ? (
+                  <img src={draft.avatar} alt="头像" className="avatar-picker__img" />
+                ) : (
+                  <Icon name="user" size={26} />
+                )}
+                <span>头像</span>
+              </button>
+              <button
+                type="button"
+                className="cover-picker"
+                onClick={() => coverInput.current?.click()}
+                data-testid="p07-cover"
+              >
+                {draft.cover ? (
+                  <img src={draft.cover} alt="封面" className="cover-picker__img" />
+                ) : (
+                  <span>选封面</span>
+                )}
+              </button>
+              <input
+                ref={avatarInput}
+                type="file"
+                accept="image/*"
+                hidden
+                onChange={async (e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = "";
+                  if (f) {
+                    const dataUrl = await pickImageDataUrl(f, 256);
+                    setDraft((d) => ({ ...d, avatar: dataUrl }));
+                  }
+                }}
+              />
+              <input
+                ref={coverInput}
+                type="file"
+                accept="image/*"
+                hidden
+                onChange={async (e) => {
+                  const f = e.target.files?.[0];
+                  e.target.value = "";
+                  if (f) {
+                    const dataUrl = await pickImageDataUrl(f, 800);
+                    setDraft((d) => ({ ...d, cover: dataUrl }));
+                  }
+                }}
+              />
+            </div>
+            <label className="field">
+              <span className="field__label">名字（必填）</span>
+              <input className="field__input" value={draft.name} maxLength={40} onChange={(e) => setDraft({ ...draft, name: e.target.value })} data-testid="p07-name" />
+            </label>
+            <label className="field">
+              <span className="field__label">备注</span>
+              <input className="field__input" value={draft.remark ?? ""} onChange={(e) => setDraft({ ...draft, remark: e.target.value })} data-testid="p07-remark" />
+            </label>
+            <label className="field">
+              <span className="field__label">签名</span>
+              <input className="field__input" value={draft.signature ?? ""} onChange={(e) => setDraft({ ...draft, signature: e.target.value })} data-testid="p07-signature" />
+            </label>
+            <label className="field">
+              <span className="field__label">标签（逗号分隔）</span>
+              <input
+                className="field__input"
+                value={draft.tags.join(",")}
+                onChange={(e) => setDraft({ ...draft, tags: e.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean) })}
+                data-testid="p07-tags"
+              />
+            </label>
+            <label className="field">
+              <span className="field__label">分组</span>
+              <input className="field__input" value={draft.groupName ?? ""} onChange={(e) => setDraft({ ...draft, groupName: e.target.value })} data-testid="p07-group" />
+            </label>
+            <div className="field">
+              <span className="field__label">作息（清醒时段，驱动清醒/休息状态）</span>
+              <div className="field__row">
+                <input
+                  className="field__input"
+                  type="time"
+                  value={draft.schedule.start}
+                  onChange={(e) => setDraft({ ...draft, schedule: { ...draft.schedule, start: e.target.value } })}
+                  data-testid="p07-wake-start"
+                />
+                <span>至</span>
+                <input
+                  className="field__input"
+                  type="time"
+                  value={draft.schedule.end}
+                  onChange={(e) => setDraft({ ...draft, schedule: { ...draft.schedule, end: e.target.value } })}
+                  data-testid="p07-wake-end"
+                />
+              </div>
+            </div>
+            <div className="field__row">
+              <label className="field">
+                <span className="field__label">性别</span>
+                <input className="field__input" value={draft.gender ?? ""} onChange={(e) => setDraft({ ...draft, gender: e.target.value })} data-testid="p07-gender" />
+              </label>
+              <label className="field">
+                <span className="field__label">年龄</span>
+                <input
+                  className="field__input"
+                  type="number"
+                  inputMode="numeric"
+                  min={0}
+                  max={999}
+                  value={draft.age ?? ""}
+                  onChange={(e) => setDraft({ ...draft, age: e.target.value === "" ? null : Number(e.target.value) })}
+                  data-testid="p07-age"
+                />
+              </label>
+            </div>
+            <div className="field__row">
+              <label className="field">
+                <span className="field__label">生日</span>
+                <input className="field__input" type="date" value={draft.birthday ?? ""} onChange={(e) => setDraft({ ...draft, birthday: e.target.value || null })} data-testid="p07-birthday" />
+              </label>
+              <label className="field">
+                <span className="field__label">地区</span>
+                <input className="field__input" value={draft.region ?? ""} onChange={(e) => setDraft({ ...draft, region: e.target.value })} data-testid="p07-region" />
+              </label>
+            </div>
+          </div>
+        ) : null}
+
+        {tab === "persona" ? (
+          <div data-testid="p07-persona">
+            <div className="segmented segmented--sub" role="group" aria-label="人设写法">
+              <button
+                type="button"
+                className={`segmented__item ${draft.persona.mode === "structured" ? "segmented__item--active" : ""}`}
+                onClick={() => setP({ mode: "structured" })}
+                data-testid="p07-persona-structured"
+              >
+                结构化
+              </button>
+              <button
+                type="button"
+                className={`segmented__item ${draft.persona.mode === "text" ? "segmented__item--active" : ""}`}
+                onClick={() => setP({ mode: "text" })}
+                data-testid="p07-persona-text"
+              >
+                自由文本
+              </button>
+            </div>
+            <p className="hint-line">两种写法数据互通（切回不丢内容）；高级区可用角色卡/世界书术语。</p>
+            {draft.persona.mode === "structured" ? (
+              <>
+                {([
+                  ["personality", "性格"],
+                  ["background", "背景"],
+                  ["speaking", "说话方式"],
+                  ["relation", "关系"],
+                  ["bottomLine", "底线"],
+                ] as const).map(([key, label]) => (
+                  <label className="field" key={key}>
+                    <span className="field__label">{label}</span>
+                    <textarea
+                      className="field__input field__input--area"
+                      rows={2}
+                      value={draft.persona.fields[key]}
+                      onChange={(e) => setField(key, e.target.value)}
+                      data-testid={`p07-field-${key}`}
+                    />
+                  </label>
+                ))}
+              </>
+            ) : (
+              <label className="field">
+                <span className="field__label">自由文本人设</span>
+                <textarea
+                  className="field__input field__input--area"
+                  rows={10}
+                  value={draft.persona.text}
+                  onChange={(e) => setP({ text: e.target.value })}
+                  data-testid="p07-persona-free"
+                />
+              </label>
+            )}
+            <div className="token-note" data-testid="p07-token-note">
+              {personaText.length} 字 · 粗略估算约 {roughTokens(personaText)} Token（粗略估算，不计量不落库）
+              {roughTokens(personaText) > ROUGH_TOKEN_WARN ? (
+                <span className="form-error" data-testid="p07-token-warn">
+                  人设偏长：建议把细节移到世界书按触发注入，更省 Token
+                </span>
+              ) : null}
+            </div>
+          </div>
+        ) : null}
+
+        {tab === "advanced" ? (
+          <div data-testid="p07-advanced">
+            <p className="hint-line">高级区用酒馆术语：角色卡 / 世界书。以下均为手动配置，无 AI 润色/扩写入口。</p>
+
+            <button
+              type="button"
+              className="fold-header"
+              onClick={() => setAdvancedOpen((s) => ({ ...s, worldbook: !s.worldbook }))}
+              data-testid="p07-fold-worldbook"
+            >
+              世界书（{lorebook.length} 条）<Icon name="chevron-right" size={16} />
+            </button>
+            {advancedOpen.worldbook ? (
+              <div data-testid="p07-worldbook">
+                {lorebook.map((e, i) => (
+                  <div className="worldbook-item" key={e.id ?? i}>
+                    <label className="field">
+                      <span className="field__label">条目名</span>
+                      <input className="field__input" value={e.title} onChange={(ev) => setLorebook((list) => list.map((x, j) => (j === i ? { ...x, title: ev.target.value } : x)))} data-testid={`p07-wb-title-${i}`} />
+                    </label>
+                    <label className="field">
+                      <span className="field__label">触发关键词（逗号分隔；常驻条目可不填）</span>
+                      <input
+                        className="field__input"
+                        value={e.keywords.join(",")}
+                        onChange={(ev) => setLorebook((list) => list.map((x, j) => (j === i ? { ...x, keywords: ev.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean) } : x)))}
+                        data-testid={`p07-wb-keys-${i}`}
+                      />
+                    </label>
+                    <label className="field">
+                      <span className="field__label">内容</span>
+                      <textarea className="field__input field__input--area" rows={3} value={e.content} onChange={(ev) => setLorebook((list) => list.map((x, j) => (j === i ? { ...x, content: ev.target.value } : x)))} data-testid={`p07-wb-content-${i}`} />
+                    </label>
+                    <div className="field__row">
+                      <label className="check-row">
+                        <input type="checkbox" checked={e.enabled} onChange={(ev) => setLorebook((list) => list.map((x, j) => (j === i ? { ...x, enabled: ev.target.checked } : x)))} />
+                        <span>启用</span>
+                      </label>
+                      <label className="check-row">
+                        <input type="checkbox" checked={e.constant} onChange={(ev) => setLorebook((list) => list.map((x, j) => (j === i ? { ...x, constant: ev.target.checked } : x)))} />
+                        <span>常驻注入</span>
+                      </label>
+                      <button
+                        type="button"
+                        className="ghost-button ghost-button--sm"
+                        onClick={() => setLorebook((list) => list.filter((_, j) => j !== i))}
+                        data-testid={`p07-wb-delete-${i}`}
+                      >
+                        删除
+                      </button>
+                    </div>
+                  </div>
+                ))}
+                <button
+                  type="button"
+                  className="ghost-button"
+                  onClick={() => setLorebook((list) => [...list, { id: null, title: "", keywords: [], content: "", enabled: true, constant: false }])}
+                  data-testid="p07-wb-add"
+                >
+                  + 添加条目
+                </button>
+              </div>
+            ) : null}
+
+            <button
+              type="button"
+              className="fold-header"
+              onClick={() => setAdvancedOpen((s) => ({ ...s, opening: !s.opening }))}
+              data-testid="p07-fold-opening"
+            >
+              开场白 / 示例对话 / 系统提示词覆盖<Icon name="chevron-right" size={16} />
+            </button>
+            {advancedOpen.opening ? (
+              <div data-testid="p07-opening">
+                <label className="field">
+                  <span className="field__label">开场白（第一条消息）</span>
+                  <textarea className="field__input field__input--area" rows={3} value={draft.persona.greeting} onChange={(e) => setP({ greeting: e.target.value })} data-testid="p07-greeting" />
+                </label>
+                <label className="field">
+                  <span className="field__label">示例对话</span>
+                  <textarea className="field__input field__input--area" rows={4} value={draft.persona.examples} onChange={(e) => setP({ examples: e.target.value })} data-testid="p07-examples" />
+                </label>
+                <label className="field">
+                  <span className="field__label">系统提示词覆盖（留空用默认规则）</span>
+                  <textarea className="field__input field__input--area" rows={3} value={draft.persona.systemPromptOverride} onChange={(e) => setP({ systemPromptOverride: e.target.value })} data-testid="p07-sysprompt" />
+                </label>
+              </div>
+            ) : null}
+
+            <button
+              type="button"
+              className="fold-header"
+              onClick={() => setAdvancedOpen((s) => ({ ...s, params: !s.params }))}
+              data-testid="p07-fold-params"
+            >
+              采样参数 / 回复长度上限<Icon name="chevron-right" size={16} />
+            </button>
+            {advancedOpen.params ? (
+              <div data-testid="p07-params">
+                {([
+                  ["temperature", "温度 temperature", 0, 2, 0.1],
+                  ["topP", "核采样 top_p", 0, 1, 0.05],
+                  ["presencePenalty", "存在惩罚", -2, 2, 0.1],
+                  ["frequencyPenalty", "频率惩罚", -2, 2, 0.1],
+                ] as const).map(([key, label, min, max, step]) => (
+                  <label className="field" key={key}>
+                    <span className="field__label">{label}（留空用默认）</span>
+                    <input
+                      className="field__input"
+                      type="number"
+                      min={min}
+                      max={max}
+                      step={step}
+                      value={draft.persona.sampling?.[key] ?? ""}
+                      onChange={(e) => setSampling({ [key]: e.target.value === "" ? null : Number(e.target.value) } as Partial<SamplingInput>)}
+                      data-testid={`p07-sampling-${key}`}
+                    />
+                  </label>
+                ))}
+                <label className="field">
+                  <span className="field__label">回复长度上限（Token，留空用全局单轮上限）</span>
+                  <input
+                    className="field__input"
+                    type="number"
+                    inputMode="numeric"
+                    min={1}
+                    value={draft.persona.sampling?.maxReplyTokens ?? ""}
+                    onChange={(e) => setSampling({ maxReplyTokens: e.target.value === "" ? null : Number(e.target.value) })}
+                    data-testid="p07-max-reply"
+                  />
+                </label>
+              </div>
+            ) : null}
+          </div>
+        ) : null}
+
+        {saveError ? (
+          <div className="form-error" data-testid="p07-save-error">
+            {saveError}
+          </div>
+        ) : null}
+      </div>
+
+      {leaveDialog ? (
+        <div className="sheet-mask" data-testid="p07-leave-dialog">
+          <div className="sheet">
+            <h2 className="sheet__title">还有未保存的修改</h2>
+            <div className="leave-actions">
+              <button type="button" className="primary-button" onClick={() => void saveAndExit(leaveDialog)} data-testid="p07-leave-save">
+                保存并退出
+              </button>
+              <button
+                type="button"
+                className="danger-button"
+                onClick={() => {
+                  setLeaveGuard(null);
+                  setLeaveDialog(null);
+                  forceLeave(leaveDialog, parentTab);
+                }}
+                data-testid="p07-leave-discard"
+              >
+                不保存退出
+              </button>
+              <button type="button" className="ghost-button" onClick={() => setLeaveDialog(null)} data-testid="p07-leave-stay">
+                继续编辑
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {dup ? (
+        <div className="sheet-mask" data-testid="p07-dup-dialog">
+          <div className="sheet">
+            <h2 className="sheet__title">已有同名朋友「{dup.name}」</h2>
+            <div className="leave-actions">
+              <button type="button" className="primary-button" onClick={() => void resolveDup("replace")} data-testid="p07-dup-replace">
+                覆盖（用当前内容替换他）
+              </button>
+              <button type="button" className="ghost-button" onClick={() => void resolveDup("copy")} data-testid="p07-dup-copy">
+                存为副本
+              </button>
+              <button type="button" className="ghost-button" onClick={() => void resolveDup("cancel")} data-testid="p07-dup-cancel">
+                取消
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {saving ? <div className="saving-tip" data-testid="p07-saving">保存中…</div> : null}
+    </section>
+  );
+}

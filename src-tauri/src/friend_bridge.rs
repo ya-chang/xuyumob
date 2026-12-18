@@ -1,0 +1,322 @@
+//! P07/P08 朋友资料桥：新建/编辑/删除（人设/记忆/记录全删）、重名检查、
+//! 角色卡 V2（JSON/PNG）导入解析。前端只传结构化字段，JSON 由 Rust 组装落库。
+
+use serde::{Deserialize, Serialize};
+use tauri::State;
+use xuyu_engine::chara::{parse_chara_bytes, CharaCard};
+use xuyu_engine::db::ops::{
+    find_friend_by_name, get_friend_full, insert_friend_full, list_friends_full, list_lorebook,
+    purge_friend, replace_lorebook, update_friend_full, FriendFull, LorebookEntry, ModelBinding,
+    parse_model_binding,
+};
+use xuyu_engine::time::{new_id, now_ms};
+
+use crate::state::AppState;
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonaFields {
+    pub personality: String,
+    pub background: String,
+    pub speaking: String,
+    pub relation: String,
+    pub bottom_line: String,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct SamplingInput {
+    pub temperature: Option<f64>,
+    pub top_p: Option<f64>,
+    pub presence_penalty: Option<f64>,
+    pub frequency_penalty: Option<f64>,
+    pub max_reply_tokens: Option<i64>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct PersonaInput {
+    /// "structured" | "text"
+    pub mode: String,
+    #[serde(default)]
+    pub fields: PersonaFields,
+    #[serde(default)]
+    pub text: String,
+    #[serde(default)]
+    pub greeting: String,
+    #[serde(default)]
+    pub examples: String,
+    #[serde(default)]
+    pub system_prompt_override: String,
+    pub sampling: Option<SamplingInput>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ScheduleInput {
+    pub start: String,
+    pub end: String,
+}
+
+impl Default for ScheduleInput {
+    fn default() -> Self {
+        Self {
+            start: "08:00".to_string(),
+            end: "22:00".to_string(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LorebookInput {
+    pub id: Option<String>,
+    pub title: String,
+    pub keywords: Vec<String>,
+    pub content: String,
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    #[serde(default)]
+    pub constant: bool,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FriendInput {
+    pub id: Option<String>,
+    pub name: String,
+    pub remark: Option<String>,
+    /// 头像/封面为小图 data URL（本地库内文本，不含任何密钥；M4 备份按文本处理）。
+    pub avatar: Option<String>,
+    pub cover: Option<String>,
+    pub signature: Option<String>,
+    pub gender: Option<String>,
+    pub age: Option<i64>,
+    pub birthday: Option<String>,
+    pub region: Option<String>,
+    #[serde(default)]
+    pub tags: Vec<String>,
+    pub group_name: Option<String>,
+    #[serde(default)]
+    pub persona: PersonaInput,
+    pub schedule: Option<ScheduleInput>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FriendView {
+    pub full: FriendFull,
+    pub lorebook: Vec<LorebookEntry>,
+    pub model_binding: Option<ModelBinding>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FriendBrief {
+    pub id: String,
+    pub name: String,
+    pub avatar: Option<String>,
+    pub signature: Option<String>,
+    pub wake_start: String,
+    pub wake_end: String,
+    pub model_bound: bool,
+}
+
+fn view_of(full: FriendFull, lorebook: Vec<LorebookEntry>) -> FriendView {
+    let binding = parse_model_binding(full.model_binding.as_deref());
+    FriendView {
+        full,
+        lorebook,
+        model_binding: binding,
+    }
+}
+
+fn to_full(input: &FriendInput, id: String, now: i64) -> FriendFull {
+    let schedule = input.schedule.clone().unwrap_or_default();
+    FriendFull {
+        id,
+        name: input.name.trim().to_string(),
+        remark: input.remark.clone(),
+        avatar_path: input.avatar.clone(),
+        cover_path: input.cover.clone(),
+        signature: input.signature.clone(),
+        gender: input.gender.clone(),
+        age: input.age,
+        birthday: input.birthday.clone(),
+        region: input.region.clone(),
+        tags: serde_json::to_string(&input.tags).unwrap_or_else(|_| "[]".into()),
+        group_name: input.group_name.clone(),
+        persona: serde_json::to_string(&input.persona).unwrap_or_else(|_| "{}".into()),
+        schedule: serde_json::to_string(&schedule).unwrap_or_else(|_| "{}".into()),
+        model_binding: None,
+        is_pinned: false,
+        is_muted: false,
+        sort_order: 0,
+        created_at: now,
+        updated_at: now,
+    }
+}
+
+/// 朋友列表（通讯录最小组：头像/名字/作息/是否绑定模型）。
+#[tauri::command]
+pub fn friend_list(state: State<'_, AppState>) -> Result<Vec<FriendBrief>, String> {
+    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let rows = list_friends_full(db.conn()).map_err(|e| e.to_string())?;
+    Ok(rows
+        .into_iter()
+        .map(|f| {
+            let sched: serde_json::Value = serde_json::from_str(&f.schedule).unwrap_or_default();
+            let wake = |k: &str| {
+                sched
+                    .get(k)
+                    .and_then(|v| v.as_str())
+                    .unwrap_or(if k == "start" { "08:00" } else { "22:00" })
+                    .to_string()
+            };
+            let model_bound = parse_model_binding(f.model_binding.as_deref()).is_some();
+            FriendBrief {
+                id: f.id,
+                name: f.name,
+                avatar: f.avatar_path,
+                signature: f.signature,
+                wake_start: wake("start"),
+                wake_end: wake("end"),
+                model_bound,
+            }
+        })
+        .collect())
+}
+
+/// 朋友完整资料（含世界书与解析后的模型绑定）。
+#[tauri::command]
+pub fn friend_get(state: State<'_, AppState>, id: String) -> Result<Option<FriendView>, String> {
+    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let Some(full) = get_friend_full(db.conn(), &id).map_err(|e| e.to_string())? else {
+        return Ok(None);
+    };
+    let lorebook = list_lorebook(db.conn(), &id).map_err(|e| e.to_string())?;
+    Ok(Some(view_of(full, lorebook)))
+}
+
+/// 新建 / 更新朋友 + 世界书全量替换。名字必填；重名由前端先走覆盖/副本/取消弹窗。
+#[tauri::command]
+pub fn friend_save(
+    state: State<'_, AppState>,
+    input: FriendInput,
+) -> Result<FriendView, String> {
+    let name = input.name.trim().to_string();
+    if name.is_empty() {
+        return Err("名字不能为空".to_string());
+    }
+    if name.chars().count() > 40 {
+        return Err("名字最多 40 字".to_string());
+    }
+    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let conn = db.conn();
+    let now = now_ms();
+    let id = match input.id.as_deref().filter(|s| !s.is_empty()) {
+        Some(existing) => {
+            let mut full = to_full(&input, existing.to_string(), now);
+            if let Some(old) = get_friend_full(conn, existing).map_err(|e| e.to_string())? {
+                full.created_at = old.created_at;
+                full.model_binding = old.model_binding;
+                full.is_pinned = old.is_pinned;
+                full.is_muted = old.is_muted;
+                full.sort_order = old.sort_order;
+            }
+            update_friend_full(conn, &full).map_err(|e| e.to_string())?;
+            existing.to_string()
+        }
+        None => {
+            let id = new_id();
+            let full = to_full(&input, id.clone(), now);
+            insert_friend_full(conn, &full).map_err(|e| e.to_string())?;
+            id
+        }
+    };
+    let lorebook = list_lorebook(conn, &id).map_err(|e| e.to_string())?;
+    let full = get_friend_full(conn, &id)
+        .map_err(|e| e.to_string())?
+        .ok_or("朋友保存后读取失败")?;
+    Ok(view_of(full, lorebook))
+}
+
+/// 保存世界书（与 friend_save 分开调用，避免大 JSON 反复传；创建后/保存时调用一次）。
+#[tauri::command]
+pub fn friend_save_lorebook(
+    state: State<'_, AppState>,
+    friend_id: String,
+    entries: Vec<LorebookInput>,
+) -> Result<Vec<LorebookEntry>, String> {
+    if entries.len() > 200 {
+        return Err("世界书最多 200 条".to_string());
+    }
+    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let conn = db.conn();
+    if get_friend_full(conn, &friend_id)
+        .map_err(|e| e.to_string())?
+        .is_none()
+    {
+        return Err("朋友不存在".to_string());
+    }
+    let now = now_ms();
+    let rows: Vec<LorebookEntry> = entries
+        .iter()
+        .enumerate()
+        .map(|(i, e)| LorebookEntry {
+            id: e
+                .id
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(new_id),
+            friend_id: friend_id.clone(),
+            title: e.title.clone(),
+            keywords: e.keywords.clone(),
+            content: e.content.clone(),
+            is_constant: e.constant,
+            priority: 100,
+            order_index: i as i64,
+            enabled: e.enabled,
+            created_at: now,
+            updated_at: now,
+        })
+        .collect();
+    replace_lorebook(conn, &friend_id, &rows, now).map_err(|e| e.to_string())?;
+    Ok(list_lorebook(conn, &friend_id).map_err(|e| e.to_string())?)
+}
+
+/// 重名检查：返回已存在的同名朋友 id（exclude_id 编辑时排除自己）。
+#[tauri::command]
+pub fn friend_name_exists(
+    state: State<'_, AppState>,
+    name: String,
+    exclude_id: Option<String>,
+) -> Result<Option<String>, String> {
+    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let hit = find_friend_by_name(db.conn(), name.trim(), exclude_id.as_deref())
+        .map_err(|e| e.to_string())?;
+    Ok(hit.map(|f| f.id))
+}
+
+/// 删朋友 = 人设/记忆/摘要/世界书/记录全删（软删除）。与「删会话」不同。
+#[tauri::command]
+pub fn friend_delete(state: State<'_, AppState>, id: String) -> Result<u32, String> {
+    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let n = purge_friend(db.conn(), &id, now_ms()).map_err(|e| e.to_string())?;
+    Ok(n as u32)
+}
+
+/// 角色卡 V2 解析（JSON / PNG，字节走 base64）。只解析不落库；
+/// 白名单字段，绝不携带 API Key / 模型服务信息。解析失败给明确原因。
+#[tauri::command]
+pub fn chara_parse(file_base64: String) -> Result<CharaCard, String> {
+    use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+    let bytes = B64
+        .decode(file_base64.trim())
+        .map_err(|e| format!("文件读取失败：{e}"))?;
+    parse_chara_bytes(&bytes).map_err(|e| e.message())
+}

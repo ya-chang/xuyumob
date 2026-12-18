@@ -117,6 +117,35 @@ const listeners = new Set<() => void>();
 let inited = false;
 let popHandler: (() => void) | null = null;
 
+// ---- 未保存守卫（F7A：页内返回/系统返回键/侧滑手势全部先过守卫） ----
+export type LeaveIntent = { kind: "back" } | { kind: "nav"; path: string };
+/** 返回 true 放行；返回 false 拦截（弹窗由页面自己渲染，选完调 forceLeave）。 */
+export type LeaveGuard = (intent: LeaveIntent) => boolean;
+let leaveGuard: LeaveGuard | null = null;
+let bypassGuardOnce = false;
+
+export function setLeaveGuard(guard: LeaveGuard | null): void {
+  leaveGuard = guard;
+}
+
+function allowLeave(intent: LeaveIntent): boolean {
+  if (bypassGuardOnce) {
+    bypassGuardOnce = false;
+    return true;
+  }
+  return leaveGuard ? leaveGuard(intent) : true;
+}
+
+/** 弹窗三选一后「保存并退出 / 不保存退出」的强制出口（跳过守卫执行原意图）。 */
+export function forceLeave(intent: LeaveIntent, fallbackTab?: TabKey): void {
+  bypassGuardOnce = true;
+  if (intent.kind === "back") {
+    goBackInternal(fallbackTab);
+  } else {
+    navigateInternal(intent.path);
+  }
+}
+
 function emit(next: NavState) {
   state = next;
   listeners.forEach((l) => l());
@@ -161,7 +190,16 @@ export function initRouter(): void {
     window.history.pushState({ xuyu: true, depth: 1 }, "", route.path);
     emit({ route, activeTab: route.parentTab });
   }
-  popHandler = syncFromLocation;
+  popHandler = () => {
+    if (!allowLeave({ kind: "back" })) {
+      // 守卫拦截（弹窗由页面渲染）：把刚弹出的历史条目补回，页面原地不动
+      const depth = depthOf(window.history.state) + 1;
+      const currentPath = state.route.kind === "secondary" ? state.route.path : pathForTab(state.route.tab);
+      window.history.pushState({ xuyu: true, depth }, "", currentPath);
+      return;
+    }
+    syncFromLocation();
+  };
   window.addEventListener("popstate", popHandler);
 }
 
@@ -169,10 +207,7 @@ function routePathForTab(tab: TabKey): string {
   return pathForTab(tab);
 }
 
-/** 前往某个路由：一级 Tab 用 replaceState（不堆栈），二级页 pushState（可返回）。
- *  depth 语义：Tab 条目一律 depth=0（二级页内跳 Tab 时归零，防止 goBack 误退历史）；
- *  二级页 depth = 父条目 depth + 1。 */
-export function navigate(path: string): void {
+function navigateInternal(path: string): void {
   const route = matchRoute(path);
   if (!route) return;
   if (route.kind === "tab") {
@@ -186,14 +221,43 @@ export function navigate(path: string): void {
   emit({ route, activeTab: state.activeTab });
 }
 
-/** 返回上一级：优先走浏览器 History（Android 系统返回同路径），栈底则回落到一级 Tab。 */
-export function goBack(fallbackTab?: TabKey): void {
+/** 前往某个路由：一级 Tab 用 replaceState（不堆栈），二级页 pushState（可返回）。
+ *  depth 语义：Tab 条目一律 depth=0（二级页内跳 Tab 时归零，防止 goBack 误退历史）；
+ *  二级页 depth = 父条目 depth + 1。 */
+export function navigate(path: string): void {
+  if (!allowLeave({ kind: "nav", path })) return;
+  navigateInternal(path);
+}
+
+/** 替换当前历史条目（创建完成落详情等「退出当前表单」场景）。 */
+export function replaceRoute(path: string): void {
+  if (!allowLeave({ kind: "nav", path })) return;
+  const route = matchRoute(path);
+  if (!route) return;
+  if (route.kind === "tab") {
+    window.history.replaceState({ xuyu: true, depth: 0 }, "", pathForTab(route.tab));
+    emit({ route, activeTab: route.tab });
+    return;
+  }
+  window.history.replaceState({ xuyu: true, depth: depthOf(window.history.state) }, "", route.path);
+  emit({ route, activeTab: state.activeTab });
+}
+
+function goBackInternal(fallbackTab?: TabKey): void {
   const depth = depthOf(window.history.state);
   if (depth > 0) {
+    // popstate 里还要过一次守卫，这里已获准，置一次性旁路
+    bypassGuardOnce = true;
     window.history.back();
     return;
   }
-  navigate(pathForTab(fallbackTab ?? state.activeTab));
+  navigateInternal(pathForTab(fallbackTab ?? state.activeTab));
+}
+
+/** 返回上一级：优先走浏览器 History（Android 系统返回同路径），栈底则回落到一级 Tab。 */
+export function goBack(fallbackTab?: TabKey): void {
+  if (!allowLeave({ kind: "back" })) return;
+  goBackInternal(fallbackTab);
 }
 
 export function subscribeNav(listener: () => void): () => void {
@@ -216,5 +280,7 @@ export function resetRouterForTests(): void {
   if (popHandler) window.removeEventListener("popstate", popHandler);
   popHandler = null;
   inited = false;
+  leaveGuard = null;
+  bypassGuardOnce = false;
   state = { route: { kind: "tab", tab: "messages" }, activeTab: "messages" };
 }

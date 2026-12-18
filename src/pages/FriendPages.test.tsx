@@ -1,0 +1,195 @@
+import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { resetRouterForTests, initRouter, setLeaveGuard } from "../lib/router";
+import { setPendingDraft } from "../lib/pendingDraft";
+import { FriendEditPage } from "./FriendEditPage";
+import { NewFriendPage } from "./NewFriendPage";
+
+const mocks = vi.hoisted(() => ({
+  friendList: vi.fn(),
+  friendGet: vi.fn(),
+  friendSave: vi.fn(),
+  friendSaveLorebook: vi.fn(),
+  friendNameExists: vi.fn(),
+  friendDelete: vi.fn(),
+  charaParse: vi.fn(),
+  providerList: vi.fn(),
+  providerTest: vi.fn(),
+  friendBindModel: vi.fn(),
+}));
+
+vi.mock("../lib/api", async (importOriginal) => {
+  const orig = await importOriginal<typeof import("../lib/api")>();
+  return { ...orig, api: mocks };
+});
+
+function boot(path: string) {
+  resetRouterForTests();
+  window.history.replaceState(null, "", path);
+  initRouter();
+}
+
+beforeEach(() => {
+  vi.clearAllMocks();
+  setPendingDraft(null);
+  mocks.friendGet.mockResolvedValue(null);
+  mocks.friendSave.mockImplementation(async (input: { name: string }) => ({
+    full: { id: "f-new", name: input.name, tags: [], persona: "{}", schedule: "{}", modelBinding: null },
+    lorebook: [],
+    modelBinding: null,
+  }));
+  mocks.friendSaveLorebook.mockResolvedValue([]);
+  mocks.friendNameExists.mockResolvedValue(null);
+  mocks.charaParse.mockResolvedValue({
+    name: "林小满",
+    description: "插画师",
+    personality: "慢热",
+    scenario: "咖啡馆",
+    firstMes: "嗨",
+    mesExample: "示例",
+    systemPrompt: "",
+    tags: ["日常"],
+    worldbook: [{ title: "咖啡馆", keys: [], keywords: ["咖啡"], content: "街角", enabled: true, constant: false }],
+    sourceKind: "json",
+  });
+});
+
+describe("P07 未保存守卫（F7A 三选一弹窗）", () => {
+  it("页内返回弹三选一：继续编辑不退出，不保存退出离开", async () => {
+    boot("/friend-edit/new");
+    render(<FriendEditPage parentTab="contacts" friendId="new" />);
+    await screen.findByTestId("p07-name");
+    await userEvent.type(screen.getByTestId("p07-name"), "小雨");
+
+    await userEvent.click(screen.getByTestId("back-button"));
+    const dialog = await screen.findByTestId("p07-leave-dialog");
+    expect(dialog.textContent).toContain("未保存");
+    // 继续编辑：留在页面
+    await userEvent.click(screen.getByTestId("p07-leave-stay"));
+    expect(screen.queryByTestId("p07-leave-dialog")).toBeNull();
+    expect(screen.getByTestId("p07-name")).toBeInTheDocument();
+
+    // 不保存退出：离开页面
+    await userEvent.click(screen.getByTestId("back-button"));
+    await screen.findByTestId("p07-leave-dialog");
+    await userEvent.click(screen.getByTestId("p07-leave-discard"));
+    await waitFor(() => expect(window.location.pathname).not.toContain("/friend-edit"));
+  });
+
+  it("保存并退出：保存成功后离开并落详情（G6B）", async () => {
+    boot("/friend-edit/new");
+    render(<FriendEditPage parentTab="contacts" friendId="new" />);
+    await screen.findByTestId("p07-name");
+    await userEvent.type(screen.getByTestId("p07-name"), "小雨");
+    await userEvent.click(screen.getByTestId("back-button"));
+    await screen.findByTestId("p07-leave-dialog");
+    await userEvent.click(screen.getByTestId("p07-leave-save"));
+    await waitFor(() => expect(mocks.friendSave).toHaveBeenCalled());
+    await waitFor(() => expect(window.location.pathname).toBe("/friend/f-new"));
+  });
+
+  it("干净表单返回不弹窗", async () => {
+    boot("/friend-edit/new");
+    render(<FriendEditPage parentTab="contacts" friendId="new" />);
+    await screen.findByTestId("p07-name");
+    await userEvent.click(screen.getByTestId("back-button"));
+    await waitFor(() => expect(window.location.pathname).not.toContain("/friend-edit"));
+    expect(screen.queryByTestId("p07-leave-dialog")).toBeNull();
+  });
+});
+
+describe("P07 人设双模式与粗估标注（F3C/F4A）", () => {
+  it("结构化↔自由文本切换数据不丢；Token 估算标注粗略估算", async () => {
+    boot("/friend-edit/new");
+    render(<FriendEditPage parentTab="contacts" friendId="new" />);
+    await screen.findByTestId("p07-tab-persona");
+    await userEvent.click(screen.getByTestId("p07-tab-persona"));
+    await userEvent.type(screen.getByTestId("p07-field-personality"), "温柔细腻");
+    const note = screen.getByTestId("p07-token-note");
+    expect(note.textContent).toContain("粗略估算");
+
+    await userEvent.click(screen.getByTestId("p07-persona-text"));
+    await userEvent.click(screen.getByTestId("p07-persona-structured"));
+    expect((screen.getByTestId("p07-field-personality") as HTMLTextAreaElement).value).toBe("温柔细腻");
+  });
+
+  it("重名走三选一（覆盖/副本/取消）", async () => {
+    mocks.friendNameExists.mockResolvedValue("f-old");
+    boot("/friend-edit/new");
+    render(<FriendEditPage parentTab="contacts" friendId="new" />);
+    await screen.findByTestId("p07-name");
+    await userEvent.type(screen.getByTestId("p07-name"), "小雨");
+    await userEvent.click(screen.getByTestId("p07-save"));
+    const dup = await screen.findByTestId("p07-dup-dialog");
+    expect(dup.textContent).toContain("小雨");
+    await userEvent.click(screen.getByTestId("p07-dup-cancel"));
+    expect(mocks.friendSave).not.toHaveBeenCalled();
+  });
+});
+
+describe("P08 新建/导入页（G1A/G3A/G4A）", () => {
+  it("三路可达：模板/空白进编辑页，导入解析失败给明确原因", async () => {
+    boot("/friend-new");
+    const { container } = render(<NewFriendPage parentTab="contacts" />);
+    await screen.findByTestId("p08-blank");
+
+    // 模板 → /friend-edit/new 预填
+    await userEvent.click(screen.getByTestId("p08-template-warm-friend"));
+    await waitFor(() => expect(window.location.pathname).toBe("/friend-edit/new"));
+
+    cleanup();
+    boot("/friend-new");
+    const second = render(<NewFriendPage parentTab="contacts" />);
+    await screen.findByTestId("p08-blank");
+    await userEvent.click(screen.getByTestId("p08-blank"));
+    await waitFor(() => expect(window.location.pathname).toBe("/friend-edit/new"));
+
+    // 导入失败：明确原因弹窗，不产生半成品（不调保存）
+    cleanup();
+    boot("/friend-new");
+    render(<NewFriendPage parentTab="contacts" />);
+    mocks.charaParse.mockRejectedValueOnce("角色卡缺少名字（name）字段");
+    const input = container.ownerDocument.querySelector('[data-testid="p08-file-input"]') as HTMLInputElement;
+    const file = new File([new Uint8Array([0x7b])], "bad.json", { type: "application/json" });
+    await userEvent.upload(input, file);
+    const err = await screen.findByTestId("p08-import-error");
+    expect(err.textContent).toContain("缺少名字");
+    expect(mocks.friendSave).not.toHaveBeenCalled();
+    void second;
+  });
+
+  it("导入先预览再确认；确认后创建朋友并落详情", async () => {
+    boot("/friend-new");
+    const { container } = render(<NewFriendPage parentTab="contacts" />);
+    await screen.findByTestId("p08-blank");
+    const input = container.ownerDocument.querySelector('[data-testid="p08-file-input"]') as HTMLInputElement;
+    const file = new File([new Uint8Array([0x7b])], "card.json", { type: "application/json" });
+    await userEvent.upload(input, file);
+    const preview = await screen.findByTestId("p08-preview");
+    expect(preview.textContent).toContain("林小满");
+    expect(screen.getByTestId("p08-preview-tokens").textContent).toContain("粗略估算");
+    expect(screen.getByTestId("p08-preview-worldbook").textContent).toContain("1 条");
+
+    await userEvent.click(screen.getByTestId("p08-preview-confirm"));
+    await waitFor(() => expect(mocks.friendSave).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(mocks.friendSaveLorebook).toHaveBeenCalledWith("f-new", expect.any(Array)));
+    await waitFor(() => expect(window.location.pathname).toBe("/friend/f-new"));
+    // 导入内容不带 API 信息（白名单映射）
+    const saved = mocks.friendSave.mock.calls[0][0];
+    expect(JSON.stringify(saved)).not.toMatch(/apiKey|baseUrl/);
+  });
+});
+
+describe("未保存守卫的路由原语", () => {
+  it("setLeaveGuard 拦截 navigate，forceLeave 执行原意图", async () => {
+    boot("/messages");
+    setLeaveGuard(() => false);
+    const { navigate, forceLeave } = await import("../lib/router");
+    navigate("/contacts");
+    expect(window.location.pathname).toBe("/messages");
+    forceLeave({ kind: "nav", path: "/contacts" });
+    expect(window.location.pathname).toBe("/contacts");
+    setLeaveGuard(null);
+  });
+});
