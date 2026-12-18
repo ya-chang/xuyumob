@@ -8,6 +8,7 @@ use xuyu_engine::db::ops::{
     set_setting, soft_delete_provider, update_provider, FriendHit, Provider,
 };
 use xuyu_engine::keystore::{status_of, validate_key_ref, SecretStatus};
+#[allow(unused_imports)]
 use xuyu_engine::providers::{probe_models, ApiErrorKind, ModelInfo, ProviderApiError};
 use xuyu_engine::time::{new_id, now_ms};
 

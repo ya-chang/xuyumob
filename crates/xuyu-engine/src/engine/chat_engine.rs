@@ -67,6 +67,16 @@ pub struct SendParams {
     pub max_tokens: u64,
     /// V4：chat.summary_mode（local | llm）。
     pub summary_mode: String,
+    /// 朋友高级页的采样参数覆盖（P07），最后参与融合。
+    pub sampling_overrides: Option<sampling::SamplingOverrides>,
+}
+
+/// 供壳层创建流事件通道（避免壳层直接依赖 tokio 类型路径）。
+pub fn stream_channel() -> (
+    UnboundedSender<StreamEvent>,
+    tokio::sync::mpsc::UnboundedReceiver<StreamEvent>,
+) {
+    tokio::sync::mpsc::unbounded_channel()
 }
 
 fn optional_string(params: &Value, key: &str) -> Option<String> {
@@ -99,6 +109,23 @@ impl SendParams {
             .and_then(Value::as_u64)
             .unwrap_or(1024);
         let summary_mode = optional_string(params, "summaryMode").unwrap_or_else(|| "local".to_string());
+        let sampling_overrides = params.get("sampling").and_then(|value| {
+            let f = |key: &str| value.get(key).and_then(Value::as_f64);
+            let temperature = f("temperature").or_else(|| f("temp"));
+            let top_p = f("topP").or_else(|| f("top_p"));
+            let frequency_penalty = f("frequencyPenalty").or_else(|| f("frequency_penalty"));
+            let presence_penalty = f("presencePenalty").or_else(|| f("presence_penalty"));
+            if temperature.is_none() && top_p.is_none() && frequency_penalty.is_none() && presence_penalty.is_none() {
+                None
+            } else {
+                Some(sampling::SamplingOverrides {
+                    temperature,
+                    top_p,
+                    frequency_penalty,
+                    presence_penalty,
+                })
+            }
+        });
         Ok(Self {
             content,
             friend_id,
@@ -115,6 +142,7 @@ impl SendParams {
             user_name: optional_string(params, "userName"),
             max_tokens,
             summary_mode,
+            sampling_overrides,
         })
     }
 }
@@ -605,6 +633,9 @@ impl ChatEngine {
         if let Some(overrides) = emotion_sampling_overrides(&emotional_state) {
             sampling_params = sampling::merge(sampling_params, &overrides, message_type);
         }
+        if let Some(overrides) = &params.sampling_overrides {
+            sampling_params = sampling::merge(sampling_params, overrides, message_type);
+        }
 
         let messages = self.build_messages(&params, &system_prompt);
         let request = self.build_request(&params, messages, sampling_params);
@@ -700,6 +731,7 @@ mod tests {
             user_name: None,
             max_tokens: 1024,
             summary_mode: "local".to_string(),
+            sampling_overrides: None,
         }
     }
 

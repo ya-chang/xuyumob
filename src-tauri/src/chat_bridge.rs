@@ -1,0 +1,676 @@
+//! 聊天桥（M1-D/M1-E）：发送/停止/重试、SSE 流式转发（Tauri 事件）、
+//! usage 落库、拆条写行、切后台不丢（Rust 持有请求、结果落库、回前台补显示）。
+//!
+//! 事件：
+//! - `chat://stream`：{friendId, chunkId, content, isLast, replace?, usage?, reasoning?, firstToken?}
+//! - `chat://finished`：{friendId, status: done|stopped|failed, errorKind?, errorDetail?}
+//!
+//! 纪律：Key 只经 Keystore key_ref 取用（provider:{id}），任何 payload/log 不带明文。
+
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use tauri::{AppHandle, Emitter, State};
+
+use xuyu_engine::db::chat_ops::{
+    delete_reply_group, ensure_conversation, get_chat_message, insert_chat_message,
+    list_chat_messages, list_reply_group, soft_delete_chat_message, usage_summary,
+    ChatMessageRow, NewChatMessage, UsageSummary,
+};
+use xuyu_engine::db::ops::{get_friend_full, get_provider, get_setting, list_lorebook};
+use xuyu_engine::engine::chat_engine::{
+    build_lorebook_context, stream_channel, LorebookEntryLite, SendParams,
+};
+use xuyu_engine::engine::humanizer::split_message;
+use xuyu_engine::time::{new_id, now_ms};
+
+use crate::state::{AppState, ChatJob};
+
+const DEFAULT_MAX_OUTPUT_TOKENS: u64 = 1024;
+const HISTORY_LIMIT: u32 = 15;
+const TRIGGER_HISTORY: usize = 5;
+
+// ---------------------------------------------------------------------------
+// 会话准备：绑定/Key/设置/人设/世界书
+// ---------------------------------------------------------------------------
+
+struct PersonaParsed {
+    persona_prompt: String,
+    system_prompt_override: Option<String>,
+    sampling: Option<Value>,
+    greeting: Option<String>,
+}
+
+fn parse_persona(raw: &str) -> PersonaParsed {
+    let empty = PersonaParsed {
+        persona_prompt: String::new(),
+        system_prompt_override: None,
+        sampling: None,
+        greeting: None,
+    };
+    let Ok(value) = serde_json::from_str::<Value>(raw) else {
+        return empty;
+    };
+    let mode = value.get("mode").and_then(Value::as_str).unwrap_or("text");
+    let persona_prompt = if mode == "structured" {
+        let f = value.get("fields");
+        let pick = |key: &str| {
+            f.and_then(|v| v.get(key))
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        };
+        let mut parts: Vec<String> = Vec::new();
+        let mapping = [
+            ("personality", "性格"),
+            ("background", "背景"),
+            ("speaking", "说话方式"),
+            ("relation", "与用户的关系"),
+            ("bottomLine", "底线"),
+        ];
+        for (key, label) in mapping {
+            let text = pick(key);
+            if !text.is_empty() {
+                parts.push(format!("{}：{}", label, text));
+            }
+        }
+        parts.join("\n")
+    } else {
+        value
+            .get("text")
+            .and_then(Value::as_str)
+            .unwrap_or("")
+            .trim()
+            .to_string()
+    };
+    PersonaParsed {
+        persona_prompt,
+        system_prompt_override: value
+            .get("systemPromptOverride")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.to_string()),
+        sampling: value.get("sampling").cloned(),
+        greeting: value
+            .get("greeting")
+            .and_then(Value::as_str)
+            .filter(|s| !s.trim().is_empty())
+            .map(|s| s.to_string()),
+    }
+}
+
+/// 错误四类 + 上下文过长（05：失败可重试并按类型提示）。
+fn classify_error(err: &str) -> &'static str {
+    let lower = err.to_lowercase();
+    if lower.contains("401") || lower.contains("403") || lower.contains("auth") || lower.contains("unauthorized") {
+        "auth"
+    } else if lower.contains("429") || lower.contains("rate") {
+        "rateLimited"
+    } else if lower.contains("timeout") || lower.contains("timed out") {
+        "timeout"
+    } else if lower.contains("context") || lower.contains("too long") || lower.contains("maximum") {
+        "contextTooLong"
+    } else if lower.contains("connect") || lower.contains("dns") || lower.contains("地址") || lower.contains("连接") {
+        "address"
+    } else {
+        "unknown"
+    }
+}
+
+struct Prepared {
+    params: SendParams,
+    conversation_id: String,
+    user_message_id: String,
+    model_name: String,
+    provider_id: String,
+}
+
+fn prepare(
+    state: &AppState,
+    friend_id: &str,
+    content: &str,
+    quote_content: Option<&str>,
+    insert_user_row: bool,
+) -> Result<Prepared, String> {
+    let db = state.db.lock().expect("db mutex poisoned");
+    let conn = db.conn();
+
+    let friend = get_friend_full(conn, friend_id)
+        .map_err(|e| format!("读取朋友失败: {e}"))?
+        .ok_or_else(|| "朋友不存在".to_string())?;
+    let binding = xuyu_engine::db::ops::parse_model_binding(friend.model_binding.as_deref())
+        .ok_or_else(|| "该朋友尚未绑定模型服务，请先在资料页绑定".to_string())?;
+    let provider = get_provider(conn, &binding.provider_id)
+        .map_err(|e| format!("读取服务商失败: {e}"))?
+        .ok_or_else(|| "绑定的服务商已删除，请重新绑定".to_string())?;
+    let model = binding
+        .model
+        .clone()
+        .or_else(|| provider.model.clone())
+        .filter(|m| !m.trim().is_empty())
+        .ok_or_else(|| "尚未选择模型，请先在资料页选择".to_string())?;
+
+    let persona = parse_persona(&friend.persona);
+
+    // 历史（最近 15 条，走消息数组层；不含即将写入的本条）
+    let rows = list_chat_messages(conn, friend_id, HISTORY_LIMIT, None)
+        .map_err(|e| format!("读取历史失败: {e}"))?;
+    let history: Vec<Value> = rows
+        .iter()
+        .rev()
+        .map(|r| json!({ "role": r.role, "content": r.content }))
+        .collect();
+
+    // 世界书触发文本：本条 + 引用 + 最近几条
+    let mut trigger_text = content.to_string();
+    if let Some(q) = quote_content {
+        trigger_text.push_str(q);
+    }
+    for row in rows.iter().rev().take(TRIGGER_HISTORY) {
+        trigger_text.push_str(&row.content);
+    }
+    let lore_entries: Vec<LorebookEntryLite> = list_lorebook(conn, friend_id)
+        .map_err(|e| format!("读取世界书失败: {e}"))?
+        .into_iter()
+        .filter(|e| e.enabled)
+        .map(|e| LorebookEntryLite {
+            constant: e.is_constant,
+            priority: e.priority,
+            keywords: e.keywords,
+            content: e.content,
+        })
+        .collect();
+    let lorebook_context = build_lorebook_context(&lore_entries, &trigger_text);
+
+    let conversation_id = ensure_conversation(conn, friend_id).map_err(|e| e.to_string())?;
+
+    let user_message_id = new_id();
+    if insert_user_row {
+        insert_chat_message(
+            conn,
+            &NewChatMessage {
+                id: &user_message_id,
+                friend_id,
+                conversation_id: &conversation_id,
+                role: "user",
+                content,
+                status: "done",
+                reply_group_id: None,
+                usage_input: None,
+                usage_output: None,
+                usage_total: None,
+                usage_source: None,
+                model: None,
+                meta: None,
+                created_at: now_ms(),
+            },
+        )
+        .map_err(|e| format!("写入消息失败: {e}"))?;
+    }
+
+    let max_tokens = get_setting(conn, "token.budget.max_output_tokens")
+        .ok()
+        .flatten()
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS);
+    let summary_mode = get_setting(conn, "chat.summary_mode")
+        .ok()
+        .flatten()
+        .unwrap_or_else(|| "local".to_string());
+
+    let params = SendParams {
+        content: content.to_string(),
+        friend_id: friend_id.to_string(),
+        message_id: user_message_id.clone(),
+        history,
+        persona: if persona.persona_prompt.is_empty() {
+            None
+        } else {
+            Some(persona.persona_prompt)
+        },
+        system_prompt_override: persona.system_prompt_override,
+        lorebook_context: if lorebook_context.is_empty() {
+            None
+        } else {
+            Some(lorebook_context)
+        },
+        provider: Some(provider.name.clone()),
+        model: Some(model.clone()),
+        api_key: None, // 下面在锁外取 Key 后补
+        base_url: Some(provider.base_url.clone()),
+        quote_content: quote_content.map(|s| s.to_string()),
+        user_name: None,
+        max_tokens,
+        summary_mode,
+        sampling_overrides: None,
+    };
+
+    Ok(Prepared {
+        params,
+        conversation_id,
+        user_message_id,
+        model_name: model,
+        provider_id: provider.id.clone(),
+    })
+}
+
+/// 在锁外取 Key（Keystore），补进 params.api_key。
+fn fill_api_key(_state: &AppState, provider_id: &str, params: &mut SendParams) {
+    let key_ref = format!("provider:{provider_id}");
+    let backend = match crate::keystore_bridge::backend() {
+        Ok(b) => b,
+        Err(_) => return,
+    };
+    if let Ok(Some(secret)) = backend.get(&key_ref) {
+        params.api_key = Some(secret);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// 生成任务：SSE 流转发 + 落库 + 停止/失败分流
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatSendInput {
+    pub friend_id: String,
+    pub content: String,
+    pub quote_content: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatUsageView {
+    pub session: UsageSummary,
+    pub last_7_days: UsageSummary,
+    pub last_30_days: UsageSummary,
+}
+
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ChatInitView {
+    pub friend_id: String,
+    pub name: String,
+    pub bound: bool,
+    pub model: Option<String>,
+    pub context_window: Option<i64>,
+    pub max_output_tokens: u64,
+    pub summary_mode: String,
+    pub show_token_usage: bool,
+    pub show_thinking: bool,
+    pub greeting: Option<String>,
+    pub generating: bool,
+    pub usage: ChatUsageView,
+}
+
+#[tauri::command]
+pub fn chat_init(state: State<'_, AppState>, friend_id: String) -> Result<ChatInitView, String> {
+    let db = state.db.lock().expect("db mutex poisoned");
+    let conn = db.conn();
+    let friend = get_friend_full(conn, &friend_id)
+        .map_err(|e| e.to_string())?
+        .ok_or_else(|| "朋友不存在".to_string())?;
+    let binding = xuyu_engine::db::ops::parse_model_binding(friend.model_binding.as_deref());
+    let provider = binding
+        .as_ref()
+        .and_then(|b| get_provider(conn, &b.provider_id).ok().flatten());
+    let model = binding
+        .as_ref()
+        .and_then(|b| b.model.clone())
+        .or_else(|| provider.as_ref().and_then(|p| p.model.clone()));
+    let context_window = binding
+        .as_ref()
+        .and_then(|b| b.context_window)
+        .or_else(|| provider.as_ref().and_then(|p| p.context_window));
+    let persona = parse_persona(&friend.persona);
+    let setting = |key: &str, default: &str| -> String {
+        get_setting(conn, key)
+            .ok()
+            .flatten()
+            .unwrap_or_else(|| default.to_string())
+    };
+    let setting_u64 = |key: &str, default: u64| -> u64 {
+        setting(key, "").trim().parse::<u64>().ok().unwrap_or(default)
+    };
+
+    let now = now_ms();
+    let day = 24 * 60 * 60 * 1000;
+    let usage = ChatUsageView {
+        session: usage_summary(conn, &friend_id, None).unwrap_or_default(),
+        last_7_days: usage_summary(conn, &friend_id, Some(now - 7 * day)).unwrap_or_default(),
+        last_30_days: usage_summary(conn, &friend_id, Some(now - 30 * day)).unwrap_or_default(),
+    };
+    let generating = state
+        .jobs
+        .lock()
+        .map(|jobs| jobs.contains_key(&friend_id))
+        .unwrap_or(false);
+
+    Ok(ChatInitView {
+        friend_id,
+        name: friend.name,
+        bound: binding.is_some(),
+        model,
+        context_window,
+        max_output_tokens: setting_u64("token.budget.max_output_tokens", DEFAULT_MAX_OUTPUT_TOKENS),
+        summary_mode: setting("chat.summary_mode", "local"),
+        show_token_usage: setting("chat.show_token_usage", "false") == "true",
+        show_thinking: setting("chat.show_thinking", "false") == "true",
+        greeting: persona.greeting,
+        generating,
+        usage,
+    })
+}
+
+#[tauri::command]
+pub fn chat_messages(
+    state: State<'_, AppState>,
+    friend_id: String,
+    limit: Option<u32>,
+    before_ms: Option<i64>,
+) -> Result<Vec<ChatMessageRow>, String> {
+    let db = state.db.lock().expect("db mutex poisoned");
+    list_chat_messages(db.conn(), &friend_id, limit.unwrap_or(200), before_ms)
+        .map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn chat_delete_message(
+    state: State<'_, AppState>,
+    friend_id: String,
+    id: String,
+) -> Result<bool, String> {
+    let db = state.db.lock().expect("db mutex poisoned");
+    soft_delete_chat_message(db.conn(), &friend_id, &id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn chat_send(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    input: ChatSendInput,
+) -> Result<(), String> {
+    let friend_id = input.friend_id.clone();
+    {
+        let jobs = state.jobs.lock().expect("jobs mutex poisoned");
+        if jobs.contains_key(&friend_id) {
+            return Err("该朋友正在生成中，请先停止或等待完成".to_string());
+        }
+    }
+    let content = input.content.trim().to_string();
+    if content.is_empty() {
+        return Err("消息内容为空".to_string());
+    }
+
+    let mut prepared = prepare(
+        state.inner(),
+        &friend_id,
+        &content,
+        input.quote_content.as_deref(),
+        true,
+    )?;
+    fill_api_key(state.inner(), &prepared.provider_id, &mut prepared.params);
+
+    let group_id = new_id();
+    start_generation(app, state.inner(), prepared, group_id);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn chat_stop(state: State<'_, AppState>, friend_id: String) -> Result<(), String> {
+    let job = {
+        let jobs = state.jobs.lock().expect("jobs mutex poisoned");
+        jobs.get(&friend_id).map(|j| (j.cancelled.clone(), j.inner.abort()))
+    };
+    if let Some((cancelled, ())) = job {
+        cancelled.store(true, Ordering::SeqCst);
+        Ok(())
+    } else {
+        Err("当前没有进行中的生成".to_string())
+    }
+}
+
+#[tauri::command]
+pub fn chat_retry(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    friend_id: String,
+    reply_group_id: String,
+) -> Result<(), String> {
+    {
+        let jobs = state.jobs.lock().expect("jobs mutex poisoned");
+        if jobs.contains_key(&friend_id) {
+            return Err("该朋友正在生成中，请先停止或等待完成".to_string());
+        }
+    }
+    // 先取组内最早的失败回复时间，据此找它对应的用户消息，再清理组。
+    let (user_message_id, content) = {
+        let db = state.db.lock().expect("db mutex poisoned");
+        let conn = db.conn();
+        let group = list_reply_group(conn, &friend_id, &reply_group_id)
+            .map_err(|e| e.to_string())?;
+        if group.is_empty() {
+            return Err("回复已不存在".to_string());
+        }
+        let first_ts = group[0].created_at;
+        let user = list_chat_messages(conn, &friend_id, 30, Some(first_ts))
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .rev()
+            .find(|r| r.role == "user")
+            .ok_or_else(|| "找不到对应的消息，无法重试".to_string())?;
+        delete_reply_group(conn, &friend_id, &reply_group_id).map_err(|e| e.to_string())?;
+        (user.id, user.content)
+    };
+    let _ = user_message_id;
+
+    let mut prepared = prepare(state.inner(), &friend_id, &content, None, false)?;
+    fill_api_key(state.inner(), &prepared.provider_id, &mut prepared.params);
+
+    let group_id = reply_group_id;
+    start_generation(app, state.inner(), prepared, group_id);
+    Ok(())
+}
+
+/// 启动生成：内层任务跑引擎管线，外层任务转发流事件、落库分条消息、发 finished。
+fn start_generation(
+    app: AppHandle,
+    state: &AppState,
+    prepared: Prepared,
+    group_id: String,
+) {
+    let friend_id = prepared.params.friend_id.clone();
+    let model_name = prepared.model_name.clone();
+    let conversation_id = prepared.conversation_id.clone();
+
+    let (tx, mut rx) = stream_channel();
+    let cancelled = Arc::new(AtomicBool::new(false));
+    let partial: Arc<Mutex<String>> = Arc::new(Mutex::new(String::new()));
+    let result_slot: Arc<Mutex<Option<Result<String, String>>>> = Arc::new(Mutex::new(None));
+
+    let engine = state.engine.clone();
+    let params = prepared.params;
+    let result_slot_inner = result_slot.clone();
+    let inner = tauri::async_runtime::spawn(async move {
+        let result = engine.send_stream(params, tx).await;
+        *result_slot_inner.lock().expect("result slot poisoned") = Some(result);
+    });
+
+    state.jobs.lock().expect("jobs mutex poisoned").insert(
+        friend_id.clone(),
+        ChatJob {
+            inner,
+            cancelled: cancelled.clone(),
+            partial: partial.clone(),
+        },
+    );
+
+    let db = state.db.clone();
+    let jobs = state.jobs.clone();
+    let app2 = app.clone();
+    let friend2 = friend_id.clone();
+    let group2 = group_id.clone();
+    let cancelled2 = cancelled.clone();
+    let partial2 = partial.clone();
+    let result_slot2 = result_slot.clone();
+
+    tauri::async_runtime::spawn(async move {
+        let mut accumulated = String::new();
+        let mut final_text: Option<String> = None;
+        let mut usage: Option<xuyu_engine::engine::router::TokenUsage> = None;
+
+        while let Some(event) = rx.recv().await {
+            // 维护本地累积（停止时留下的部分）
+            if !event.content.is_empty() && event.replace != Some(true) {
+                accumulated.push_str(&event.content);
+                if let Ok(mut p) = partial2.lock() {
+                    p.push_str(&event.content);
+                }
+            }
+            if event.replace == Some(true) {
+                final_text = Some(event.content.clone());
+            }
+            if event.usage.is_some() {
+                usage = event.usage.clone();
+            }
+            let payload = json!({
+                "friendId": friend2,
+                "chunkId": event.chunk_id,
+                "content": event.content,
+                "index": event.index,
+                "total": event.total,
+                "isLast": event.is_last,
+                "replace": event.replace,
+                "usage": event.usage,
+                "reasoning": event.reasoning,
+                "firstToken": event.first_token,
+            });
+            let _ = app2.emit("chat://stream", payload);
+        }
+
+        // 引擎已收尾（或被中止）：取结果并落库分条消息。
+        let result = result_slot2.lock().expect("result slot").take();
+        let was_cancelled = cancelled2.load(Ordering::SeqCst);
+        let text = final_text.unwrap_or_else(|| {
+            partial2
+                .lock()
+                .map(|p| p.clone())
+                .unwrap_or_else(|_| accumulated.clone())
+        });
+
+        let (status, error_kind, error_detail): (&str, Option<String>, Option<String>) = match &result {
+            Some(Ok(_)) if was_cancelled => ("stopped", None, None),
+            Some(Ok(_)) => ("done", None, None),
+            Some(Err(_)) if was_cancelled => ("stopped", None, None),
+            Some(Err(err)) => ("failed", Some(classify_error(err).to_string()), Some(err.clone())),
+            None if was_cancelled => ("stopped", None, None),
+            None => ("failed", Some("unknown".to_string()), Some("生成任务异常结束".to_string())),
+        };
+
+        let rows_written = write_reply_rows(
+            &db,
+            &friend2,
+            &conversation_id,
+            &group2,
+            &text,
+            status,
+            usage.as_ref(),
+            &model_name,
+            error_kind.as_deref(),
+            error_detail.as_deref(),
+        );
+
+        let payload = json!({
+            "friendId": friend2,
+            "status": status,
+            "errorKind": error_kind,
+            "errorDetail": error_detail,
+            "rows": rows_written,
+        });
+        let _ = app2.emit("chat://finished", payload);
+
+        // 清理任务登记，允许下一轮发送。
+        jobs.lock().expect("jobs mutex poisoned").remove(&friend_id);
+    });
+}
+
+/// 分条写行（humanizer::split_message 每 1-2 句一条）；usage 挂组内最后一条。
+#[allow(clippy::too_many_arguments)]
+fn write_reply_rows(
+    db: &Arc<Mutex<xuyu_engine::db::Database>>,
+    friend_id: &str,
+    conversation_id: &str,
+    group_id: &str,
+    text: &str,
+    status: &str,
+    usage: Option<&xuyu_engine::engine::router::TokenUsage>,
+    model: &str,
+    error_kind: Option<&str>,
+    error_detail: Option<&str>,
+) -> Vec<ChatMessageRow> {
+    let mut bubbles: Vec<String> = if text.trim().is_empty() {
+        Vec::new()
+    } else {
+        split_message(text)
+            .into_iter()
+            .filter(|b| !b.trim().is_empty())
+            .collect()
+    };
+    if bubbles.is_empty() && status == "failed" {
+        bubbles.push(String::new());
+    }
+
+    let db = db.lock().expect("db mutex poisoned");
+    let conn = db.conn();
+    let now = now_ms();
+    let mut written = Vec::new();
+    let total = bubbles.len();
+    for (index, bubble) in bubbles.iter().enumerate() {
+        let is_last = index + 1 == total;
+        let meta = if is_last && error_kind.is_some() {
+            Some(json!({ "errorKind": error_kind, "errorDetail": error_detail }).to_string())
+        } else {
+            None
+        };
+        // usage 只挂组内最后一条；服务商未返回 → 落空（不估算）。
+        let (usage_input, usage_output, usage_total, usage_source) = if is_last {
+            match usage {
+                Some(u) => (
+                    Some(u.prompt_tokens as i64),
+                    Some(u.completion_tokens as i64),
+                    Some(u.total_tokens as i64),
+                    Some("api"),
+                ),
+                None => (None, None, None, None),
+            }
+        } else {
+            (None, None, None, None)
+        };
+        let id = new_id();
+        let row = NewChatMessage {
+            id: &id,
+            friend_id,
+            conversation_id,
+            role: "assistant",
+            content: bubble,
+            status,
+            reply_group_id: Some(group_id),
+            usage_input,
+            usage_output,
+            usage_total,
+            usage_source,
+            model: if is_last { Some(model) } else { None },
+            meta: meta.as_deref(),
+            created_at: now + index as i64,
+        };
+        if insert_chat_message(conn, &row).is_ok() {
+            if let Ok(Some(saved)) = get_chat_message(conn, friend_id, &id) {
+                written.push(saved);
+            }
+        }
+    }
+    written
+}

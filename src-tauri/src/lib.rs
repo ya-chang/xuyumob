@@ -1,3 +1,4 @@
+mod chat_bridge;
 mod commands;
 mod friend_bridge;
 mod keystore_bridge;
@@ -44,6 +45,12 @@ pub fn run() {
             friend_bridge::friend_name_exists,
             friend_bridge::friend_delete,
             friend_bridge::chara_parse,
+            chat_bridge::chat_init,
+            chat_bridge::chat_messages,
+            chat_bridge::chat_delete_message,
+            chat_bridge::chat_send,
+            chat_bridge::chat_stop,
+            chat_bridge::chat_retry,
         ])
         .run(tauri::generate_context!())
         .expect("error while running 絮语 Xuyu Mobile");

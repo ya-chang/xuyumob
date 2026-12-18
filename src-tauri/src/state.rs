@@ -1,12 +1,30 @@
+use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex};
 
+use tauri::async_runtime::JoinHandle;
 use xuyu_engine::db::Database;
+use xuyu_engine::engine::chat_engine::ChatEngine;
 use xuyu_engine::time::now_ms;
 
-/// 应用全局状态：数据目录、数据库句柄（Mutex 串行化写入）与日志目录。
+/// 一条正在进行的生成任务（Rust 持有请求；切后台/切页不丢结果）。
+pub struct ChatJob {
+    /// 引擎调用任务（可中止；中止后由外层任务落库已生成内容并标记 stopped）。
+    pub inner: JoinHandle<()>,
+    pub cancelled: Arc<AtomicBool>,
+    pub partial: Arc<Mutex<String>>,
+}
+
+impl ChatJob {
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+}
+
+/// 应用全局状态：数据目录、数据库句柄（Mutex 串行化写入）、聊天引擎与日志目录。
 #[allow(dead_code)]
 pub struct AppState {
     /// 应用私有数据目录（预留：后续备份/导入导出用）
@@ -15,7 +33,11 @@ pub struct AppState {
     /// 迁移前快照目录
     pub snapshot_dir: PathBuf,
     pub log_dir: PathBuf,
-    pub db: Mutex<Database>,
+    pub db: Arc<Mutex<Database>>,
+    /// 聊天引擎（记忆 NMAFC + 情感 11 维 + 管线），朋友级状态互不串。
+    pub engine: Arc<ChatEngine>,
+    /// 朋友 ID → 生成中任务
+    pub jobs: Arc<Mutex<HashMap<String, ChatJob>>>,
 }
 
 impl AppState {
@@ -93,12 +115,23 @@ pub fn init_state(data_dir: &Path) -> Result<AppState, String> {
         .map_err(|e| format!("数据库迁移失败: {e}"))?;
     let schema = db.schema_version().unwrap_or(-1);
 
+    let db = Arc::new(Mutex::new(db));
+    let memory = Arc::new(xuyu_engine::engine::memory::Memory::with_store(Arc::new(
+        xuyu_engine::db::memory_store::SqliteMemoryStore::new(db.clone()),
+    )));
+    let emotion = Arc::new(xuyu_engine::engine::emotion::Emotion::with_base(
+        data_dir.join("emotions"),
+    ));
+    let engine = Arc::new(ChatEngine::new(memory, emotion));
+
     let state = AppState {
         data_dir: data_dir.to_path_buf(),
         db_path,
         snapshot_dir,
         log_dir,
-        db: Mutex::new(db),
+        db,
+        engine,
+        jobs: Arc::new(Mutex::new(HashMap::new())),
     };
     state.log(
         "INFO",
