@@ -698,3 +698,395 @@ fn write_reply_rows(
     }
     written
 }
+
+// ---------------------------------------------------------------------------
+// 测试（M1-F 验收②：usage 真实落库 / 服务商未返回用量落空；本地 mock 服务商）
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::state::init_state;
+    use xuyu_engine::db::ops::{
+        insert_friend_full, insert_provider, FriendFull, ModelBinding, Provider,
+    };
+    use xuyu_engine::engine::router::TokenUsage;
+
+    const FRIEND: &str = "friend-1";
+    const PROVIDER: &str = "prov-1";
+
+    fn seed(temp: &std::path::Path, base_url: &str) -> AppState {
+        seed_with_persona(temp, base_url, r#"{"mode":"structured","fields":{"description":"测试人设"}}"#)
+    }
+
+    fn seed_with_persona(temp: &std::path::Path, base_url: &str, persona: &str) -> AppState {
+        let state = init_state(temp).expect("init state");
+        let now = now_ms();
+        {
+            let db = state.db.lock().expect("db");
+            let conn = db.conn();
+            insert_provider(
+                conn,
+                &Provider {
+                    id: PROVIDER.to_string(),
+                    name: "Mock 服务商".to_string(),
+                    preset_id: None,
+                    base_url: base_url.to_string(),
+                    key_ref: None,
+                    model: Some("mock-model".to_string()),
+                    context_window: Some(128000),
+                    enabled: true,
+                    sort_order: 0,
+                    meta: "{}".to_string(),
+                    created_at: now,
+                    updated_at: now,
+                },
+            )
+            .expect("insert provider");
+            let binding = ModelBinding {
+                provider_id: PROVIDER.to_string(),
+                model: Some("mock-model".to_string()),
+                context_window: Some(128000),
+            };
+            insert_friend_full(
+                conn,
+                &FriendFull {
+                    id: FRIEND.to_string(),
+                    name: "小测".to_string(),
+                    remark: None,
+                    avatar_path: None,
+                    cover_path: None,
+                    signature: None,
+                    gender: None,
+                    age: None,
+                    birthday: None,
+                    region: None,
+                    tags: "[]".to_string(),
+                    group_name: None,
+                    persona: persona.to_string(),
+                    schedule: "{}".to_string(),
+                    model_binding: Some(binding.to_json()),
+                    is_pinned: false,
+                    is_muted: false,
+                    sort_order: 0,
+                    created_at: now,
+                    updated_at: now,
+                },
+            )
+            .expect("insert friend");
+        }
+        state
+    }
+
+    /// 验收②前半：usage 挂组内最后一条且 usage_source='api'；未返回用量 → 全 NULL（不估算）。
+    #[test]
+    fn write_reply_rows_persists_usage_on_last_bubble_and_null_when_missing() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let state = seed(temp.path(), "http://127.0.0.1:0");
+        let conversation_id;
+        {
+            let db = state.db.lock().expect("db");
+            conversation_id = ensure_conversation(db.conn(), FRIEND).expect("conversation");
+        }
+
+        let usage = TokenUsage {
+            prompt_tokens: 120,
+            completion_tokens: 30,
+            total_tokens: 150,
+        };
+        let rows = write_reply_rows(
+            &state.db,
+            FRIEND,
+            &conversation_id,
+            "group-1",
+            "第一条分句。第二条分句！第三条分句。第四条分句？第五条分句。第六条分句！",
+            "done",
+            Some(&usage),
+            "mock-model",
+            None,
+            None,
+        );
+        assert!(rows.len() >= 2, "humanizer 应拆成多条，实际 {}", rows.len());
+        let last = rows.last().expect("rows not empty");
+        assert_eq!(last.usage_input, Some(120));
+        assert_eq!(last.usage_output, Some(30));
+        assert_eq!(last.usage_total, Some(150));
+        assert_eq!(last.usage_source.as_deref(), Some("api"));
+        for row in &rows[..rows.len() - 1] {
+            assert!(row.usage_total.is_none(), "非末条不应带 usage");
+        }
+
+        // 服务商未返回用量 → 全 NULL
+        let rows2 = write_reply_rows(
+            &state.db,
+            FRIEND,
+            &conversation_id,
+            "group-2",
+            "没有用量的回复。",
+            "done",
+            None,
+            "mock-model",
+            None,
+            None,
+        );
+        assert!(!rows2.is_empty());
+        for row in &rows2 {
+            assert!(row.usage_input.is_none() && row.usage_output.is_none() && row.usage_total.is_none());
+            assert!(row.usage_source.is_none());
+        }
+
+        // usage_summary 只统计 usage_source='api'
+        {
+            let db = state.db.lock().expect("db");
+            let summary = usage_summary(db.conn(), FRIEND, None).expect("summary");
+            assert_eq!(summary.turns, 1);
+            assert_eq!(summary.total_tokens, 150);
+        }
+    }
+
+    /// 验收②后半：本地 mock 服务商（SSE 返回 usage）→ 引擎流式 → 落库数值与服务商返回一致。
+    #[test]
+    fn mock_provider_roundtrip_usage_matches_provider_response() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let rt = tokio::runtime::Runtime::new().expect("tokio rt");
+
+        let base_url = rt.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let address = listener.local_addr().expect("addr");
+            tokio::spawn(async move {
+                let Ok((mut socket, _)) = listener.accept().await else { return };
+                let mut request = vec![0u8; 8192];
+                let _ = socket.read(&mut request).await;
+                let body = concat!(
+                    "data: {\"choices\":[{\"delta\":{\"content\":\"你好\"}}],\"usage\":{\"prompt_tokens\":300,\"completion_tokens\":40,\"total_tokens\":340}}\n\n",
+                    "data: [DONE]\n\n",
+                );
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            });
+            format!("http://{address}")
+        });
+
+        let state = seed(temp.path(), &base_url);
+
+        let prepared = {
+            let result = prepare(&state, FRIEND, "在吗", None, true);
+            result.expect("prepare")
+        };
+        // 默认 max_tokens 走 P12 设置（默认 1024）；首轮无历史
+        assert_eq!(prepared.params.max_tokens, 1024);
+        assert!(prepared.params.history.is_empty());
+
+        let (tx, mut rx) = stream_channel();
+        let send_result = rt.block_on(async { state.engine.send_stream(prepared.params, tx).await });
+
+        let mut usage: Option<TokenUsage> = None;
+        let mut full = String::new();
+        rt.block_on(async {
+            while let Some(event) = rx.recv().await {
+                if event.replace == Some(true) {
+                    full = event.content.clone();
+                } else {
+                    full.push_str(&event.content);
+                }
+                if event.usage.is_some() {
+                    usage = event.usage.clone();
+                }
+            }
+        });
+        assert!(send_result.is_ok(), "send_stream 应成功: {send_result:?}");
+        assert_eq!(full, "你好");
+        let usage = usage.expect("mock 返回 usage 应被解析");
+        assert_eq!(usage.prompt_tokens, 300);
+        assert_eq!(usage.completion_tokens, 40);
+        assert_eq!(usage.total_tokens, 340);
+
+        let rows = write_reply_rows(
+            &state.db,
+            FRIEND,
+            &prepared.conversation_id,
+            "group-mock",
+            &full,
+            "done",
+            Some(&usage),
+            &prepared.model_name,
+            None,
+            None,
+        );
+        assert_eq!(rows.len(), 1);
+        assert_eq!(rows[0].usage_total, Some(340));
+        assert_eq!(rows[0].usage_source.as_deref(), Some("api"));
+
+        // 用户消息行已落库
+        {
+            let db = state.db.lock().expect("db");
+            let history = list_chat_messages(db.conn(), FRIEND, 10, None).expect("history");
+            assert!(history.iter().any(|m| m.role == "user" && m.content == "在吗"));
+        }
+    }
+
+    /// 验收②补充：mock 服务商不返回 usage → 落库 NULL（前端显示「服务商未返回用量」）。
+    #[test]
+    fn mock_provider_without_usage_lands_null() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let rt = tokio::runtime::Runtime::new().expect("tokio rt");
+        let base_url = rt.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let address = listener.local_addr().expect("addr");
+            tokio::spawn(async move {
+                let Ok((mut socket, _)) = listener.accept().await else { return };
+                let mut request = vec![0u8; 8192];
+                let _ = socket.read(&mut request).await;
+                let body = "data: {\"choices\":[{\"delta\":{\"content\":\"嗯\"}}]}\n\ndata: [DONE]\n\n";
+                let response = format!(
+                    "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                    body.len(),
+                    body
+                );
+                let _ = socket.write_all(response.as_bytes()).await;
+            });
+            format!("http://{address}")
+        });
+
+        let state = seed(temp.path(), &base_url);
+        let prepared = prepare(&state, FRIEND, "你好", None, true).expect("prepare");
+        let (tx, mut rx) = stream_channel();
+        let send_result = rt.block_on(async { state.engine.send_stream(prepared.params, tx).await });
+        let mut usage: Option<TokenUsage> = None;
+        rt.block_on(async {
+            while let Some(event) = rx.recv().await {
+                if event.usage.is_some() {
+                    usage = event.usage.clone();
+                }
+            }
+        });
+        assert!(send_result.is_ok());
+        assert!(usage.is_none(), "mock 未返回 usage 时不应有值");
+
+        let rows = write_reply_rows(
+            &state.db,
+            FRIEND,
+            &prepared.conversation_id,
+            "group-nousage",
+            "嗯",
+            "done",
+            usage.as_ref(),
+            &prepared.model_name,
+            None,
+            None,
+        );
+        assert_eq!(rows.len(), 1);
+        assert!(rows[0].usage_total.is_none());
+        assert!(rows[0].usage_source.is_none());
+    }
+
+    /// 验收⑤ Token 基准（构造场景）：人设约 500 字 + 3 轮对话，mock 服务商按
+    /// rough_tokens（CJK≈1、其他≈0.25，与 chara::rough_tokens 同口径）回显 usage，
+    /// 记录单轮输入/输出 Token 趋势（写入 MOBILE-BASELINE.md）。
+    #[test]
+    fn token_baseline_three_turn_scenario() {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        use tokio::net::TcpListener;
+        use xuyu_engine::chara::rough_tokens;
+
+        let persona_long = "你是一位温柔细致的陪伴者，说话简短自然。".repeat(28); // 约 500+ 字
+        assert!(rough_tokens(&persona_long) > 400, "人设长度应达到基准场景量级");
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let rt = tokio::runtime::Runtime::new().expect("tokio rt");
+
+        // mock：接受 3 次连接；usage=请求体估算（口径披露：非真实 tokenizer）
+        let base_url = rt.block_on(async {
+            let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+            let address = listener.local_addr().expect("addr");
+            tokio::spawn(async move {
+                for _ in 0..3 {
+                    let Ok((mut socket, _)) = listener.accept().await else { return };
+                    let mut buf = vec![0u8; 65536];
+                    let n = socket.read(&mut buf).await.unwrap_or(0);
+                    let raw = String::from_utf8_lossy(&buf[..n]).into_owned();
+                    let body = raw.split("\r\n\r\n").nth(1).unwrap_or("").to_string();
+                    let prompt_tokens = rough_tokens(&body) + 64; // +64 近似模板开销
+                    let reply = "记得的，我一直都在。";
+                    let completion_tokens = rough_tokens(reply);
+                    let sse = format!(
+                        "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{reply}\"}}}}],\"usage\":{{\"prompt_tokens\":{prompt_tokens},\"completion_tokens\":{completion_tokens},\"total_tokens\":{}}}}}\n\ndata: [DONE]\n\n",
+                        prompt_tokens + completion_tokens
+                    );
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                        sse.len(),
+                        sse
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                }
+            });
+            format!("http://{address}")
+        });
+
+        let state = seed_with_persona(
+            temp.path(),
+            &base_url,
+            &serde_json::json!({"mode": "text", "text": persona_long}).to_string(),
+        );
+
+        let turns = ["今天过得怎么样？", "有点累。", "谢谢你陪着我。"];
+        let mut per_turn = Vec::new();
+        for (i, text) in turns.iter().enumerate() {
+            let prepared = prepare(&state, FRIEND, text, None, true).expect("prepare");
+            assert_eq!(prepared.params.history.len(), i * 2, "第 {} 轮历史应为前几轮 user+assistant", i + 1);
+            let (tx, mut rx) = stream_channel();
+            let send_result = rt.block_on(async { state.engine.send_stream(prepared.params, tx).await });
+            assert!(send_result.is_ok(), "第 {} 轮 send_stream: {:?}", i + 1, send_result);
+            let mut usage: Option<TokenUsage> = None;
+            let mut full = String::new();
+            rt.block_on(async {
+                while let Some(event) = rx.recv().await {
+                    if event.replace == Some(true) {
+                        full = event.content.clone();
+                    } else {
+                        full.push_str(&event.content);
+                    }
+                    if event.usage.is_some() {
+                        usage = event.usage.clone();
+                    }
+                }
+            });
+            let usage = usage.expect("usage 回显");
+            per_turn.push((usage.prompt_tokens, usage.completion_tokens));
+            let rows = write_reply_rows(
+                &state.db,
+                FRIEND,
+                &prepared.conversation_id,
+                &format!("group-baseline-{i}"),
+                &full,
+                "done",
+                Some(&usage),
+                &prepared.model_name,
+                None,
+                None,
+            );
+            assert!(!rows.is_empty());
+        }
+
+        // 趋势断言：历史累积后输入 Token 逐轮不降
+        assert!(per_turn[1].0 >= per_turn[0].0, "第二轮输入应 ≥ 第一轮: {per_turn:?}");
+        assert!(per_turn[2].0 >= per_turn[1].0, "第三轮输入应 ≥ 第二轮: {per_turn:?}");
+        // 打印基准数字（MOBILE-BASELINE.md 抄录口径）
+        let avg_in = per_turn.iter().map(|p| p.0).sum::<u64>() / 3;
+        let avg_out = per_turn.iter().map(|p| p.1).sum::<u64>() / 3;
+        println!(
+            "[MOBILE-BASELINE] 场景=人设约500字+3轮 | 逐轮(prompt,completion)={per_turn:?} | 平均输入={avg_in} 平均输出={avg_out}"
+        );
+    }
+}

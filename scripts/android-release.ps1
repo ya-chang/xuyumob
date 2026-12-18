@@ -82,6 +82,18 @@ if (-not ($hasKotlin -and $hasBuildKts)) {
 # ---- WebView 缩放修复（RustWebView.kt 是生成文件，每次生成后都要重新注入）----
 & pwsh -NoProfile -File (Join-Path $RepoRoot 'scripts\patch-android-webview.ps1')
 
+# ---- tauri.settings.gradle：本机生成文件（gitignore 内，路径不入库）。
+# 脱敏工具会把其中的用户目录替换为占位符导致 gradle 配置失败，构建前按本机
+# cargo registry 实际位置重写。 ----
+$templateDir = Get-ChildItem "$env:USERPROFILE\.cargo\registry\src\*\tauri-2.13.1\mobile\android" -Directory -ErrorAction SilentlyContinue | Select-Object -First 1
+if (-not $templateDir) { throw "未找到 tauri android 模板目录（cargo registry）" }
+$templatePath = $templateDir.FullName -replace '\\', '/'
+@(
+    "include ':tauri-android'"
+    "project(':tauri-android').projectDir = new File('$templatePath')"
+) | Set-Content (Join-Path $genDir 'tauri.settings.gradle') -Encoding ASCII
+Write-Output "== tauri.settings.gradle -> $templatePath =="
+
 # ---- ABI 表 ----
 $abiInfo = @{
     aarch64 = @{ triple = 'aarch64-linux-android'; jni = 'arm64-v8a'; flavor = 'Arm64'; clang = 'aarch64-linux-android' }

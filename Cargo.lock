@@ -4649,6 +4649,7 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tempfile",
+ "tokio",
  "xuyu-engine",
 ]
 

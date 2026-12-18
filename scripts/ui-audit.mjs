@@ -190,6 +190,30 @@ async function main() {
     await shot(`shell-${width}.png`);
   }
 
+  // ---- M1 验收⑨：P05/P07/P12 三档宽度截图（无真机，无头 Chrome 标注口径）----
+  report.m1Pages = {};
+  const m1Routes = [["/chat", "p05"], ["/friend-edit", "p07"], ["/model-service", "p12"]];
+  for (const width of [360, 390, 412]) {
+    await cdp.send("Emulation.setDeviceMetricsOverride", { width, height: 820, deviceScaleFactor: 2, mobile: true });
+    for (const [route, tag] of m1Routes) {
+      await cdp.send("Page.navigate", { url: `http://127.0.0.1:${port}/` });
+      await waitReady();
+      await evaluate(`(() => { history.pushState({ __xuyu: { depth: 1 } }, '', '${route}'); window.dispatchEvent(new PopStateEvent('popstate')); })()`);
+      await sleep(300);
+      const metrics = await evaluate(`(() => {
+        const root = document.documentElement;
+        return {
+          hasHScroll: root.scrollWidth > window.innerWidth || document.body.scrollWidth > window.innerWidth,
+          innerWidth: window.innerWidth,
+          docScrollWidth: root.scrollWidth,
+        };
+      })()`);
+      report.m1Pages[`${tag}-${width}`] = metrics;
+      check(!metrics.hasHScroll, `M1 ${tag}@${width}dp 出现横向滚动（doc ${metrics.docScrollWidth} > ${metrics.innerWidth}）`);
+      await shot(`m1-${tag}-${width}.png`);
+    }
+  }
+
   // ---- 交互流程（在 390dp 下验证）----
   await cdp.send("Emulation.setDeviceMetricsOverride", { width: 390, height: 820, deviceScaleFactor: 2, mobile: true });
   await cdp.send("Page.navigate", { url: `http://127.0.0.1:${port}/` });

@@ -63,3 +63,32 @@ pwsh -NoProfile -File scripts/measure-startup.ps1 -Apk dist/android/xuyu-1.0.0-a
 - 正式签名（实测，`apksigner verify --print-certs`，两包一致）：v3 scheme 通过，Signer #1 DN `CN=Xuyu, OU=Mobile, O=Xuyu, L=Hangzhou, ST=Zhejiang, C=CN`，证书 SHA-256 指纹 `90BA7AB7BE76EA4E8B552F5EEF49497078B37245F84C65D176E76A8A56B27B83`。
 - versionCode 递增验证（实测）：`node scripts/version.mjs bump` 1000000 → 1000001 后重打 arm64 包，`aapt2 dump badging` 读到 `versionCode='1000001'`，递增链路生效；验证后已回滚首发 1000000 并重打，`version.mjs check` 通过。
 - 密钥位置（仓库外）：`仓库外密钥目录\release.jks` 与 `keystore.properties`；`.gitignore` 已覆盖 `*.jks` / `*.keystore` / `keystore.properties`。密钥需另行双备份（README 有要求）。
+
+## 六、M1 Token 基准（构造场景，实测）
+
+- 场景（固定）：人设约 500 字（「你是一位温柔细致的陪伴者，说话简短自然。」× 28）、无世界书、3 轮对话（「今天过得怎么样？/有点累。/谢谢你陪着我。」），mock 服务商本地 SSE 回显 usage。
+- 口径披露：mock 的 `prompt_tokens = rough_tokens(请求体) + 64`（模板开销近似），`completion_tokens = rough_tokens(回复)`；`rough_tokens` 为项目内估算器（CJK≈1 字符/Token、其他≈0.25），**非服务商真实 tokenizer**，仅作版本间趋势对照。真实服务商口径待接 Key 后补测。
+- 实测（`cargo test --lib token_baseline -- --nocapture`，2026-12-18）：
+
+| 轮次 | 输入 Token（prompt） | 输出 Token（completion） |
+|---|---|---|
+| 第 1 轮 | 791 | 10 |
+| 第 2 轮 | 851 | 10 |
+| 第 3 轮 | 893 | 10 |
+| **单轮平均** | **845** | **10** |
+
+- 趋势断言已入测试：历史累积后输入逐轮不降（791→851→893）；记忆注入 600 Token 预算见引擎 `token_budget` 测试。
+
+## 七、M1 测试数量（实测，2026-12-18）
+
+| 测试集 | 命令 | 结果 |
+|---|---|---|
+| xuyu-engine（lib + db + friend + keystore + chara） | `cargo test -p xuyu-engine` | **57 passed**（32+11+6+5+3） |
+| Tauri 壳（含 mock 服务商 usage 落库 3 例） | `cargo test --lib`（src-tauri） | **9 passed** |
+| 前端（Vitest） | `npx vitest run` | **40 passed**（router 21 + ProviderPage 6 + FriendPages 8 + ChatPage 5） |
+
+## 八、M1 工程口径
+
+- versionName 1.0.0（首发版本），versionCode 1000001（`version.mjs bump` 递增一次），`version.mjs check` 同步通过。
+- 真机项（冷启动/内存/真机布局/键盘 IME）沿用「未实测」口径：当前构建机无设备连接（`adb devices` 为空），复测脚本 `scripts/measure-startup.ps1`；布局三档为无头 Chrome 实测（`docs/evidence/screens/m1-p05|p07|p12-{360,390,412}.png`）。
+- 桌面端 moli-min 全程只读，零改动。

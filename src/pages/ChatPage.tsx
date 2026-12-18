@@ -220,13 +220,13 @@ export function ChatPage({ parentTab, friendId }: ChatPageProps) {
   const resting = friend ? isResting(friend.schedule) : false;
 
   return (
-    <section className="chat-page" data-testid="chat-page" data-friend-id={friendId}>
+    <section className="chat-page secondary-page" data-testid="chat-page" data-page-id="P05" data-friend-id={friendId}>
       <header className="chat-topbar">
         <button
           type="button"
           className="icon-button"
           aria-label="返回"
-          data-testid="chat-back"
+          data-testid="back-button"
           onClick={() => goBack(parentTab)}
         >
           <Icon name="arrow-left" size={22} />

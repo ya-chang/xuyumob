@@ -1,5 +1,5 @@
 {
-  "generatedAt": "2026-12-18T00:49:01.506Z",
+  "generatedAt": "2026-12-18T08:32:47.321Z",
   "baseUrl": "http://127.0.0.1:9451/",
   "widths": {
     "360": {
@@ -156,7 +156,7 @@
         "noTabbar": true,
         "hasBack": true,
         "h1": [
-          "编辑朋友"
+          "新建朋友"
         ],
         "afterPath": "/contacts"
       },
@@ -211,11 +211,58 @@
     "chatState": {
       "hasComposer": true,
       "noTabbar": true,
-      "padBefore": 8,
-      "padAfter": 308
+      "padBefore": 10,
+      "padAfter": 310
     }
   },
   "consoleErrors": [],
+  "m1Pages": {
+    "p05-360": {
+      "hasHScroll": false,
+      "innerWidth": 360,
+      "docScrollWidth": 360
+    },
+    "p07-360": {
+      "hasHScroll": false,
+      "innerWidth": 360,
+      "docScrollWidth": 360
+    },
+    "p12-360": {
+      "hasHScroll": false,
+      "innerWidth": 360,
+      "docScrollWidth": 360
+    },
+    "p05-390": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390
+    },
+    "p07-390": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390
+    },
+    "p12-390": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390
+    },
+    "p05-412": {
+      "hasHScroll": false,
+      "innerWidth": 412,
+      "docScrollWidth": 412
+    },
+    "p07-412": {
+      "hasHScroll": false,
+      "innerWidth": 412,
+      "docScrollWidth": 412
+    },
+    "p12-412": {
+      "hasHScroll": false,
+      "innerWidth": 412,
+      "docScrollWidth": 412
+    }
+  },
   "failures": [],
   "passed": true
 }

@@ -74,7 +74,7 @@ pub struct NewChatMessage<'a> {
 pub fn insert_chat_message(conn: &Connection, m: &NewChatMessage<'_>) -> Result<()> {
     conn.execute(
         "INSERT INTO messages (id, friend_id, conversation_id, role, content, status, reply_group_id,
-                               usage_input, usage_output, usage_total, usage_source, model, meta, created_at, updated_at)
+                               input_tokens, output_tokens, total_tokens, usage_source, model, meta, created_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?14)",
         params![
             m.id,
@@ -89,14 +89,14 @@ pub fn insert_chat_message(conn: &Connection, m: &NewChatMessage<'_>) -> Result<
             m.usage_total,
             m.usage_source,
             m.model,
-            m.meta,
+            m.meta.unwrap_or("{}"),
             m.created_at,
         ],
     )?;
     Ok(())
 }
 
-const CHAT_COLS: &str = "id, friend_id, conversation_id, role, content, status, reply_group_id, usage_input, usage_output, usage_total, usage_source, model, meta, created_at";
+const CHAT_COLS: &str = "id, friend_id, conversation_id, role, content, status, reply_group_id, input_tokens, output_tokens, total_tokens, usage_source, model, meta, created_at";
 
 fn row_to_chat(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatMessageRow> {
     Ok(ChatMessageRow {
@@ -172,10 +172,10 @@ pub fn usage_summary(
     since_ms: Option<i64>,
 ) -> Result<UsageSummary> {
     let row = conn.query_row(
-        "SELECT COALESCE(SUM(usage_input), 0), COALESCE(SUM(usage_output), 0),
-                COALESCE(SUM(usage_total), 0), COUNT(*)
+        "SELECT COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
+                COALESCE(SUM(total_tokens), 0), COUNT(*)
          FROM messages
-         WHERE friend_id = ?1 AND deleted_at IS NULL AND usage_total IS NOT NULL
+         WHERE friend_id = ?1 AND deleted_at IS NULL AND total_tokens IS NOT NULL
            AND usage_source = 'api'
            AND (?2 IS NULL OR created_at >= ?2)",
         params![friend_id, since_ms],
