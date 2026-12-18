@@ -1,6 +1,7 @@
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
 import { goBack, type Route } from "../lib/router";
+import { ChatPage } from "./ChatPage";
 import { FriendDetailPage } from "./FriendDetailPage";
 import { FriendEditPage } from "./FriendEditPage";
 import { NewFriendPage } from "./NewFriendPage";
@@ -29,6 +30,9 @@ interface SecondaryPageProps {
 /** 二级页：M1 起按 pageId 分发真实页面，其余保持占位；返回走统一 History 栈。 */
 export function SecondaryPage({ route }: SecondaryPageProps) {
   const isChat = route.path === "/chat";
+  if (route.pageId === "P05") {
+    return <ChatPage parentTab={route.parentTab} friendId={route.params.friendId ?? ""} />;
+  }
   if (route.pageId === "P12") {
     return <ProviderPage parentTab={route.parentTab} />;
   }

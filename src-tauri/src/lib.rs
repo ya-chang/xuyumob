@@ -51,6 +51,7 @@ pub fn run() {
             chat_bridge::chat_send,
             chat_bridge::chat_stop,
             chat_bridge::chat_retry,
+            chat_bridge::chat_compress,
         ])
         .run(tauri::generate_context!())
         .expect("error while running 絮语 Xuyu Mobile");

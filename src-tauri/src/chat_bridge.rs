@@ -475,6 +475,30 @@ pub fn chat_retry(
     Ok(())
 }
 
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CompressResult {
+    pub merged: i64,
+    pub pruned: i64,
+    pub promoted: i64,
+    pub summaries_before: i64,
+    pub summaries_after: i64,
+}
+
+/// V3A-1 立即压缩：触发 NMAFC 梦境整理（区间合并/语义合并/晋升/清理），
+/// 减少注入的摘要与记忆条目；不删任何消息原文。
+#[tauri::command]
+pub fn chat_compress(state: State<'_, AppState>, friend_id: String) -> Result<CompressResult, String> {
+    let report = state.engine.memory.dream_report(&friend_id);
+    Ok(CompressResult {
+        merged: report.merged,
+        pruned: report.pruned,
+        promoted: report.promoted,
+        summaries_before: report.summaries_before,
+        summaries_after: report.summaries_after,
+    })
+}
+
 /// 启动生成：内层任务跑引擎管线，外层任务转发流事件、落库分条消息、发 finished。
 fn start_generation(
     app: AppHandle,

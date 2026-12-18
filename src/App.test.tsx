@@ -76,11 +76,11 @@ describe("移动壳骨架（M0）", () => {
     }
   });
 
-  it("一级页入口进入 P05 聊天占位并保留输入栏", () => {
+  it("一级页入口进入 P05 聊天页并保留输入栏", () => {
     boot();
     fireEvent.click(screen.getByTestId("entry-chat"));
-    expect(screen.getByTestId("secondary-P05")).toBeInTheDocument();
-    expect(screen.getByTestId("chat-placeholder-input")).toBeInTheDocument();
+    expect(screen.getByTestId("chat-page")).toBeInTheDocument();
+    expect(screen.getByTestId("chat-input")).toBeInTheDocument();
     expect(screen.queryByTestId("tabbar")).not.toBeInTheDocument();
   });
 

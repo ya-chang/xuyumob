@@ -333,6 +333,110 @@ export const api = {
   charaParse: (fileBase64: string) => invoke<CharaCard>("chara_parse", { fileBase64 }),
 };
 
+// ---------------------------------------------------------------------------
+// 聊天（M1-D/M1-E）：消息行、发送/停止/重试、usage 与上下文压缩
+// ---------------------------------------------------------------------------
+
+export interface UsageSummary {
+  inputTokens: number;
+  outputTokens: number;
+  totalTokens: number;
+  turns: number;
+}
+
+export interface ChatMessageRow {
+  id: string;
+  friendId: string;
+  conversationId: string;
+  role: string;
+  content: string;
+  status: string;
+  replyGroupId: string | null;
+  usageInput: number | null;
+  usageOutput: number | null;
+  usageTotal: number | null;
+  usageSource: string | null;
+  model: string | null;
+  meta: string | null;
+  createdAt: number;
+}
+
+export interface ChatUsageView {
+  session: UsageSummary;
+  last7Days: UsageSummary;
+  last30Days: UsageSummary;
+}
+
+export interface ChatInitView {
+  friendId: string;
+  name: string;
+  bound: boolean;
+  model: string | null;
+  contextWindow: number | null;
+  maxOutputTokens: number;
+  summaryMode: string;
+  showTokenUsage: boolean;
+  showThinking: boolean;
+  greeting: string | null;
+  generating: boolean;
+  usage: ChatUsageView;
+}
+
+export interface ChatStreamEvent {
+  friendId: string;
+  chunkId: string;
+  content: string;
+  index: number;
+  total: number;
+  isLast: boolean;
+  replace?: boolean | null;
+  usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number } | null;
+  reasoning?: string | null;
+  firstToken?: boolean | null;
+}
+
+export interface ChatFinishedEvent {
+  friendId: string;
+  status: "done" | "stopped" | "failed";
+  errorKind?: string | null;
+  errorDetail?: string | null;
+  rows: ChatMessageRow[];
+}
+
+export interface CompressResult {
+  merged: number;
+  pruned: number;
+  promoted: number;
+  summariesBefore: number;
+  summariesAfter: number;
+}
+
+export const chatApi = {
+  init: (friendId: string) => invoke<ChatInitView>("chat_init", { friendId }),
+  messages: (friendId: string, limit?: number, beforeMs?: number) =>
+    invoke<ChatMessageRow[]>("chat_messages", { friendId, limit: limit ?? null, beforeMs: beforeMs ?? null }),
+  deleteMessage: (friendId: string, id: string) => invoke<boolean>("chat_delete_message", { friendId, id }),
+  send: (friendId: string, content: string, quoteContent?: string) =>
+    invoke<void>("chat_send", { input: { friendId, content, quoteContent: quoteContent ?? null } }),
+  stop: (friendId: string) => invoke<void>("chat_stop", { friendId }),
+  retry: (friendId: string, replyGroupId: string) => invoke<void>("chat_retry", { friendId, replyGroupId }),
+  compress: (friendId: string) => invoke<CompressResult>("chat_compress", { friendId }),
+};
+
+/** 监听聊天事件（chat://stream / chat://finished），返回取消监听函数。非 Tauri 环境（测试）下空转。 */
+export async function onChatEvent<T>(
+  event: "chat://stream" | "chat://finished",
+  handler: (payload: T) => void,
+): Promise<() => void> {
+  const g = globalThis as unknown as { __TAURI_INTERNALS__?: unknown };
+  if (!g.__TAURI_INTERNALS__) return () => undefined;
+  const { listen } = await import("@tauri-apps/api/event");
+  const un = await listen<T>(event, (e) => handler(e.payload));
+  return () => {
+    void un();
+  };
+}
+
 /** Token 预算 / 摘要设置键（settings 表，前后端共用口径）。 */
 export const SETTING_KEYS = {
   maxOutputTokens: "token.budget.max_output_tokens",

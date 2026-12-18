@@ -1,0 +1,148 @@
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { ChatPage } from "./ChatPage";
+
+const chatApiMock = vi.hoisted(() => ({
+  init: vi.fn(),
+  messages: vi.fn(),
+  deleteMessage: vi.fn(),
+  send: vi.fn(),
+  stop: vi.fn(),
+  retry: vi.fn(),
+  compress: vi.fn(),
+}));
+
+vi.mock("../lib/api", () => ({
+  chatApi: chatApiMock,
+  onChatEvent: () => Promise.resolve(() => undefined),
+  api: {
+    friendGet: vi.fn().mockResolvedValue({
+      full: { name: "小雨", schedule: { start: "23:00", end: "07:00" } },
+    }),
+    settingSet: vi.fn().mockResolvedValue(undefined),
+  },
+}));
+
+vi.mock("../lib/router", () => ({
+  goBack: vi.fn(),
+  navigate: vi.fn(),
+}));
+
+function baseInit(overrides: Record<string, unknown> = {}) {
+  return {
+    friendId: "f1",
+    name: "小雨",
+    bound: true,
+    model: "mock-model",
+    contextWindow: 128000,
+    maxOutputTokens: 1024,
+    summaryMode: "local",
+    showTokenUsage: true,
+    showThinking: false,
+    greeting: null,
+    generating: false,
+    usage: {
+      session: { inputTokens: 0, outputTokens: 0, totalTokens: 0, turns: 0 },
+      last7Days: { inputTokens: 0, outputTokens: 0, totalTokens: 0, turns: 0 },
+      last30Days: { inputTokens: 0, outputTokens: 0, totalTokens: 0, turns: 0 },
+    },
+    ...overrides,
+  };
+}
+
+describe("ChatPage", () => {
+  beforeEach(() => {
+    chatApiMock.init.mockResolvedValue(baseInit());
+    chatApiMock.messages.mockResolvedValue([]);
+    chatApiMock.send.mockResolvedValue(undefined);
+    chatApiMock.stop.mockResolvedValue(undefined);
+    chatApiMock.retry.mockResolvedValue(undefined);
+    chatApiMock.compress.mockResolvedValue({ merged: 1, pruned: 0, promoted: 0, summariesBefore: 2, summariesAfter: 1 });
+    chatApiMock.deleteMessage.mockResolvedValue(true);
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  it("首轮显示「发送后显示」，有 usage 后按 70%/90% 变色", async () => {
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    await waitFor(() => expect(screen.getByTestId("context-hint")).toBeTruthy());
+
+    chatApiMock.messages.mockResolvedValue([
+      {
+        id: "m1",
+        friendId: "f1",
+        conversationId: "c1",
+        role: "assistant",
+        content: "你好呀",
+        status: "done",
+        replyGroupId: "g1",
+        usageInput: 100000,
+        usageOutput: 10,
+        usageTotal: 100010,
+        usageSource: "api",
+        model: "mock-model",
+        meta: null,
+        createdAt: 1,
+      },
+    ]);
+    cleanup();
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    await waitFor(() => expect(screen.getByTestId("context-value")).toBeTruthy());
+    // 100010/128000 ≈ 78% → warn 变色
+    expect(screen.getByTestId("context-value").className).toContain("context-bar__value--warn");
+  });
+
+  it("发送走 chat_send，停止按钮在生成中出现", async () => {
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    await waitFor(() => expect(screen.getByTestId("chat-input")).toBeTruthy());
+    fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "在吗" } });
+    fireEvent.click(screen.getByTestId("chat-send"));
+    await waitFor(() => expect(chatApiMock.send).toHaveBeenCalledWith("f1", "在吗", undefined));
+    // 发送后进入生成态 → 停止键
+    await waitFor(() => expect(screen.getByTestId("chat-stop")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("chat-stop"));
+    await waitFor(() => expect(chatApiMock.stop).toHaveBeenCalledWith("f1"));
+  });
+
+  it("未绑定模型显示提示条", async () => {
+    chatApiMock.init.mockResolvedValue(baseInit({ bound: false }));
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    await waitFor(() => expect(screen.getByTestId("chat-unbound-banner")).toBeTruthy());
+  });
+
+  it("失败消息显示错误与重试入口", async () => {
+    chatApiMock.messages.mockResolvedValue([
+      {
+        id: "f-msg",
+        friendId: "f1",
+        conversationId: "c1",
+        role: "assistant",
+        content: "",
+        status: "failed",
+        replyGroupId: "g-fail",
+        usageInput: null,
+        usageOutput: null,
+        usageTotal: null,
+        usageSource: null,
+        model: null,
+        meta: JSON.stringify({ errorKind: "timeout" }),
+        createdAt: 2,
+      },
+    ]);
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    await waitFor(() => expect(screen.getByTestId("chat-error-f-msg")).toBeTruthy());
+    expect(screen.getByTestId("chat-error-f-msg").textContent).toContain("超时");
+    fireEvent.click(screen.getByTestId("chat-retry-f-msg"));
+    await waitFor(() => expect(chatApiMock.retry).toHaveBeenCalledWith("f1", "g-fail"));
+  });
+
+  it("立即压缩调用 chat_compress", async () => {
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    await waitFor(() => expect(screen.getByTestId("context-compress")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("context-compress"));
+    await waitFor(() => expect(chatApiMock.compress).toHaveBeenCalledWith("f1"));
+  });
+});
