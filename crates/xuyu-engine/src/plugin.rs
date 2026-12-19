@@ -1,0 +1,497 @@
+//! 插件包（.xuyu-plugin）解析、校验与安装（M3 P11）。
+//!
+//! 包格式：zip；仅允许 主题 / 提示词 / 表情 三类（S2/P11 + S3 插件包规范）。
+//! 校验与桌面版同口径：manifest 必填字段、zip-slip 路径穿越防护、条目数/单文件/总包
+//! 大小上限、类型白名单（主题包只有样式变量白名单、无脚本无网络权限）。
+//! zip 解析为最小实现（仅 stored/deflate，手写中央目录读取，避免引入新依赖）。
+
+use std::io::Read;
+use std::path::{Component, Path, PathBuf};
+
+use base64::Engine as _;
+use flate2::read::DeflateDecoder;
+use serde::{Deserialize, Serialize};
+
+use crate::error::EngineError;
+
+type DbError = EngineError;
+
+const MAX_PACKAGE_BYTES: usize = 50 * 1024 * 1024;
+const MAX_SINGLE_FILE_BYTES: usize = 10 * 1024 * 1024;
+const MAX_ENTRIES: usize = 512;
+
+/// 主题包样式变量白名单（桌面五段）：只允许这五段设计变量，且不允许脚本/网络/外链。
+const THEME_VAR_PREFIXES: [&str; 5] = ["--color-", "--radius-", "--shadow-", "--font-", "--space-"];
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PluginManifest {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    /// theme | prompt | emoji
+    pub kind: String,
+    #[serde(default)]
+    pub author: String,
+    #[serde(default)]
+    pub description: String,
+    /// 展示用权限说明（详情页先看权限再装）。
+    #[serde(default)]
+    pub permissions: Vec<String>,
+    /// 提示词包生效范围："global" 或 "friend:<friendId>"（防人设串联）。
+    #[serde(default)]
+    pub scope: String,
+}
+
+fn err(msg: impl Into<String>) -> DbError {
+    DbError::InvalidInput(msg.into())
+}
+
+/// 最小 zip 读取：返回（文件名, 解压内容）列表。仅支持 stored(0)/deflate(8)。
+pub fn read_zip_entries(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, DbError> {
+    // 定位 EOCD（0x06054b50）：从尾部回扫最多 64KB+22。
+    let n = bytes.len();
+    if n < 22 {
+        return Err(err("插件包不是合法 zip（过短）"));
+    }
+    let scan_from = n.saturating_sub(66_560);
+    let mut eocd = None;
+    let mut i = n - 22;
+    loop {
+        if &bytes[i..i + 4] == [0x50, 0x4b, 0x05, 0x06] {
+            eocd = Some(i);
+            break;
+        }
+        if i == scan_from {
+            break;
+        }
+        i -= 1;
+    }
+    let eocd = eocd.ok_or_else(|| err("插件包不是合法 zip（缺中央目录尾）"))?;
+    let total_entries = u16::from_le_bytes([bytes[eocd + 10], bytes[eocd + 11]]) as usize;
+    let cd_offset = u32::from_le_bytes([bytes[eocd + 16], bytes[eocd + 17], bytes[eocd + 18], bytes[eocd + 19]]) as usize;
+    if total_entries > MAX_ENTRIES {
+        return Err(err(format!("插件包条目数超上限（{MAX_ENTRIES}）")));
+    }
+
+    let mut out: Vec<(String, Vec<u8>)> = Vec::with_capacity(total_entries);
+    let mut p = cd_offset;
+    for _ in 0..total_entries {
+        if p + 46 > n || &bytes[p..p + 4] != [0x50, 0x4b, 0x01, 0x02] {
+            return Err(err("插件包中央目录损坏"));
+        }
+        let method = u16::from_le_bytes([bytes[p + 10], bytes[p + 11]]);
+        let csize = u32::from_le_bytes([bytes[p + 20], bytes[p + 21], bytes[p + 22], bytes[p + 23]]) as usize;
+        let usize_ = u32::from_le_bytes([bytes[p + 24], bytes[p + 25], bytes[p + 26], bytes[p + 27]]) as usize;
+        let name_len = u16::from_le_bytes([bytes[p + 28], bytes[p + 29]]) as usize;
+        let extra_len = u16::from_le_bytes([bytes[p + 30], bytes[p + 31]]) as usize;
+        let comment_len = u16::from_le_bytes([bytes[p + 32], bytes[p + 33]]) as usize;
+        let local_off = u32::from_le_bytes([bytes[p + 42], bytes[p + 43], bytes[p + 44], bytes[p + 45]]) as usize;
+        let name_bytes = &bytes[p + 46..p + 46 + name_len];
+        let name = String::from_utf8_lossy(name_bytes).to_string();
+
+        if usize_ > MAX_SINGLE_FILE_BYTES {
+            return Err(err(format!("插件包内文件过大：{name}")));
+        }
+        // 只收集文件（目录名以 / 结尾）；解压内容在 local header 之后。
+        if !name.ends_with('/') {
+            let lp = local_off;
+            if lp + 30 > n || &bytes[lp..lp + 4] != [0x50, 0x4b, 0x03, 0x04] {
+                return Err(err(format!("插件包文件头损坏：{name}")));
+            }
+            let l_name_len = u16::from_le_bytes([bytes[lp + 26], bytes[lp + 27]]) as usize;
+            let l_extra_len = u16::from_le_bytes([bytes[lp + 28], bytes[lp + 29]]) as usize;
+            let data_start = lp + 30 + l_name_len + l_extra_len;
+            let data_end = data_start + csize;
+            if data_end > n {
+                return Err(err(format!("插件包数据越界：{name}")));
+            }
+            let raw = &bytes[data_start..data_end];
+            let data = match method {
+                0 => raw.to_vec(),
+                8 => {
+                    let mut buf = Vec::with_capacity(usize_.min(1 << 20));
+                    DeflateDecoder::new(raw)
+                        .read_to_end(&mut buf)
+                        .map_err(|_| err(format!("插件包解压失败：{name}")))?;
+                    buf
+                }
+                _ => return Err(err(format!("插件包使用不支持的压缩方式：{name}"))),
+            };
+            if data.len() > MAX_SINGLE_FILE_BYTES {
+                return Err(err(format!("插件包解压后文件过大：{name}")));
+            }
+            out.push((name, data));
+        }
+        p += 46 + name_len + extra_len + comment_len;
+    }
+    Ok(out)
+}
+
+/// zip-slip 与路径规范校验：拒绝绝对路径、`..` 穿越、盘符与反斜杠写法。
+fn check_entry_name(name: &str) -> Result<(), DbError> {
+    if name.is_empty()
+        || name.starts_with('/')
+        || name.starts_with('\\')
+        || name.contains("..")
+        || name.contains('\\')
+        || name.contains(':')
+    {
+        return Err(err(format!("插件包含非法路径：{name}")));
+    }
+    for comp in Path::new(name).components() {
+        if !matches!(comp, Component::Normal(_)) {
+            return Err(err(format!("插件包含非法路径：{name}")));
+        }
+    }
+    Ok(())
+}
+
+/// 主题包变量白名单校验：变量名必须落在五段前缀内；值禁止脚本/外链/规则注入。
+fn check_theme_variables(json_text: &str) -> Result<serde_json::Value, DbError> {
+    let value: serde_json::Value =
+        serde_json::from_str(json_text).map_err(|_| err("主题包 variables.json 不是合法 JSON"))?;
+    let obj = value.as_object().ok_or_else(|| err("主题包 variables.json 必须是对象"))?;
+    for (k, v) in obj {
+        if !THEME_VAR_PREFIXES.iter().any(|p| k.starts_with(p)) {
+            return Err(err(format!("主题包含越权变量：{k}（只允许五段设计变量）")));
+        }
+        let s = v.as_str().ok_or_else(|| err(format!("主题变量 {k} 的值必须是字符串")))?;
+        if s.len() > 200
+            || s.contains("url(")
+            || s.contains("@import")
+            || s.contains(';')
+            || s.contains('<')
+            || s.contains("expression")
+        {
+            return Err(err(format!("主题变量 {k} 的值不安全")));
+        }
+    }
+    Ok(value)
+}
+
+/// 解析 + 全量校验。返回 manifest、条目（含 manifest.json 本身）。
+pub fn validate_package(bytes: &[u8]) -> Result<(PluginManifest, Vec<(String, Vec<u8>)>), DbError> {
+    if bytes.len() > MAX_PACKAGE_BYTES {
+        return Err(err("插件包超过 50MB 上限"));
+    }
+    let entries = read_zip_entries(bytes)?;
+    let mut total: usize = 0;
+    for (name, data) in &entries {
+        check_entry_name(name)?;
+        total += data.len();
+        if total > MAX_PACKAGE_BYTES {
+            return Err(err("插件包解压后总大小超上限（50MB）"));
+        }
+    }
+    let manifest_raw = entries
+        .iter()
+        .find(|(n, _)| n == "manifest.json")
+        .map(|(_, d)| d.clone())
+        .ok_or_else(|| err("插件包缺少 manifest.json"))?;
+    let manifest: PluginManifest =
+        serde_json::from_slice(&manifest_raw).map_err(|_| err("manifest.json 格式错误"))?;
+    if manifest.id.is_empty()
+        || manifest.id.len() > 64
+        || !manifest
+            .id
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(err("manifest.id 须为 1-64 位字母/数字/-/_"));
+    }
+    if manifest.name.is_empty() || manifest.version.is_empty() {
+        return Err(err("manifest 缺少 name / version"));
+    }
+    match manifest.kind.as_str() {
+        "theme" => {
+            let vars = entries
+                .iter()
+                .find(|(n, _)| n == "variables.json")
+                .map(|(_, d)| d.clone())
+                .ok_or_else(|| err("主题包缺少 variables.json"))?;
+            check_theme_variables(&String::from_utf8_lossy(&vars))?;
+            for (name, _) in &entries {
+                let lower = name.to_ascii_lowercase();
+                let ok = name == "manifest.json"
+                    || name == "variables.json"
+                    || lower.ends_with(".png")
+                    || lower.ends_with(".jpg")
+                    || lower.ends_with(".jpeg")
+                    || lower.ends_with(".webp");
+                if !ok {
+                    return Err(err(format!("主题包不允许携带文件：{name}（无脚本/网络权限）")));
+                }
+            }
+        }
+        "prompt" => {
+            let scope_ok = manifest.scope == "global" || manifest.scope.starts_with("friend:");
+            if !scope_ok {
+                return Err(err("提示词包 scope 须为 global 或 friend:<friendId>"));
+            }
+            for (name, _) in &entries {
+                let lower = name.to_ascii_lowercase();
+                let ok = name == "manifest.json" || lower.ends_with(".txt") || lower.ends_with(".md");
+                if !ok {
+                    return Err(err(format!("提示词包只允许文本文件：{name}")));
+                }
+            }
+        }
+        "emoji" => {
+            for (name, _) in &entries {
+                let lower = name.to_ascii_lowercase();
+                let ok = name == "manifest.json"
+                    || lower.ends_with(".png")
+                    || lower.ends_with(".jpg")
+                    || lower.ends_with(".jpeg")
+                    || lower.ends_with(".webp")
+                    || lower.ends_with(".gif");
+                if !ok {
+                    return Err(err(format!("表情包只允许图片：{name}")));
+                }
+            }
+        }
+        other => return Err(err(format!("不支持的插件类型：{other}（只允许主题/提示词/表情）"))),
+    }
+    Ok((manifest, entries))
+}
+
+/// 解压落盘（install_root/<id>/）+ 写 plugins 表。
+pub fn install(
+    conn: &rusqlite::Connection,
+    install_root: &Path,
+    bytes: &[u8],
+) -> Result<PluginManifest, DbError> {
+    let (manifest, entries) = validate_package(bytes)?;
+    let dest = install_root.join(&manifest.id);
+    if dest.exists() {
+        std::fs::remove_dir_all(&dest).map_err(|e| err(format!("清理旧版本失败：{e}")))?;
+    }
+    std::fs::create_dir_all(&dest).map_err(|e| err(format!("创建安装目录失败：{e}")))?;
+    for (name, data) in &entries {
+        let path = safe_join(&dest, name)?;
+        if let Some(parent) = path.parent() {
+            std::fs::create_dir_all(parent).map_err(|e| err(format!("创建子目录失败：{e}")))?;
+        }
+        std::fs::write(&path, data).map_err(|e| err(format!("写入插件文件失败：{e}")))?;
+    }
+    let now = crate::time::now_ms();
+    conn.execute(
+        "INSERT INTO plugins (id, plugin_id, name, version, kind, enabled, install_path, manifest, installed_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7, ?8, ?8)
+         ON CONFLICT(id) DO UPDATE SET name=?3, version=?4, kind=?5, install_path=?6,
+           manifest=?7, updated_at=?8, deleted_at=NULL, enabled=1",
+        rusqlite::params![
+            manifest.id,
+            manifest.id,
+            manifest.name,
+            manifest.version,
+            manifest.kind,
+            dest.to_string_lossy(),
+            serde_json::to_string(&manifest).unwrap_or_default(),
+            now,
+        ],
+    )?;
+    Ok(manifest)
+}
+
+fn safe_join(base: &Path, name: &str) -> Result<PathBuf, DbError> {
+    check_entry_name(name)?;
+    Ok(base.join(name))
+}
+
+pub fn uninstall(conn: &rusqlite::Connection, install_root: &Path, id: &str) -> Result<(), DbError> {
+    let dest = install_root.join(id);
+    if dest.exists() {
+        std::fs::remove_dir_all(&dest).map_err(|e| err(format!("删除插件目录失败：{e}")))?;
+    }
+    conn.execute("DELETE FROM plugins WHERE id = ?1", rusqlite::params![id])?;
+    Ok(())
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct InstalledPlugin {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub kind: String,
+    pub enabled: bool,
+    pub manifest: PluginManifest,
+}
+
+pub fn list_installed(conn: &rusqlite::Connection) -> Result<Vec<InstalledPlugin>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, version, kind, enabled, manifest FROM plugins WHERE deleted_at IS NULL ORDER BY installed_at DESC",
+    )?;
+    let rows = stmt.query_map([], |r| {
+        Ok((
+            r.get::<_, String>(0)?,
+            r.get::<_, String>(1)?,
+            r.get::<_, String>(2)?,
+            r.get::<_, String>(3)?,
+            r.get::<_, i64>(4)?,
+            r.get::<_, String>(5)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, name, version, kind, enabled, manifest_raw) = row?;
+        let manifest: PluginManifest =
+            serde_json::from_str(&manifest_raw).unwrap_or(PluginManifest {
+                id: id.clone(),
+                name: name.clone(),
+                version: version.clone(),
+                kind: kind.clone(),
+                author: String::new(),
+                description: String::new(),
+                permissions: Vec::new(),
+                scope: String::new(),
+            });
+        out.push(InstalledPlugin {
+            id,
+            name,
+            version,
+            kind,
+            enabled: enabled != 0,
+            manifest,
+        });
+    }
+    Ok(out)
+}
+
+pub fn set_enabled(conn: &rusqlite::Connection, id: &str, enabled: bool) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE plugins SET enabled = ?2, updated_at = ?3 WHERE id = ?1",
+        rusqlite::params![id, enabled as i64, crate::time::now_ms()],
+    )?;
+    Ok(())
+}
+
+/// 表情包图片水合为 data URL（P05 表情面板真实可用）。
+pub fn emoji_images(install_root: &Path, id: &str) -> Result<Vec<(String, String)>, DbError> {
+    let dir = install_root.join(id);
+    let mut out = Vec::new();
+    let rd = std::fs::read_dir(&dir).map_err(|e| err(format!("读取插件目录失败：{e}")))?;
+    let mut files: Vec<_> = rd
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .collect();
+    files.sort();
+    for path in files {
+        let lower = path.to_string_lossy().to_ascii_lowercase();
+        let mime = if lower.ends_with(".png") {
+            "image/png"
+        } else if lower.ends_with(".gif") {
+            "image/gif"
+        } else if lower.ends_with(".webp") {
+            "image/webp"
+        } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+            "image/jpeg"
+        } else {
+            continue;
+        };
+        let data = std::fs::read(&path).map_err(|e| err(format!("读取表情文件失败：{e}")))?;
+        if data.len() > MAX_SINGLE_FILE_BYTES {
+            continue;
+        }
+        let name = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        out.push((
+            name,
+            format!("data:{mime};base64,{}", base64::engine::general_purpose::STANDARD.encode(&data)),
+        ));
+    }
+    Ok(out)
+}
+
+/// 提示词包条目文本（*.txt/*.md 拼接；文件名作标题）。
+pub fn prompt_entries(install_root: &Path, id: &str) -> Result<Vec<(String, String)>, DbError> {
+    let dir = install_root.join(id);
+    let mut out = Vec::new();
+    let rd = std::fs::read_dir(&dir).map_err(|e| err(format!("读取插件目录失败：{e}")))?;
+    let mut files: Vec<_> = rd
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.is_file())
+        .collect();
+    files.sort();
+    for path in files {
+        let lower = path.to_string_lossy().to_ascii_lowercase();
+        if !(lower.ends_with(".txt") || lower.ends_with(".md")) {
+            continue;
+        }
+        let text = std::fs::read_to_string(&path).map_err(|e| err(format!("读取提示词文件失败：{e}")))?;
+        let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+        out.push((name, text));
+    }
+    Ok(out)
+}
+
+/// 主题包变量（variables.json 原样返回；已通过白名单校验）。
+pub fn theme_variables(install_root: &Path, id: &str) -> Result<serde_json::Value, DbError> {
+    let path = install_root.join(id).join("variables.json");
+    let text = std::fs::read_to_string(&path).map_err(|e| err(format!("读取主题变量失败：{e}")))?;
+    check_theme_variables(&text)
+}
+
+/// registry 三源降级（M3 P11）：仅允许 https，按序请求，首个 200 且 JSON 合法者胜出。
+pub async fn fetch_registry(urls: &[String]) -> Result<(String, serde_json::Value), DbError> {
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(8))
+        .build()
+        .map_err(|e| err(format!("网络初始化失败: {e}")))?;
+    let mut last_err = "无可用市场源".to_string();
+    for url in urls.iter().take(3) {
+        if !url.starts_with("https://") {
+            last_err = format!("{url}: 市场源必须为 https");
+            continue;
+        }
+        match client.get(url).send().await {
+            Ok(resp) if resp.status().is_success() => {
+                match resp.json::<serde_json::Value>().await {
+                    Ok(items) => return Ok((url.clone(), items)),
+                    Err(e) => last_err = format!("{url}: 市场数据解析失败 {e}"),
+                }
+            }
+            Ok(resp) => last_err = format!("{url}: HTTP {}", resp.status()),
+            Err(e) => last_err = format!("{url}: {e}"),
+        }
+    }
+    Err(err(last_err))
+}
+
+/// 市场下载 + SHA-256 校验：不一致立即拒绝（不落盘、不安装）。
+pub async fn download_verified(url: &str, expect_sha256: &str) -> Result<Vec<u8>, DbError> {
+    if !url.starts_with("https://") {
+        return Err(err("下载源必须为 https"));
+    }
+    let client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(120))
+        .build()
+        .map_err(|e| err(format!("网络初始化失败: {e}")))?;
+    let bytes = client
+        .get(url)
+        .send()
+        .await
+        .map_err(|e| err(format!("下载失败: {e}")))?
+        .error_for_status()
+        .map_err(|e| err(format!("下载失败: {e}")))?
+        .bytes()
+        .await
+        .map_err(|e| err(format!("下载读取失败: {e}")))?;
+    use sha2::Digest;
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(&bytes);
+    let actual_hex: String = hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if actual_hex.to_lowercase() != expect_sha256.trim().to_lowercase() {
+        return Err(err(format!(
+            "安全校验未通过，已拒绝安装（期望 {}…，实际 {}…）",
+            &expect_sha256[..expect_sha256.len().min(12)],
+            &actual_hex[..12]
+        )));
+    }
+    Ok(bytes.to_vec())
+}

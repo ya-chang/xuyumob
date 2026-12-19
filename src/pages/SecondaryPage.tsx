@@ -1,22 +1,22 @@
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
 import { goBack, type Route } from "../lib/router";
+import { AboutPage } from "./AboutPage";
+import { AppearancePage } from "./AppearancePage";
 import { ChatPage } from "./ChatPage";
 import { FriendDetailPage } from "./FriendDetailPage";
 import { FriendEditPage } from "./FriendEditPage";
 import { MeEditPage } from "./MeEditPage";
 import { MomentDetailPage, MomentListPage, MomentPublishPage } from "./MomentPages";
 import { NewFriendPage } from "./NewFriendPage";
+import { PluginCenterPage } from "./PluginCenterPage";
 import { ProviderPage } from "./ProviderPage";
+import { SettingsPage } from "./SettingsPage";
 
 type SecondaryRoute = Extract<Route, { kind: "secondary" }>;
 
 const PLACEHOLDER_DESC: Record<string, string> = {
-  P10: "主题外观：设计变量与主题基调已就绪，外观调节目标 M3。",
-  P11: "插件中心：主题 / 提示词 / 表情包目标 M3。",
   P13: "数据备份：导出、恢复与快照回滚目标 M4。",
-  P14: "设置：全局开关与通知目标 M3。",
-  P15: "关于：版本信息与手动检查更新目标 M3/M4。",
 };
 
 interface SecondaryPageProps {
@@ -51,6 +51,18 @@ export function SecondaryPage({ route }: SecondaryPageProps) {
   }
   if (route.pageId === "P03L") {
     return <MomentListPage parentTab={route.parentTab} author={route.params.id ?? "me"} />;
+  }
+  if (route.pageId === "P10") {
+    return <AppearancePage parentTab={route.parentTab} />;
+  }
+  if (route.pageId === "P11") {
+    return <PluginCenterPage parentTab={route.parentTab} />;
+  }
+  if (route.pageId === "P14") {
+    return <SettingsPage parentTab={route.parentTab} />;
+  }
+  if (route.pageId === "P15") {
+    return <AboutPage parentTab={route.parentTab} />;
   }
   return (
     <section

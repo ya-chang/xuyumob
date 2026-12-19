@@ -14,6 +14,8 @@ pub enum EngineError {
     InvalidKeyRef(String),
     #[error("keystore error: {0}")]
     Keystore(String),
+    #[error("invalid input: {0}")]
+    InvalidInput(String),
 }
 
 pub type Result<T> = std::result::Result<T, EngineError>;

@@ -1,0 +1,459 @@
+// P11 插件中心（M3，L1A–L7A 全 A）：五分类页签 / 紧凑行卡片 / 搜索 / 本地导入 /
+// 详情先看权限再装 / 启停卸载更新红点 / registry 三源降级 + 缓存 + 重试不白屏 /
+// 包校验回滚（Rust 侧 manifest/zip-slip/上限/sha256）/ 浏览零 Token。
+import { useEffect, useMemo, useRef, useState } from "react";
+import type { ReactElement } from "react";
+import { Icon } from "../components/Icon";
+import { PageHeader } from "../components/ShellParts";
+import {
+  pluginApi,
+  type InstalledPluginInfo,
+} from "../lib/api";
+import { goBack, type TabKey } from "../lib/router";
+import { applyTheme, loadTheme, saveTheme } from "../lib/theme";
+import "../styles/social.css";
+
+/** 官方市场 registry 三源降级（强制 https）：官网主源 → CDN 备源 → GitHub Release 备源。 */
+const REGISTRY_SOURCES = [
+  "https://xuyu.lxi.be/plugins/registry.json",
+  "https://cdn.xuyu.lxi.be/plugins/registry.json",
+  "https://github.com/ya-chang/xuyumob/releases/latest/download/plugins-registry.json",
+];
+const CACHE_KEY = "xuyu.plugins.registryCache";
+const PACK_KEY = "xuyu.theme.packId";
+
+interface MarketItem {
+  id: string;
+  name: string;
+  version: string;
+  kind: "theme" | "prompt" | "emoji";
+  author: string;
+  description: string;
+  permissions: string[];
+  scope?: string;
+  size: number;
+  icon?: string;
+  downloadUrl: string;
+  sha256: string;
+}
+
+type Tab = "all" | "theme" | "prompt" | "emoji" | "installed";
+
+const TABS: Array<[Tab, string]> = [
+  ["all", "全部"],
+  ["theme", "主题"],
+  ["prompt", "提示词"],
+  ["emoji", "表情"],
+  ["installed", "已安装"],
+];
+
+const KIND_LABEL: Record<string, string> = {
+  theme: "主题",
+  prompt: "提示词",
+  emoji: "表情",
+};
+
+function fmtSize(bytes: number): string {
+  if (!bytes || bytes <= 0) return "—";
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))}KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)}MB`;
+}
+
+/** 主题包启停联动外观（P10 同源）：只写五段白名单变量。 */
+async function syncThemePack(id: string, enabled: boolean): Promise<void> {
+  const cfg = loadTheme();
+  if (enabled) {
+    const vars = await pluginApi.themeVariables(id);
+    cfg.cssVars = vars;
+    localStorage.setItem(PACK_KEY, id);
+  } else if (localStorage.getItem(PACK_KEY) === id) {
+    cfg.cssVars = {};
+    localStorage.removeItem(PACK_KEY);
+  }
+  saveTheme(cfg);
+  applyTheme(cfg);
+}
+
+export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElement {
+  const [tab, setTab] = useState<Tab>("all");
+  const [search, setSearch] = useState("");
+  const [market, setMarket] = useState<MarketItem[]>([]);
+  const [marketAt, setMarketAt] = useState<number | null>(null);
+  const [marketSource, setMarketSource] = useState<string | null>(null);
+  const [marketError, setMarketError] = useState<string | null>(null);
+  const [installed, setInstalled] = useState<InstalledPluginInfo[]>([]);
+  const [detail, setDetail] = useState<MarketItem | null>(null);
+  const [detailKind, setDetailKind] = useState<"market" | "local">("market");
+  const [busy, setBusy] = useState<string | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [confirmRemove, setConfirmRemove] = useState<InstalledPluginInfo | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const refreshInstalled = async () => {
+    try {
+      setInstalled(await pluginApi.list());
+    } catch {
+      setInstalled([]);
+    }
+  };
+
+  const loadMarket = async () => {
+    setMarketError(null);
+    try {
+      const res = await pluginApi.registryFetch(REGISTRY_SOURCES);
+      const items = (res.items as MarketItem[] | { items?: MarketItem[] }) ?? [];
+      const list = Array.isArray(items) ? items : (items.items ?? []);
+      setMarket(list);
+      setMarketSource(res.source_url);
+      setMarketAt(Date.now());
+      localStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), sourceUrl: res.source_url, items: list }));
+    } catch (e) {
+      // 市场失败：显示缓存 + 重试，不白屏（L5A）
+      try {
+        const cache = JSON.parse(localStorage.getItem(CACHE_KEY) ?? "null") as {
+          at: number;
+          sourceUrl: string;
+          items: MarketItem[];
+        } | null;
+        if (cache?.items?.length) {
+          setMarket(cache.items);
+          setMarketSource(cache.sourceUrl + "（缓存）");
+          setMarketAt(cache.at);
+          setMarketError(`市场连接失败：${String(e)}。已显示上次缓存列表，可点重试。`);
+        } else {
+          setMarketError(`市场连接失败：${String(e)}。可点重试，或使用「本地导入」安装 .xuyu-plugin。`);
+        }
+      } catch {
+        setMarketError(`市场连接失败：${String(e)}`);
+      }
+    }
+  };
+
+  useEffect(() => {
+    void refreshInstalled();
+    void loadMarket();
+  }, []);
+
+  const installedIds = useMemo(() => new Set(installed.map((p) => p.id)), [installed]);
+
+  const visibleMarket = useMemo(() => {
+    let list = market;
+    if (tab !== "all" && tab !== "installed") list = list.filter((m) => m.kind === tab);
+    const q = search.trim().toLowerCase();
+    if (q) {
+      list = list.filter(
+        (m) =>
+          m.name.toLowerCase().includes(q) ||
+          m.description.toLowerCase().includes(q) ||
+          m.author.toLowerCase().includes(q),
+      );
+    }
+    return list;
+  }, [market, tab, search]);
+
+  const visibleInstalled = useMemo(() => {
+    let list = installed;
+    if (tab !== "installed" && tab !== "all") list = list.filter((p) => p.kind === tab);
+    const q = search.trim().toLowerCase();
+    if (q) list = list.filter((p) => p.name.toLowerCase().includes(q));
+    return list;
+  }, [installed, tab, search]);
+
+  const doInstall = async (item: MarketItem) => {
+    setBusy(item.id);
+    try {
+      // 市场包：下载 → sha256 校验（不一致拒绝）→ 安装（校验失败不影响现状，回滚）
+      const b64 = await pluginApi.download(item.downloadUrl, item.sha256);
+      await pluginApi.installB64(b64);
+      setToast(`已安装「${item.name}」`);
+      setDetail(null);
+      await refreshInstalled();
+    } catch (e) {
+      setToast(String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const doLocalImport = async (file: File) => {
+    setBusy("local");
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(new Error("读取文件失败"));
+        reader.readAsDataURL(file);
+      });
+      const b64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
+      const manifest = await pluginApi.installB64(b64);
+      setToast(`已导入安装「${manifest.name}」`);
+      await refreshInstalled();
+    } catch (e) {
+      setToast(String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const doUpdate = async (p: InstalledPluginInfo) => {
+    const remote = market.find((m) => m.id === p.id);
+    if (!remote) {
+      setToast("市场中未找到该插件的更新源");
+      return;
+    }
+    await doInstall(remote);
+  };
+
+  return (
+    <section className="secondary-page" data-testid="secondary-P11" data-page-id="P11">
+      <PageHeader title="插件中心" onBack={() => goBack(parentTab ?? "me")} testId="secondary-header-P11" />
+      <div className="page-scroll" data-testid="secondary-scroll-P11">
+        <div className="search-bar">
+          <Icon name="search" size={18} />
+          <input
+            className="search-bar__input"
+            placeholder="搜索插件（本地已装 + 市场）"
+            value={search}
+            data-testid="p11-search"
+            onChange={(e) => setSearch(e.target.value)}
+          />
+          <button
+            type="button"
+            className="ghost-button ghost-button--sm"
+            data-testid="p11-import"
+            onClick={() => fileRef.current?.click()}
+          >
+            本地导入
+          </button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".xuyu-plugin"
+            style={{ display: "none" }}
+            data-testid="p11-import-input"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void doLocalImport(f);
+              e.target.value = "";
+            }}
+          />
+        </div>
+
+        <div className="segmented segmented--scroll" data-testid="p11-tabs">
+          {TABS.map(([v, label]) => (
+            <button
+              key={v}
+              type="button"
+              className={`segmented__item ${tab === v ? "is-active" : ""}`}
+              onClick={() => setTab(v)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {marketError ? (
+          <div className="notice-card notice-card--warn" data-testid="p11-market-error">
+            <Icon name="circle-alert" size={16} />
+            <span>{marketError}</span>
+            <button type="button" className="ghost-button ghost-button--sm" data-testid="p11-market-retry" onClick={() => void loadMarket()}>
+              重试
+            </button>
+          </div>
+        ) : null}
+
+        {tab === "installed" || tab === "all" ? (
+          visibleInstalled.length > 0 ? (
+            <>
+              {tab === "all" ? <h3 className="section-title">已安装</h3> : null}
+              <div className="entry-list" data-testid="p11-installed-list">
+                {visibleInstalled.map((p) => {
+                  const remote = market.find((m) => m.id === p.id);
+                  const updatable = remote && remote.version !== p.version;
+                  return (
+                    <div className="provider-row" key={p.id} data-testid={`p11-installed-${p.id}`}>
+                      <Icon name={(p.kind === "theme" ? "palette" : p.kind === "prompt" ? "message-square" : "smile") as never} size={20} />
+                      <span className="provider-row__text">
+                        <span className="provider-row__name">
+                          {p.name}
+                          <span className="entry-grid__badge">{KIND_LABEL[p.kind]}</span>
+                          {updatable ? (
+                            <span className="badge badge--danger" data-testid={`p11-update-dot-${p.id}`}>
+                              有更新
+                            </span>
+                          ) : null}
+                        </span>
+                        <span className="provider-row__meta">
+                          v{p.version} · {p.enabled ? "已启用" : "已停用"}
+                          {p.kind === "prompt" ? ` · 范围：${p.scope === "global" ? "全局" : "单朋友"}` : ""}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        className="ghost-button ghost-button--sm"
+                        data-testid={`p11-toggle-${p.id}`}
+                        onClick={async () => {
+                          await pluginApi.setEnabled(p.id, !p.enabled).catch((e) => setToast(String(e)));
+                          if (p.kind === "theme") await syncThemePack(p.id, !p.enabled).catch(() => undefined);
+                          await refreshInstalled();
+                        }}
+                      >
+                        {p.enabled ? "停用" : "启用"}
+                      </button>
+                      {updatable ? (
+                        <button
+                          type="button"
+                          className="primary-button primary-button--sm"
+                          data-testid={`p11-update-${p.id}`}
+                          disabled={busy === p.id}
+                          onClick={() => void doUpdate(p)}
+                        >
+                          更新
+                        </button>
+                      ) : null}
+                      <button
+                        type="button"
+                        className="ghost-button ghost-button--sm"
+                        data-testid={`p11-remove-${p.id}`}
+                        onClick={() => setConfirmRemove(p)}
+                      >
+                        卸载
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            </>
+          ) : null
+        ) : null}
+
+        {tab !== "installed" ? (
+          <>
+            <h3 className="section-title">
+              官方市场
+              <span className="field-note">
+                {marketAt ? `（${new Date(marketAt).toLocaleString()} · ${marketSource ?? ""}）` : ""}
+              </span>
+            </h3>
+            {visibleMarket.length === 0 && !marketError ? (
+              <div className="empty-block" data-testid="p11-market-empty">
+                <p>{market.length === 0 ? "市场暂时没有可展示的插件（服务端清单为空或不可达）。" : "没有匹配的插件。"}</p>
+                <button type="button" className="ghost-button" onClick={() => void loadMarket()}>
+                  刷新市场（手动，零 Token）
+                </button>
+              </div>
+            ) : (
+              <div className="entry-list" data-testid="p11-market-list">
+                {visibleMarket.map((m) => (
+                  <button
+                    type="button"
+                    className="provider-row"
+                    key={m.id}
+                    data-testid={`p11-item-${m.id}`}
+                    // 详情先看权限再装（L2A）：点行只进详情，安装按钮在详情里
+                    onClick={() => {
+                      setDetail(m);
+                      setDetailKind("market");
+                    }}
+                  >
+                    <Icon name={(m.kind === "theme" ? "palette" : m.kind === "prompt" ? "message-square" : "smile") as never} size={20} />
+                    <span className="provider-row__text">
+                      <span className="provider-row__name">
+                        {m.icon ?? m.name.slice(0, 1)} {m.name}
+                        <span className="entry-grid__badge">{KIND_LABEL[m.kind]}</span>
+                        {installedIds.has(m.id) ? <span className="badge">已安装</span> : null}
+                      </span>
+                      <span className="provider-row__meta">
+                        {m.description.slice(0, 30)} · {fmtSize(m.size)} · v{m.version}
+                      </span>
+                    </span>
+                    <Icon name="chevron-right" size={18} className="entry-row__chevron" />
+                  </button>
+                ))}
+              </div>
+            )}
+          </>
+        ) : null}
+      </div>
+
+      {toast ? (
+        <div className="toast" role="status" data-testid="p11-toast" onClick={() => setToast(null)}>
+          {toast}
+        </div>
+      ) : null}
+
+      {detail ? (
+        <div className="sheet-mask" data-testid="p11-detail" onClick={() => setDetail(null)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <h2 className="sheet__title">{detail.name}</h2>
+            <p className="field-note">
+              v{detail.version} · {detail.author || "未知作者"} · {KIND_LABEL[detail.kind]} · {fmtSize(detail.size)}
+            </p>
+            <p>{detail.description}</p>
+            {detail.kind === "prompt" ? (
+              <p className="field-note" data-testid="p11-detail-scope">
+                生效范围：{detail.scope === "global" ? "全局（所有朋友共用）" : `仅指定朋友（${detail.scope ?? ""}）`}，
+                不会串入其他人设。
+              </p>
+            ) : null}
+            <h3 className="section-title">权限（先看再装）</h3>
+            <ul className="perm-list" data-testid="p11-detail-perms">
+              {(detail.permissions?.length ? detail.permissions : ["无额外权限（仅本地样式/文本/图片）"]).map((perm) => (
+                <li key={perm}>
+                  <Icon name="check" size={14} /> {perm}
+                </li>
+              ))}
+              {detail.kind === "theme" ? <li><Icon name="shield" size={14} /> 仅样式变量白名单（颜色/圆角/阴影/字体/间距），无脚本、无网络</li> : null}
+            </ul>
+            <div className="form-actions">
+              <button type="button" className="ghost-button" onClick={() => setDetail(null)}>
+                取消
+              </button>
+              {detailKind === "market" ? (
+                <button
+                  type="button"
+                  className="primary-button"
+                  data-testid="p11-detail-install"
+                  disabled={busy === detail.id}
+                  onClick={() => void doInstall(detail)}
+                >
+                  {busy === detail.id ? "安装中…" : installedIds.has(detail.id) ? "更新安装" : "安装"}
+                </button>
+              ) : null}
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {confirmRemove ? (
+        <div className="sheet-mask" data-testid="p11-remove-dialog" onClick={() => setConfirmRemove(null)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <h2 className="sheet__title">卸载「{confirmRemove.name}」？</h2>
+            <p className="form-error">将删除插件文件并恢复原有外观/提示词/表情状态，不影响聊天数据。</p>
+            <div className="form-actions">
+              <button type="button" className="ghost-button" onClick={() => setConfirmRemove(null)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="danger-button"
+                data-testid="p11-remove-confirm"
+                onClick={async () => {
+                  if (confirmRemove.kind === "theme") await syncThemePack(confirmRemove.id, false).catch(() => undefined);
+                  await pluginApi
+                    .uninstall(confirmRemove.id)
+                    .then(() => setToast("已卸载"))
+                    .catch((e) => setToast(String(e)));
+                  setConfirmRemove(null);
+                  await refreshInstalled();
+                }}
+              >
+                确认卸载
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </section>
+  );
+}

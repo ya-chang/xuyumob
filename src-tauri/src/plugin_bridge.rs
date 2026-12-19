@@ -1,0 +1,110 @@
+//! P11 插件中心桥（M3）：插件包安装/校验/卸载、主题/提示词/表情资产读取、
+//! 官方市场 registry 三源降级、下载 SHA-256 校验拒绝。
+//! 网络与哈希实现放在 xuyu-engine（reqwest/sha2 已在引擎侧），桥层只做编排。
+
+use base64::Engine as _;
+use serde::Serialize;
+use tauri::State;
+use xuyu_engine::plugin::{InstalledPlugin, PluginManifest};
+
+use crate::state::AppState;
+
+fn root_of(state: &AppState) -> std::path::PathBuf {
+    state.data_dir.join("plugins")
+}
+
+#[tauri::command]
+pub fn plugin_install(state: State<'_, AppState>, b64: String) -> Result<PluginManifest, String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64.trim())
+        .map_err(|e| format!("插件包解码失败: {e}"))?;
+    let root = root_of(&state);
+    std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
+    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    xuyu_engine::plugin::install(db.conn(), &root, &bytes).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn plugin_uninstall(state: State<'_, AppState>, id: String) -> Result<(), String> {
+    let root = root_of(&state);
+    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    xuyu_engine::plugin::uninstall(db.conn(), &root, &id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn plugin_list(state: State<'_, AppState>) -> Result<Vec<InstalledPlugin>, String> {
+    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    xuyu_engine::plugin::list_installed(db.conn()).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn plugin_set_enabled(state: State<'_, AppState>, id: String, enabled: bool) -> Result<(), String> {
+    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    xuyu_engine::plugin::set_enabled(db.conn(), &id, enabled).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn plugin_emoji_images(state: State<'_, AppState>, id: String) -> Result<Vec<(String, String)>, String> {
+    xuyu_engine::plugin::emoji_images(&root_of(&state), &id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn plugin_prompt_entries(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<Vec<(String, String)>, String> {
+    xuyu_engine::plugin::prompt_entries(&root_of(&state), &id).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn plugin_theme_variables(
+    state: State<'_, AppState>,
+    id: String,
+) -> Result<serde_json::Value, String> {
+    xuyu_engine::plugin::theme_variables(&root_of(&state), &id).map_err(|e| e.to_string())
+}
+
+#[derive(Serialize)]
+pub struct RegistryResult {
+    /// 实际成功的源（三源降级后）。
+    pub source_url: String,
+    pub items: serde_json::Value,
+}
+
+/// registry 三源降级：按顺序请求，首个 200 且 JSON 合法的源胜出；全部失败报错
+/// （前端用缓存兜底并展示重试，不白屏）。
+#[tauri::command]
+pub async fn plugin_registry_fetch(urls: Vec<String>) -> Result<RegistryResult, String> {
+    let (source_url, items) = xuyu_engine::plugin::fetch_registry(&urls).await.map_err(|e| e.to_string())?;
+    Ok(RegistryResult { source_url, items })
+}
+
+/// 市场下载：返回字节；SHA-256 与清单不一致直接拒绝（不落盘、不安装）。
+#[tauri::command]
+pub async fn plugin_download(url: String, expect_sha256: String) -> Result<String, String> {
+    let bytes = xuyu_engine::plugin::download_verified(&url, &expect_sha256)
+        .await
+        .map_err(|e| e.to_string())?;
+    Ok(base64::engine::general_purpose::STANDARD.encode(&bytes))
+}
+
+#[tauri::command]
+pub fn message_send_emoji(
+    state: State<'_, AppState>,
+    friend_id: String,
+    data_url: String,
+) -> Result<String, String> {
+    if !data_url.starts_with("data:image/") {
+        return Err("表情内容必须是图片 data URL".to_string());
+    }
+    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let conn = db.conn();
+    let conv = xuyu_engine::db::chat_ops::ensure_conversation(conn, &friend_id).map_err(|e| e.to_string())?;
+    let id = xuyu_engine::time::new_id();
+    let now = xuyu_engine::time::now_ms();
+    xuyu_engine::db::chat_ops::insert_raw_message(conn, &id, &friend_id, &conv, "user", "emoji", &data_url, now)
+        .map_err(|e| e.to_string())?;
+    let preview = "[表情]".to_string();
+    let _ = xuyu_engine::db::social_ops::conversation_touch(conn, &friend_id, "user", &preview, "done", now, false);
+    Ok(id)
+}

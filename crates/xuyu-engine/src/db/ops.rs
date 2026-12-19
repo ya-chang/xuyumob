@@ -589,6 +589,26 @@ pub fn set_friend_group(conn: &Connection, id: &str, group_name: Option<&str>) -
     )?)
 }
 
+/// P14 清空全部数据：删除朋友/聊天/动态/记忆/统计/世界书/服务商/插件/设置，
+/// 保留 schema 与迁移元信息（应用回到首次使用状态）。FTS 索引由触发器随行删除。
+pub fn wipe_all_data(conn: &Connection) -> Result<()> {
+    conn.execute_batch(
+        "DELETE FROM messages;
+         DELETE FROM conversations;
+         DELETE FROM friends;
+         DELETE FROM memories;
+         DELETE FROM memory_raw;
+         DELETE FROM summaries;
+         DELETE FROM lorebook_triggers;
+         DELETE FROM lorebook_entries;
+         DELETE FROM moments;
+         DELETE FROM providers;
+         DELETE FROM plugins;
+         DELETE FROM settings;",
+    )?;
+    Ok(())
+}
+
 pub fn update_friend_full(conn: &Connection, f: &FriendFull) -> Result<usize> {
     let n = conn.execute(
         "UPDATE friends SET

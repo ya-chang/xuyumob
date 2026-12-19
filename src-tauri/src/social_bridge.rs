@@ -253,6 +253,21 @@ pub fn moment_delete(state: State<'_, AppState>, id: String) -> Result<bool, Str
     Ok(true)
 }
 
+/// P14 清空全部数据（危险区）：删库内业务数据 + 动态图片文件 + 密钥库 Key。
+/// 保留 schema；应用回到首次使用状态（示例朋友由 init 逻辑重新预置）。
+#[tauri::command]
+pub fn data_wipe_all(state: State<'_, AppState>) -> Result<(), String> {
+    {
+        let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+        xuyu_engine::db::ops::wipe_all_data(db.conn()).map_err(|e| e.to_string())?;
+    }
+    // 动态图片文件（目录整体删除，含缩略图）
+    let _ = std::fs::remove_dir_all(moments_dir(&state.data_dir));
+    // 密钥库（FileVault 加密 Key 文件）一并清除
+    let _ = std::fs::remove_dir_all(state.data_dir.join("keystore"));
+    Ok(())
+}
+
 #[tauri::command]
 pub fn moment_count(state: State<'_, AppState>, author: Option<String>) -> Result<i64, String> {
     with_db(&state, |conn| social_ops::count_moments(conn, author.as_deref()))

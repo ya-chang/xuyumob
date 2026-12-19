@@ -186,7 +186,7 @@ pub fn friend_list(state: State<'_, AppState>) -> Result<Vec<FriendBrief>, Strin
                 avatar: f.avatar_path,
                 remark: f.remark,
                 signature: f.signature,
-                tags: f.tags,
+                tags: if f.tags.is_empty() { None } else { Some(f.tags) },
                 wake_start: wake("start"),
                 wake_end: wake("end"),
                 model_bound,

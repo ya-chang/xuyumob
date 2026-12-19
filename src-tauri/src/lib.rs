@@ -2,6 +2,7 @@ mod chat_bridge;
 mod commands;
 mod friend_bridge;
 mod keystore_bridge;
+mod plugin_bridge;
 mod provider_bridge;
 mod social_bridge;
 mod state;
@@ -61,6 +62,17 @@ pub fn run() {
             social_bridge::conversation_set_draft,
             social_bridge::conversation_clear,
             social_bridge::conversation_delete,
+            social_bridge::data_wipe_all,
+            plugin_bridge::plugin_install,
+            plugin_bridge::plugin_uninstall,
+            plugin_bridge::plugin_list,
+            plugin_bridge::plugin_set_enabled,
+            plugin_bridge::plugin_emoji_images,
+            plugin_bridge::plugin_prompt_entries,
+            plugin_bridge::plugin_theme_variables,
+            plugin_bridge::plugin_registry_fetch,
+            plugin_bridge::plugin_download,
+            plugin_bridge::message_send_emoji,
             social_bridge::search_all,
             social_bridge::message_friend,
             social_bridge::moment_list,

@@ -348,6 +348,7 @@ export const api = {
   friendDelete: (id: string) => invoke<number>("friend_delete", { id }),
   friendSetGroup: (friendId: string, groupName: string | null) =>
     invoke<number>("friend_set_group", { friendId, groupName }),
+  dataWipeAll: () => invoke<void>("data_wipe_all"),
   charaParse: (fileBase64: string) => invoke<CharaCard>("chara_parse", { fileBase64 }),
 };
 
@@ -368,6 +369,7 @@ export interface ChatMessageRow {
   conversationId: string;
   role: string;
   content: string;
+  contentType: string;
   status: string;
   replyGroupId: string | null;
   usageInput: number | null;
@@ -458,7 +460,7 @@ export async function onChatEvent<T>(
   };
 }
 
-/** Token 预算 / 摘要设置键（settings 表，前后端共用口径）。 */
+/** Token 预算 / 摘要 / P14 设置键（settings 表，前后端共用口径）。 */
 export const SETTING_KEYS = {
   maxOutputTokens: "token.budget.max_output_tokens",
   dailyWarnTokens: "token.budget.daily_warn_tokens",
@@ -466,6 +468,18 @@ export const SETTING_KEYS = {
   summaryMode: "chat.summary_mode",
   showTokenUsage: "chat.show_token_usage",
   showThinking: "chat.show_thinking",
+  // P14（M3）
+  showContextBar: "chat.show_context_bar",
+  enterSend: "chat.enter_send",
+  splitPace: "chat.split_pace", // fast | normal | slow
+  notifyEnabled: "notify.enabled",
+  notifyQuietStart: "notify.quiet_start", // HH:mm
+  notifyQuietEnd: "notify.quiet_end",
+  notifySound: "notify.sound", // on | off
+  ttsRate: "tts.rate", // 0.5-2.0
+  lockEnabled: "lock.enabled",
+  lockTiming: "lock.timing", // cold | background
+  language: "app.language", // system | zh-CN
 } as const;
 
 export const DEFAULT_BUDGET = {
@@ -575,4 +589,38 @@ export const socialApi = {
   globalStats: () => invoke<GlobalStats>("global_stats"),
   meProfileGet: () => invoke<MeProfile | null>("me_profile_get"),
   meProfileSet: (profile: MeProfile) => invoke<void>("me_profile_set", { profile }),
+};
+
+// ---------------------------------------------------------------------------
+// P11 插件中心（M3）：包安装校验、三源市场、资产读取、表情消息
+// ---------------------------------------------------------------------------
+export interface PluginManifestInfo {
+  id: string;
+  name: string;
+  version: string;
+  kind: "theme" | "prompt" | "emoji";
+  author: string;
+  description: string;
+  permissions: string[];
+  scope: string;
+}
+
+export interface InstalledPluginInfo extends PluginManifestInfo {
+  enabled: boolean;
+}
+
+export const pluginApi = {
+  installB64: (b64: string) => invoke<PluginManifestInfo>("plugin_install", { b64 }),
+  uninstall: (id: string) => invoke<void>("plugin_uninstall", { id }),
+  list: () => invoke<InstalledPluginInfo[]>("plugin_list"),
+  setEnabled: (id: string, enabled: boolean) => invoke<void>("plugin_set_enabled", { id, enabled }),
+  emojiImages: (id: string) => invoke<[string, string][]>("plugin_emoji_images", { id }),
+  promptEntries: (id: string) => invoke<[string, string][]>("plugin_prompt_entries", { id }),
+  themeVariables: (id: string) => invoke<Record<string, string>>("plugin_theme_variables", { id }),
+  registryFetch: (urls: string[]) =>
+    invoke<{ source_url: string; items: unknown }>("plugin_registry_fetch", { urls }),
+  download: (url: string, expectSha256: string) =>
+    invoke<string>("plugin_download", { url, expectSha256 }),
+  sendEmoji: (friendId: string, dataUrl: string) =>
+    invoke<string>("message_send_emoji", { friendId, dataUrl }),
 };

@@ -40,6 +40,8 @@ pub struct ChatMessageRow {
     pub conversation_id: String,
     pub role: String,
     pub content: String,
+    /// text/image/voice/emoji/redpacket/transfer/card（M3 P11 表情包走 emoji）
+    pub content_type: String,
     pub status: String,
     pub reply_group_id: Option<String>,
     pub usage_input: Option<i64>,
@@ -96,7 +98,26 @@ pub fn insert_chat_message(conn: &Connection, m: &NewChatMessage<'_>) -> Result<
     Ok(())
 }
 
-const CHAT_COLS: &str = "id, friend_id, conversation_id, role, content, status, reply_group_id, input_tokens, output_tokens, total_tokens, usage_source, model, meta, created_at";
+const CHAT_COLS: &str = "id, friend_id, conversation_id, role, content, content_type, status, reply_group_id, input_tokens, output_tokens, total_tokens, usage_source, model, meta, created_at";
+
+/// M3 P11：直接写入指定 content_type 的消息（表情/图片等），不走 AI 流程。
+pub fn insert_raw_message(
+    conn: &Connection,
+    id: &str,
+    friend_id: &str,
+    conversation_id: &str,
+    role: &str,
+    content_type: &str,
+    content: &str,
+    created_at: i64,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO messages (id, friend_id, conversation_id, role, content, content_type, status, meta, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'done', '{}', ?7, ?7)",
+        params![id, friend_id, conversation_id, role, content, content_type, created_at],
+    )?;
+    Ok(())
+}
 
 fn row_to_chat(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatMessageRow> {
     Ok(ChatMessageRow {
@@ -105,15 +126,16 @@ fn row_to_chat(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatMessageRow> {
         conversation_id: row.get(2)?,
         role: row.get(3)?,
         content: row.get(4)?,
-        status: row.get(5)?,
-        reply_group_id: row.get(6)?,
-        usage_input: row.get(7)?,
-        usage_output: row.get(8)?,
-        usage_total: row.get(9)?,
-        usage_source: row.get(10)?,
-        model: row.get(11)?,
-        meta: row.get(12)?,
-        created_at: row.get(13)?,
+        content_type: row.get(5)?,
+        status: row.get(6)?,
+        reply_group_id: row.get(7)?,
+        usage_input: row.get(8)?,
+        usage_output: row.get(9)?,
+        usage_total: row.get(10)?,
+        usage_source: row.get(11)?,
+        model: row.get(12)?,
+        meta: row.get(13)?,
+        created_at: row.get(14)?,
     })
 }
 

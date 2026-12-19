@@ -8,6 +8,7 @@ pub mod db;
 pub mod engine;
 pub mod error;
 pub mod keystore;
+pub mod plugin;
 pub mod providers;
 pub mod time;
 

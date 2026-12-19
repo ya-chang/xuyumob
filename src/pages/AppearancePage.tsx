@@ -1,0 +1,259 @@
+// P10 主题外观（M3，K1A–K7A 全 A）：深色三档 / 强调色 / 圆滑程度 / 字号 / 聊天背景（全局+单朋友）/
+// 气泡样式 / 主题包入口。全部参数走设计变量、即时生效、持久化、恢复默认一键还原；外观调整零 Token。
+import { useEffect, useRef, useState } from "react";
+import type { ReactElement } from "react";
+import { Icon } from "../components/Icon";
+import { PageHeader } from "../components/ShellParts";
+import { api, type FriendListItem } from "../lib/api";
+import { goBack, navigate, type TabKey } from "../lib/router";
+import {
+  ACCENT_PRESETS,
+  applyTheme,
+  chatBgFor,
+  loadTheme,
+  resetTheme,
+  saveTheme,
+  setChatBgFor,
+  type ThemeConfig,
+} from "../lib/theme";
+import { navHint } from "../lib/nav-hint";
+import { Avatar } from "./TabPages";
+import "../styles/social.css";
+
+export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): ReactElement {
+  const [cfg, setCfg] = useState<ThemeConfig>(loadTheme);
+  const [friends, setFriends] = useState<FriendListItem[]>([]);
+  const [bgFriendId, setBgFriendId] = useState<string | null>(null);
+  const globalBgRef = useRef<HTMLInputElement>(null);
+  const friendBgRef = useRef<HTMLInputElement>(null);
+
+  useEffect(() => {
+    applyTheme(cfg);
+  }, [cfg]);
+
+  useEffect(() => {
+    void api.friendList().then(setFriends).catch(() => undefined);
+    // P06「聊天背景」行直达本页时，定位到该朋友的单独背景设置（M3 审计⑫）
+    const hint = navHint.appearanceFriend;
+    if (hint) {
+      delete navHint.appearanceFriend;
+      setBgFriendId(hint);
+    }
+  }, []);
+
+  const update = (patch: Partial<ThemeConfig>) => {
+    setCfg((c) => {
+      const next = { ...c, ...patch };
+      saveTheme(next);
+      return next;
+    });
+  };
+
+  return (
+    <section className="secondary-page" data-testid="secondary-P10" data-page-id="P10">
+      <PageHeader
+        title="主题外观"
+        onBack={() => goBack(parentTab ?? "me")}
+        testId="secondary-header-P10"
+        right={
+          <button
+            type="button"
+            className="ghost-button ghost-button--sm"
+            data-testid="p10-reset"
+            onClick={() => setCfg(resetTheme())}
+          >
+            恢复默认
+          </button>
+        }
+      />
+      <div className="page-scroll" data-testid="secondary-scroll-P10">
+        {/* 实时预览区：迷你聊天 + 导航栏，调整立刻变 */}
+        <div className="theme-preview" data-testid="p10-preview">
+          <div className="theme-preview__chat">
+            <div className="theme-preview__bubble theme-preview__bubble--friend">今天过得怎么样？</div>
+            <div className="theme-preview__bubble theme-preview__bubble--mine">还不错，去走了走～</div>
+          </div>
+          <div className="theme-preview__tabbar">
+            {["消息", "通讯录", "动态", "我的"].map((t, i) => (
+              <span key={t} className={`theme-preview__tab ${i === 0 ? "is-active" : ""}`}>
+                {t}
+              </span>
+            ))}
+          </div>
+        </div>
+
+        <h3 className="section-title">深色模式</h3>
+        <div className="segmented" role="radiogroup" aria-label="深色模式" data-testid="p10-dark">
+          {(
+            [
+              ["system", "跟随系统"],
+              ["light", "浅色"],
+              ["dark", "深色"],
+            ] as const
+          ).map(([v, label]) => (
+            <button
+              key={v}
+              type="button"
+              role="radio"
+              aria-checked={cfg.dark === v}
+              className={`segmented__item ${cfg.dark === v ? "is-active" : ""}`}
+              data-testid={`p10-dark-${v}`}
+              onClick={() => update({ dark: v })}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        <h3 className="section-title">强调色</h3>
+        <div className="accent-swatches" data-testid="p10-accent">
+          {ACCENT_PRESETS.map((hex) => (
+            <button
+              key={hex}
+              type="button"
+              aria-label={`强调色 ${hex}`}
+              className={`accent-swatch ${cfg.accent === hex ? "is-active" : ""}`}
+              style={{ background: hex }}
+              data-testid={`p10-accent-${hex.slice(1)}`}
+              onClick={() => update({ accent: hex })}
+            />
+          ))}
+        </div>
+
+        <h3 className="section-title">圆滑程度</h3>
+        <label className="form-field">
+          <input
+            type="range"
+            min={0}
+            max={100}
+            value={cfg.smooth}
+            aria-label="圆滑程度"
+            data-testid="p10-smooth"
+            onChange={(e) => update({ smooth: Number(e.target.value) })}
+          />
+          <span className="form-label">{cfg.smooth}%</span>
+        </label>
+
+        <h3 className="section-title">字号</h3>
+        <label className="form-field">
+          <input
+            type="range"
+            min={85}
+            max={130}
+            step={5}
+            value={cfg.fontScale}
+            aria-label="字号"
+            data-testid="p10-font"
+            onChange={(e) => update({ fontScale: Number(e.target.value) })}
+          />
+          <span className="form-label">{cfg.fontScale}%（在系统字号之上叠加缩放）</span>
+        </label>
+
+        <h3 className="section-title">聊天背景</h3>
+        <div className="notice-card" data-testid="p10-chatbg-global">
+          <Icon name="image" size={16} />
+          <span>全局背景{cfg.chatBg ? "（已设置）" : "（未设置，使用默认）"}</span>
+          <button
+            type="button"
+            className="ghost-button ghost-button--sm"
+            data-testid="p10-chatbg-pick"
+            onClick={() => globalBgRef.current?.click()}
+          >
+            选图
+          </button>
+          {cfg.chatBg ? (
+            <button
+              type="button"
+              className="ghost-button ghost-button--sm"
+              data-testid="p10-chatbg-clear"
+              onClick={() => update({ chatBg: null })}
+            >
+              清除
+            </button>
+          ) : null}
+          <input
+            ref={globalBgRef}
+            type="file"
+            accept="image/*"
+            hidden
+            onChange={(e) => {
+              void setChatBgFor(null, e.target.files?.[0] ?? null).then(() => setCfg(loadTheme()));
+              e.target.value = "";
+            }}
+          />
+        </div>
+        <label className="form-field">
+          <span className="form-label">单独为某位朋友设置（优先于全局）</span>
+          <select
+            className="text-input"
+            value={bgFriendId ?? ""}
+            data-testid="p10-chatbg-friend-select"
+            onChange={(e) => setBgFriendId(e.target.value || null)}
+          >
+            <option value="">不单独设置</option>
+            {friends.map((f) => (
+              <option key={f.id} value={f.id}>
+                {f.name}
+              </option>
+            ))}
+          </select>
+        </label>
+        {bgFriendId ? (
+          <div className="notice-card" data-testid="p10-chatbg-friend-row">
+            <Avatar src={friends.find((f) => f.id === bgFriendId)?.avatar ?? null} name={friends.find((f) => f.id === bgFriendId)?.name ?? "友"} size={28} />
+            <span>
+              {friends.find((f) => f.id === bgFriendId)?.name} 的聊天背景
+              {chatBgFor(bgFriendId) ? "（已设置）" : "（跟随全局）"}
+            </span>
+            <button
+              type="button"
+              className="ghost-button ghost-button--sm"
+              data-testid="p10-chatbg-friend-pick"
+              onClick={() => friendBgRef.current?.click()}
+            >
+              选图
+            </button>
+            <button
+              type="button"
+              className="ghost-button ghost-button--sm"
+              data-testid="p10-chatbg-friend-clear"
+              onClick={() => void setChatBgFor(bgFriendId, null)}
+            >
+              清除
+            </button>
+            <input
+              ref={friendBgRef}
+              type="file"
+              accept="image/*"
+              hidden
+              onChange={(e) => {
+                void setChatBgFor(bgFriendId, e.target.files?.[0] ?? null);
+                e.target.value = "";
+              }}
+            />
+          </div>
+        ) : null}
+
+        <h3 className="section-title">气泡样式</h3>
+        <div className="notice-card" data-testid="p10-bubble-style">
+          <Icon name="message-circle" size={16} />
+          <span>简洁圆角气泡（当前唯一风格；尖角尾巴暂不提供）</span>
+        </div>
+
+        <button
+          type="button"
+          className="provider-row"
+          data-testid="p10-theme-pack-entry"
+          onClick={() => navigate("/plugins")}
+        >
+          <Icon name="puzzle" size={20} />
+          <span className="provider-row__text">
+            <span className="provider-row__name">主题包</span>
+            <span className="provider-row__meta">前往插件中心安装主题包</span>
+          </span>
+          <Icon name="chevron-right" size={18} className="entry-row__chevron" />
+        </button>
+      </div>
+    </section>
+  );
+}
