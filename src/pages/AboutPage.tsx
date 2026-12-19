@@ -7,11 +7,12 @@ import { useEffect, useState } from "react";
 import type { ReactElement } from "react";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
-import { appInfo, type AppInfoView } from "../lib/api";
+import { appInfo, updateApi, type AppInfoView } from "../lib/api";
 import { goBack, type TabKey } from "../lib/router";
 import "../styles/social.css";
 
 const UPDATE_MANIFEST = "https://xuyu.lxi.be/mobile/version.json";
+void UPDATE_MANIFEST; // 清单真源由 Rust update_check 维护（xuyu.lxi.be 镜像 + 仓库 raw 兜底）
 
 /** 更新包来源白名单（M4 审计②）：仅 https + 官方域名，其余一律拒绝下载。 */
 const TRUSTED_APK_HOSTS = [
@@ -46,13 +47,6 @@ type UpdateState =
   | { phase: "verified"; path: string }
   | { phase: "rejected"; message: string };
 
-async function sha256Hex(buf: ArrayBuffer): Promise<string> {
-  const digest = await crypto.subtle.digest("SHA-256", buf);
-  return Array.from(new Uint8Array(digest))
-    .map((b) => b.toString(16).padStart(2, "0"))
-    .join("");
-}
-
 function buildDiagnostic(info: AppInfoView | null): string {
   return [
     `絮语 Xuyu ${info?.version ?? __APP_VERSION__} (${info?.versionCode ?? "未知"})`,
@@ -76,76 +70,54 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
   }, []);
 
   const currentCode = info?.versionCode ?? 0;
+  const [installMsg, setInstallMsg] = useState("");
 
+  // M4-C：检查更新走 Rust 清单链路（HTTPS 白名单 + 版本码比较）
   const checkUpdate = async () => {
     setUpdate({ phase: "checking" });
     try {
-      const res = await fetch(UPDATE_MANIFEST, { cache: "no-store" });
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      const infoJson = (await res.json()) as {
-        version?: string;
-        versionCode?: number;
-        apkUrl?: string;
-        sha256?: string;
-        changelogUrl?: string;
-      };
-      if (!infoJson.versionCode || !infoJson.apkUrl || !infoJson.sha256) throw new Error("更新清单格式不完整");
-      if (!isTrustedApkUrl(infoJson.apkUrl)) {
+      const res = await updateApi.check(currentCode);
+      const m = res.manifest;
+      if (!isTrustedApkUrl(m.apkUrl)) {
         throw new Error("更新清单中的下载地址不在官方域名白名单内，已拒绝");
       }
-      if (infoJson.versionCode <= currentCode) {
+      if (!res.isNewer) {
         setUpdate({ phase: "latest" });
         return;
       }
       setUpdate({
         phase: "available",
-        version: infoJson.version ?? `(${infoJson.versionCode})`,
-        apkUrl: infoJson.apkUrl,
-        sha256: infoJson.sha256,
-        changelogUrl: infoJson.changelogUrl ?? "https://xuyu.lxi.be/mobile/changelog",
+        version: m.version || `(${m.versionCode})`,
+        apkUrl: m.apkUrl,
+        sha256: m.sha256,
+        changelogUrl: "https://xuyu.lxi.be/mobile/changelog",
       });
     } catch (e) {
       setUpdate({ phase: "error", message: String(e) });
     }
   };
 
-  // 下载 + SHA-256 校验：不一致立即拒绝、删除临时文件，不触发安装。
+  // M4-C：下载落盘 + SHA-256 与清单双校验（Rust 层）；不符即拒、文件删除不进安装。
   const download = async (apkUrl: string, expect: string) => {
     setUpdate({ phase: "downloading", pct: 0 });
     try {
-      const res = await fetch(apkUrl);
-      if (!res.ok || !res.body) throw new Error(`下载失败 HTTP ${res.status}`);
-      const total = Number(res.headers.get("content-length") ?? 0);
-      const chunks: Uint8Array[] = [];
-      let received = 0;
-      const reader = res.body.getReader();
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        chunks.push(value);
-        received += value.length;
-        if (total > 0) setUpdate({ phase: "downloading", pct: Math.round((received / total) * 100) });
-      }
-      const buf = new Uint8Array(received);
-      let off = 0;
-      for (const c of chunks) {
-        buf.set(c, off);
-        off += c.length;
-      }
-      const actual = await sha256Hex(buf.buffer);
-      if (actual.toLowerCase() !== expect.toLowerCase()) {
-        // 拒绝安装：不落盘、不发起安装，仅展示两端哈希前 12 位便于核对。
-        setUpdate({
-          phase: "rejected",
-          message: `安全校验未通过，已拒绝安装（期望 ${expect.slice(0, 12)}…，实际 ${actual.slice(0, 12)}…）。请从官方渠道重新下载。`,
-        });
-        return;
-      }
-      // 哈希一致：安装包已完整校验（未落盘即未持久化）。完整签名校验与
-      // 一键调起系统安装器（FileProvider/REQUEST_INSTALL_PACKAGES）为 M4 边界。
-      setUpdate({ phase: "verified", path: apkUrl.split("/").pop() ?? "update.apk" });
+      const res = await updateApi.download(apkUrl, expect);
+      setUpdate({ phase: "verified", path: res.path });
     } catch (e) {
-      setUpdate({ phase: "error", message: String(e) });
+      setUpdate({ phase: "rejected", message: String(e) });
+    }
+  };
+
+  // M4-C：Kotlin 签名校验（证书指纹比对）→ FileProvider 调起系统安装器
+  const install = async (path: string) => {
+    setInstallMsg("正在校验 APK 签名…");
+    try {
+      const v = await updateApi.verifySignature(path);
+      if (!v.ok) throw new Error("APK 签名与当前应用不一致，已拒绝安装");
+      const r = await updateApi.install(path);
+      setInstallMsg(r.launched ? "签名与哈希双重校验通过，已调起系统安装器" : "安装未调起");
+    } catch (e) {
+      setInstallMsg(`安装失败：${String(e)}`);
     }
   };
 
@@ -232,10 +204,24 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
             </p>
           ) : null}
           {update.phase === "verified" ? (
-            <p className="field-note" data-testid="p15-verified">
-              更新包（{update.path}）SHA-256 校验通过，内容与官方清单一致。
-              一键调起系统安装器与 APK 签名完整验签为 M4 边界，请通过下载页完成安装。
-            </p>
+            <div className="notice-card" data-testid="p15-verified">
+              <Icon name="check" size={16} />
+              <span>
+                更新包（{update.path}）已通过 SHA-256 官方清单哈希校验，保存在应用私有目录。
+                安装前还会做 APK 签名比对（证书指纹一致才放行）。
+              </span>
+              <button
+                type="button"
+                className="primary-button"
+                data-testid="p15-install"
+                onClick={() => void install(update.path)}
+              >
+                校验签名并安装
+              </button>
+            </div>
+          ) : null}
+          {installMsg ? (
+            <p className="field-note" data-testid="p15-install-msg">{installMsg}</p>
           ) : null}
           {update.phase === "rejected" ? (
             <p className="form-error" data-testid="p15-rejected">

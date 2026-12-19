@@ -13,6 +13,7 @@ pub mod keystore;
 pub mod plugin;
 pub mod providers;
 pub mod time;
+pub mod update;
 
 pub use error::{EngineError, Result};
 

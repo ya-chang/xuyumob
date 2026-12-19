@@ -10,6 +10,7 @@ mod provider_bridge;
 mod social_bridge;
 mod state;
 mod system_ui_bridge;
+mod update_bridge;
 
 use tauri::Manager;
 
@@ -46,6 +47,10 @@ pub fn run() {
             desktop_bridge::desktop_preview,
             desktop_bridge::desktop_import,
             desktop_bridge::desktop_export,
+            update_bridge::update_check,
+            update_bridge::update_download,
+            update_bridge::update_verify_signature,
+            update_bridge::update_install,
             app_bridge::app_lock_set_config,
             app_bridge::app_lock_auth,
             app_bridge::app_notify_post,

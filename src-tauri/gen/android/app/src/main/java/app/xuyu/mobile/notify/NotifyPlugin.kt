@@ -116,15 +116,6 @@ class NotifyPlugin(private val activity: Activity) : Plugin(activity) {
         invoke.resolve(ret)
     }
 
-    override fun onRequestPermissionsResult(
-        requestCode: Int,
-        permissions: Array<out String>,
-        grantResults: IntArray
-    ) {
-        super.onRequestPermissionsResult(requestCode, permissions, grantResults)
-        if (requestCode == PERMISSION_CODE) {
-            lastPermissionResult = grantResults.isNotEmpty() &&
-                grantResults[0] == PackageManager.PERMISSION_GRANTED
-        }
-    }
+    // 说明：Tauri Android Plugin 基类无 onRequestPermissionsResult 钩子，
+    // 权限授予结果以 isGranted 命令查询为准（requestPermission 为异步弹窗）。
 }

@@ -98,8 +98,8 @@ class LockPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     // ---- 生命周期：cold / background 锁定时机（审计① P1：真锁，不是设置摆设）----
-    override fun onStart() {
-        super.onStart()
+    // Tauri Android Plugin 基类无 onStart/onStop 钩子，改用 ActivityLifecycleCallbacks。
+    private fun handleStart() {
         val (enabled, timing) = config()
         if (!enabled) return
         val needLock = when (timing) {
@@ -112,9 +112,24 @@ class LockPlugin(private val activity: Activity) : Plugin(activity) {
         }
     }
 
-    override fun onStop() {
-        super.onStop()
-        leftBackground = true
+    private val lifecycleCallbacks = object : android.app.Application.ActivityLifecycleCallbacks {
+        override fun onActivityStarted(a: Activity) {
+            if (a === activity) handleStart()
+        }
+
+        override fun onActivityStopped(a: Activity) {
+            if (a === activity) leftBackground = true
+        }
+
+        override fun onActivityCreated(a: Activity, savedInstanceState: android.os.Bundle?) {}
+        override fun onActivityResumed(a: Activity) {}
+        override fun onActivityPaused(a: Activity) {}
+        override fun onActivitySaveInstanceState(a: Activity, outState: android.os.Bundle) {}
+        override fun onActivityDestroyed(a: Activity) {}
+    }
+
+    init {
+        activity.application.registerActivityLifecycleCallbacks(lifecycleCallbacks)
     }
 
     // ---- 命令 ----

@@ -7,6 +7,7 @@ use tauri::{plugin::PluginHandle, AppHandle, Manager, Wry};
 pub struct AppPlugins {
     pub lock: Option<PluginHandle<Wry>>,
     pub notify: Option<PluginHandle<Wry>>,
+    pub update: Option<PluginHandle<Wry>>,
 }
 
 pub fn init() -> tauri::plugin::TauriPlugin<Wry> {
@@ -16,9 +17,11 @@ pub fn init() -> tauri::plugin::TauriPlugin<Wry> {
             {
                 let lock = api.register_android_plugin("app.xuyu.mobile.applock", "LockPlugin")?;
                 let notify = api.register_android_plugin("app.xuyu.mobile.notify", "NotifyPlugin")?;
+                let update = api.register_android_plugin("app.xuyu.mobile.update", "UpdatePlugin")?;
                 app.manage(AppPlugins {
                     lock: Some(lock),
                     notify: Some(notify),
+                    update: Some(update),
                 });
             }
             #[cfg(not(target_os = "android"))]
@@ -27,6 +30,7 @@ pub fn init() -> tauri::plugin::TauriPlugin<Wry> {
                 app.manage(AppPlugins {
                     lock: None,
                     notify: None,
+                    update: None,
                 });
             }
             Ok(())
@@ -36,7 +40,7 @@ pub fn init() -> tauri::plugin::TauriPlugin<Wry> {
 
 /// 插件命令转发：run_mobile_plugin 仅在移动端 target 可用（Windows host 交叉编译校验友好）。
 #[cfg(target_os = "android")]
-fn call_plugin(
+pub fn call_plugin(
     handle: &PluginHandle<Wry>,
     command: &str,
     payload: Value,
@@ -47,7 +51,7 @@ fn call_plugin(
 }
 
 #[cfg(not(target_os = "android"))]
-fn call_plugin(
+pub fn call_plugin(
     _handle: &PluginHandle<Wry>,
     command: &str,
     _payload: Value,

@@ -745,6 +745,38 @@ export const backupApi = {
 };
 
 // ---------------------------------------------------------------------------
+// M4-C 更新全链路：清单检查 → 下载（SHA-256 校验）→ 签名校验 → FileProvider 真安装
+// ---------------------------------------------------------------------------
+export interface UpdateManifestView {
+  version: string;
+  versionCode: number;
+  apkUrl: string;
+  sha256: string;
+  minSystem: string;
+  releaseNotes: string;
+}
+
+export const updateApi = {
+  check: (currentVersionCode: number) =>
+    invoke<{ manifest: UpdateManifestView; isNewer: boolean; currentVersionCode: number }>(
+      "update_check",
+      { currentVersionCode },
+    ),
+  download: (apkUrl: string, sha256: string) =>
+    invoke<{ path: string; sizeBytes: number; sha256Ok: boolean }>("update_download", {
+      apkUrl,
+      sha256,
+    }),
+  verifySignature: (apkPath: string) =>
+    invoke<{ ok: boolean; current: string; target: string }>("update_verify_signature", {
+      apkPath,
+    }),
+  install: (apkPath: string) => invoke<{ ok: boolean; launched: boolean }>("update_install", {
+    apkPath,
+  }),
+};
+
+// ---------------------------------------------------------------------------
 // T3A 桌面互通转换层（M4）：桌面数据包 ↔ 移动数据；apiKey 互通导入时丢弃（Key 重填）
 // ---------------------------------------------------------------------------
 export const desktopApi = {

@@ -36,5 +36,15 @@
             android:name="android.support.FILE_PROVIDER_PATHS"
             android:resource="@xml/file_paths" />
         </provider>
+        <!-- M4-C：更新安装 FileProvider（仅共享 updates/ 目录内 APK 给系统安装器） -->
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="app.xuyu.mobile.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
     </application>
 </manifest>
