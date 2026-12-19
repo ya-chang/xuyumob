@@ -62,7 +62,7 @@ pwsh -NoProfile -File scripts/measure-startup.ps1 -Apk dist/android/xuyu-1.0.0-a
 
 ## 五、签名与版本机制
 
-- 正式签名（实测，`apksigner verify --print-certs`，两包一致）：v3 scheme 通过，Signer #1 DN `CN=Xuyu, OU=Mobile, O=Xuyu, L=Hangzhou, ST=Zhejiang, C=CN`，证书 SHA-256 指纹 `90BA7AB7BE76EA4E8B552F5EEF49497078B37245F84C65D176E76A8A56B27B83`。
+- 正式签名（实测，`apksigner verify --print-certs`，两包一致）：v3 scheme 通过，Signer #1 DN `CN=Xuyu, OU=Mobile, O=Xuyu, L=Hangzhou, ST=Zhejiang, C=CN`，证书 SHA-256 指纹 `1316D13FAAC12A78B4F384714134A46ECC79F0BC32458BAD11B7F52AB36C6F98`（定案）。⚠️ 历史台账此处曾记 `90BA7AB7…27B83`，为誊抄误记，**作废**，以 1316D13F… 为准。
 - versionCode 递增验证（实测）：`node scripts/version.mjs bump` 1000000 → 1000001 后重打 arm64 包，`aapt2 dump badging` 读到 `versionCode='1000001'`，递增链路生效；验证后已回滚首发 1000000 并重打，`version.mjs check` 通过。
 - 密钥位置（仓库外）：`仓库外密钥目录\release.jks` 与 `keystore.properties`；`.gitignore` 已覆盖 `*.jks` / `*.keystore` / `keystore.properties`。密钥需另行双备份（README 有要求）。
 
@@ -115,7 +115,7 @@ M2 UI 审计（无头 Chrome + 构造 mock 数据，非业务实测数据）：`
 | `xuyu-1.0.0-universal-release.apk` | **12.79 MB** | v3 scheme ✓，同指纹 | 同上 ✓ |
 
 - `aapt2 dump badging`：`versionCode='1000003' versionName='1.0.0'`，无 `application-debuggable`；权限仅 INTERNET + DYNAMIC_RECEIVER（M3 未新增权限）。
-- **P0 白屏修复出包验证**：APK 内嵌前端资源（构建日志 51/80 行两包校验通过），不再引用 devUrl；断网/无 dev server 可加载（真机打开复核未实测，步骤同第二节）。
+- **P0 白屏修复出包验证（M4 更正）**：M3 记载「不再引用 devUrl」表述失实——M3 打包脚本绕开 tauri CLI、未启用 `custom-protocol` feature，打包二进制仍连 `devUrl` 致白屏（M4 审计判定「有条件不通过」）。M4 真修复：`src-tauri/Cargo.toml` 增 `[features] default = ["custom-protocol"]`，此后 cargo 直编任意构建路径均按打包协议解析前端资源（代价：`tauri dev` 模式 devUrl 不可用，开发请用 `npm run dev` + 浏览器预览或打包安装验证）；M4 出包冒烟实测见 M4 报告。
 - 签名指纹定案（M3 审计②）：真值 `1316D13F…36C6F98`（keystore 与两代 APK 实测一致）；历史台账 `90BA7AB7…` 为誊抄误记，已统一更正；覆盖升级影响=无。tmp 误提交文件含密码字段，已换 keystore storepass（新密码仅存仓库外 keystore.properties）。
 
 ### 9.2 测试（M3 实测 2026-12-19）
@@ -133,3 +133,12 @@ M2 UI 审计（无头 Chrome + 构造 mock 数据，非业务实测数据）：`
 ### 9.4 真机补测口径（沿用「未实测」，`adb devices` 为空）
 
 覆盖升级 1000002→1000003、冷启动 3 次中位（`scripts/measure-startup.ps1`）、内存、系统返回/侧滑、IME、完整闭环（绑模型多轮聊天+发带图动态+装主题包/表情包）——步骤见上文第二节与脚本；应用锁指纹待 M4 接通后测。Token 基准继续标注构造估算口径（无真实 Key）。
+
+### 9.5 M4 真机补测清单（**全部未实测**，M4 出包时模拟器不可用：BIOS 虚拟化未开启，硬件加速/软件加速/TCG 三路均失败，无 adb 真机）
+
+1. **安装冒烟（P0 白屏验证）**：`adb install -r dist/android/xuyu-1.0.0-universal-release.apk` → 断网冷启动 → 四 Tab（消息/通讯录/动态/我的）各截一张——白屏即 P0 未修复；截图存 `docs/evidence/screens/m4-smoke-*.png`。
+2. **P14 开关逐项真生效**：应用锁（锁屏后返回要生物识别）、通知开关（关=不弹）、清空数据勾选流、诊断复制——逐项开关截图。
+3. **P13 端上操作**：导出全量备份→`unzip -l` + 解包 grep 无 Key/密钥字段；改坏 zip 一字节→导入拒绝且数据不变；导入前自动快照→手动回滚成功。
+4. **更新全链路真安装**：本地起静态服务放 `docs/release/version.json` + APK（或发 GitHub Release）→ 检查更新→下载→验签（改 APK 字节应拒）→FileProvider 安装成功→升级后数据（朋友/聊天/记忆）不丢。
+5. **W5A 性能**：冷启动 3 次中位（`scripts/measure-startup.ps1`）、内存（dumpsys meminfo）、返回/侧滑、IME、升级 1000003→1000004 不丢数据——回填本表。
+6. 应用锁指纹真机全链路（M3 欠账一并还）。

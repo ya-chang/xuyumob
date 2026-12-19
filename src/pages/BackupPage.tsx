@@ -10,14 +10,13 @@ import {
   api,
   backupApi,
   desktopApi,
-  SETTING_KEYS,
   type BackupExportResult,
   type BackupImportReport,
   type BackupPreviewView,
   type BackupStats,
   type SnapshotItem,
 } from "../lib/api";
-import { goBack, navigate, type TabKey } from "../lib/router";
+import { goBack, type TabKey } from "../lib/router";
 import "../styles/social.css";
 
 function fmtBytes(n: number): string {

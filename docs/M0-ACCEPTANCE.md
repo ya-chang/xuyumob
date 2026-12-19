@@ -32,7 +32,7 @@
 | 4 | 键盘不遮挡底栏 + 三档截图 | ✅ 通过 | 360/390/412dp 均无横滚（doc==innerWidth）、0 截断、触控 8/8 ≥44px；键盘态 tabbar display:none、/chat composer padding-bottom 8→308px 避让；截图见 `docs/evidence/screens/`（shell-360/390/412 + shell-390-keyboard） |
 | 5 | SQLite 建表/FTS/事务/迁移测试 | ✅ 通过 | `cargo test -p xuyu-engine` **12 passed**（含建表、FTS5 搜索、事务回滚、迁移前快照、迁移链） |
 | 6 | Key 存取测试 + DB/日志无明文 | ✅ 通过 | keystore 测试 6 项通过（存取删、密文不含明文、篡改拒绝、路径穿越拦截、掩码输出、DB 与日志断言无明文）；壳层另有 2 测试（日志脱敏 sk- 密钥） |
-| 7 | 双包 + 正式签名指纹 + versionCode 递增 | ✅ 通过 | arm64 **4.52MB** + universal **8.79MB**；v3 签名，证书 SHA-256 `90BA7AB7BE76EA4E8B552F5EEF49497078B37245F84C65D176E76A8A56B27B83`（DN: CN=Xuyu, OU=Mobile, O=Xuyu, L=Hangzhou, ST=Zhejiang, C=CN）；bump 1000000→1000001 重打后 aapt2 读到 versionCode='1000001'，验证后回滚首发并 `version.mjs check` 通过 |
+| 7 | 双包 + 正式签名指纹 + versionCode 递增 | ✅ 通过 | arm64 **4.52MB** + universal **8.79MB**；v3 签名，证书 SHA-256 定案指纹 `1316D13FAAC12A78B4F384714134A46ECC79F0BC32458BAD11B7F52AB36C6F98`（DN: CN=Xuyu, OU=Mobile, O=Xuyu, L=Hangzhou, ST=Zhejiang, C=CN）；⚠️ 本表早期誊抄值 `90BA7AB7…` 作废（M3 审计②复核定案）；bump 1000000→1000001 重打后 aapt2 读到 versionCode='1000001'，验证后回滚首发并 `version.mjs check` 通过 |
 | 8 | 桌面 cargo test + vitest 全绿 | ✅ 通过（cargo 需链接参数，见问题 6） | moli-min `cargo test` **170 passed / 0 failed**（lib 133 + audit_optimize 3 + commands_contract 16 + concurrency_contract 6 + engine_contract 12）；`npm test`（vitest）**56 files / 339 passed**，退出码 0 |
 
 补充：xuyumob 自身测试全绿——引擎 12、壳 2、前端 vitest 17（路由 10 + 壳 7）、`ui-audit.mjs` passed=true、`version.mjs check` 通过。

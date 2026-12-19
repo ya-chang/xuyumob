@@ -1,0 +1,61 @@
+{
+  "generatedAt": "2026-12-19T12:33:04.147Z",
+  "note": "M4 构造 mock 数据驱动的 UI 审计截图（非业务实测数据）",
+  "pages": {
+    "p13-backup-360": {
+      "hasHScroll": false,
+      "innerWidth": 360,
+      "docScrollWidth": 360,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "数据备份"
+      ]
+    },
+    "p13-backup-390": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "数据备份"
+      ]
+    },
+    "p13-backup-412": {
+      "hasHScroll": false,
+      "innerWidth": 412,
+      "docScrollWidth": 412,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "数据备份"
+      ]
+    },
+    "p13-backup-390-dark": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "数据备份"
+      ]
+    }
+  },
+  "flows": {
+    "p13ExportResultCard": true,
+    "p13SectionsDefaultAllChecked": [
+      true,
+      true,
+      true,
+      true
+    ],
+    "p15Available": true,
+    "p15Verified": true,
+    "p15InstallMsg": "签名与哈希双重校验通过，已调起系统安装器"
+  },
+  "consoleErrors": [],
+  "failures": [],
+  "passed": true
+}
