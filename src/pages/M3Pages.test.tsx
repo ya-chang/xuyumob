@@ -15,6 +15,7 @@ import { initRouter, resetRouterForTests } from "../lib/router";
 vi.mock("../lib/api", () => {
   const ok = (value: unknown) => vi.fn(() => Promise.resolve(value));
   return ({
+  logTail: ok(""),
   SETTING_KEYS: {
     showThinking: "chat.show_thinking",
     showTokenUsage: "chat.show_token_usage",

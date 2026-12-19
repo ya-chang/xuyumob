@@ -206,3 +206,13 @@ pub fn log_line(state: State<'_, AppState>, level: String, message: String) -> R
     };
     append_log(Path::new(&state.log_dir), level, &message).map_err(|e| e.to_string())
 }
+
+/// 读取最近 N 行本地日志（诊断导出用；日志写入时已脱敏，不含 Key/聊天内容）。
+#[tauri::command]
+pub fn log_tail(state: State<'_, AppState>, max_lines: usize) -> Result<String, String> {
+    let path = Path::new(&state.log_dir).join("app.log");
+    let content = std::fs::read_to_string(&path).unwrap_or_default();
+    let lines: Vec<&str> = content.lines().collect();
+    let start = lines.len().saturating_sub(max_lines.min(200));
+    Ok(lines[start..].join("\n"))
+}

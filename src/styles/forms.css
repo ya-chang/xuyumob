@@ -694,3 +694,32 @@ button.switch-row--link {
   background: var(--color-skeleton-soft);
   color: var(--color-tab-inactive);
 }
+
+/* 全局错误边界（M5 异常兜底）：不白屏，紧凑卡片可恢复 */
+.error-boundary {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100%;
+  padding: var(--space-5);
+}
+.error-boundary__card {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-5);
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  text-align: center;
+  max-width: 320px;
+}
+.error-boundary__title {
+  font-size: var(--font-md);
+  font-weight: var(--font-weight-medium);
+  color: var(--color-text);
+}
+.error-boundary__hint {
+  font-size: var(--font-sm);
+  color: var(--color-text-2);
+}

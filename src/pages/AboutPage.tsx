@@ -7,7 +7,7 @@ import { useEffect, useState } from "react";
 import type { ReactElement } from "react";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
-import { appInfo, updateApi, type AppInfoView } from "../lib/api";
+import { appInfo, logTail, updateApi, type AppInfoView } from "../lib/api";
 import { goBack, type TabKey } from "../lib/router";
 import "../styles/social.css";
 
@@ -47,14 +47,15 @@ type UpdateState =
   | { phase: "verified"; path: string }
   | { phase: "rejected"; message: string };
 
-function buildDiagnostic(info: AppInfoView | null): string {
+function buildDiagnostic(info: AppInfoView | null, logTailText: string): string {
   return [
     `絮语 Xuyu ${info?.version ?? __APP_VERSION__} (${info?.versionCode ?? "未知"})`,
     `构建日期 ${__BUILD_DATE__} / 数据格式 v${info?.dataFormatVersion ?? "?"}（schema ${info?.schemaVersion ?? "?"}）`,
     `平台 Android（WebView ${navigator.userAgent.includes("Android") ? "arm64" : "desktop"}）`,
     `屏幕 ${window.screen.width}x${window.screen.height} @${window.devicePixelRatio}`,
     `语言 ${navigator.language}`,
-    "说明：本诊断信息仅含版本与运行环境，不含聊天记录、人设内容与 API Key。",
+    "说明：本诊断信息仅含版本、运行环境与最近日志（写入时已脱敏），不含聊天记录、人设内容与 API Key。",
+    ...(logTailText ? ["— 最近日志 —", logTailText] : []),
   ].join("\n");
 }
 
@@ -63,6 +64,7 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
   const [copied, setCopied] = useState(false);
   const [info, setInfo] = useState<AppInfoView | null>(null);
   const [diagOpen, setDiagOpen] = useState(false);
+  const [diagLog, setDiagLog] = useState("");
 
   // M4 审计②：版本/构建/数据格式版本由 Rust 构建注入读取，禁手写常量。
   useEffect(() => {
@@ -236,7 +238,12 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
             type="button"
             className="ghost-button"
             data-testid="p15-copy-diag"
-            onClick={() => setDiagOpen(true)}
+            onClick={() => {
+              void logTail()
+                .then((t) => setDiagLog(t))
+                .catch(() => setDiagLog(""));
+              setDiagOpen(true);
+            }}
           >
             复制诊断信息（不含聊天/人设/Key）
           </button>
@@ -255,7 +262,7 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
             <h2 className="sheet__title">诊断信息预览</h2>
             <p className="placeholder-note">以下内容将复制到剪贴板（不含聊天/人设/Key）：</p>
             <pre className="diag-preview" data-testid="p15-diag-preview">
-              {buildDiagnostic(info)}
+              {buildDiagnostic(info, diagLog)}
             </pre>
             <div className="form-actions">
               <button type="button" className="ghost-button" onClick={() => setDiagOpen(false)}>
@@ -266,7 +273,7 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
                 className="primary-button"
                 data-testid="p15-diag-confirm"
                 onClick={async () => {
-                  await navigator.clipboard.writeText(buildDiagnostic(info)).catch(() => undefined);
+                  await navigator.clipboard.writeText(buildDiagnostic(info, diagLog)).catch(() => undefined);
                   setDiagOpen(false);
                   setCopied(true);
                   setTimeout(() => setCopied(false), 2000);

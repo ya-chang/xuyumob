@@ -33,6 +33,7 @@ pub fn run() {
             commands::keystore_get,
             commands::keystore_delete,
             commands::log_line,
+            commands::log_tail,
             commands::system_insets,
             commands::system_set_appearance,
             commands::theme_bg_save,

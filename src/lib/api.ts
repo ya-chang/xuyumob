@@ -664,6 +664,8 @@ export interface AppInfoView {
 }
 
 export const appInfo = () => invoke<AppInfoView>("app_info");
+/** 最近 N 行本地日志（诊断导出用；Rust 侧已脱敏，不含 Key/聊天内容）。 */
+export const logTail = (maxLines = 40) => invoke<string>("log_tail", { maxLines });
 
 /** M4 审计④ P10：系统栏外观 / 聊天背景文件存储。 */
 export const systemSetAppearance = (dark: boolean) =>

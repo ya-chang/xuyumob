@@ -25,11 +25,27 @@ vi.mock("../lib/api", () => ({
   socialApi: socialApiMock,
   onChatEvent: () => Promise.resolve(() => undefined),
   roughTokens: (s: string) => Math.ceil(s.length / 2),
+  SETTING_KEYS: {
+    showTokenUsage: "chat.show_token_usage",
+    showThinking: "chat.show_thinking",
+    showContextBar: "chat.show_context_bar",
+    enterSend: "chat.enter_send",
+    splitPace: "chat.split_pace",
+    notifyEnabled: "notify.enabled",
+    notifyQuietStart: "notify.quiet_start",
+    notifyQuietEnd: "notify.quiet_end",
+    notifySound: "notify.sound",
+    ttsRate: "tts.rate",
+    lockEnabled: "lock.enabled",
+    lockTiming: "lock.timing",
+    language: "app.language",
+  },
   api: {
     friendGet: vi.fn().mockResolvedValue({
       full: { name: "小雨", avatarPath: null, schedule: { start: "23:00", end: "07:00" } },
     }),
     settingSet: vi.fn().mockResolvedValue(undefined),
+    settingGet: vi.fn().mockResolvedValue(null),
   },
 }));
 
@@ -90,7 +106,17 @@ describe("ChatPage", () => {
     vi.clearAllMocks();
   });
 
-  it("上下文条：首轮显示「发送后显示」，窗口口径标注（审计⑦：真实 usage 口径）", async () => {
+  it("上下文条：默认关（M5），开启偏好后首轮显示「发送后显示」（审计⑦：真实 usage 口径）", async () => {
+    const { api } = await import("../lib/api");
+    // M5：上下文预算横幅默认关闭（P14 开关真实生效）
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    await waitFor(() => expect(screen.getByTestId("chat-input")).toBeTruthy());
+    expect(screen.queryByTestId("chat-context-bar")).toBeNull();
+    cleanup();
+    // 开启偏好后显示
+    (api.settingGet as ReturnType<typeof vi.fn>).mockImplementation((key: string) =>
+      Promise.resolve(key === "chat.show_context_bar" ? "1" : null),
+    );
     render(<ChatPage parentTab="messages" friendId="f1" />);
     await waitFor(() => expect(screen.getByTestId("chat-context-bar")).toBeTruthy());
     const bar = screen.getByTestId("chat-context-bar");

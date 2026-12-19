@@ -174,7 +174,8 @@ describe("P12 模型服务页", () => {
     expect(check.checked).toBe(false);
 
     await userEvent.click(screen.getByTestId("p12-editor-cancel"));
-    // Token 预算区：修改并保存
+    // Token 预算区（M5 一屏原则：默认折叠，先展开再操作）
+    await userEvent.click(screen.getByTestId("p12-budget-fold").querySelector("button") as HTMLElement);
     await userEvent.type(screen.getByTestId("p12-budget-max-output"), "0");
     await userEvent.click(screen.getByTestId("p12-budget-save"));
     await waitFor(() => expect(mocks.settingSet).toHaveBeenCalled());
