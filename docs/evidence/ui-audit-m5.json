@@ -1,0 +1,430 @@
+{
+  "generatedAt": "2026-12-19T17:23:39.473Z",
+  "note": "M5 构造 mock 数据驱动的全 15 页 UI 审计（非业务实测数据）",
+  "pages": {
+    "p01-messages-390-light": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "消息"
+      ],
+      "fontScale": "15px"
+    },
+    "p02-contacts-390-light": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "通讯录"
+      ],
+      "fontScale": "15px"
+    },
+    "p03-moments-390-light": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "动态"
+      ],
+      "fontScale": "15px"
+    },
+    "p04-me-390-light": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "我的"
+      ],
+      "fontScale": "15px"
+    },
+    "p05-chat-390-light": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [],
+      "fontScale": "15px"
+    },
+    "p06-friend-detail-390-light": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "朋友详情"
+      ],
+      "fontScale": "15px"
+    },
+    "p07-friend-edit-390-light": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "编辑朋友"
+      ],
+      "fontScale": "15px"
+    },
+    "p08-friend-new-390-light": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "新建朋友"
+      ],
+      "fontScale": "15px"
+    },
+    "p09-moment-detail-390-light": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "动态详情"
+      ],
+      "fontScale": "15px"
+    },
+    "p09p-moment-publish-390-light": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "发布动态"
+      ],
+      "fontScale": "15px"
+    },
+    "p10-appearance-390-light": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "主题外观"
+      ],
+      "fontScale": "15px"
+    },
+    "p11-plugins-390-light": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "插件中心"
+      ],
+      "fontScale": "15px"
+    },
+    "p12-model-service-390-light": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "模型服务"
+      ],
+      "fontScale": "15px"
+    },
+    "p13-backup-390-light": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "数据备份"
+      ],
+      "fontScale": "15px"
+    },
+    "p14-settings-390-light": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "设置"
+      ],
+      "fontScale": "15px"
+    },
+    "p15-about-390-light": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "关于絮语"
+      ],
+      "fontScale": "15px"
+    },
+    "p01-messages-390-dark": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "消息"
+      ],
+      "fontScale": "15px"
+    },
+    "p02-contacts-390-dark": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "通讯录"
+      ],
+      "fontScale": "15px"
+    },
+    "p03-moments-390-dark": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "动态"
+      ],
+      "fontScale": "15px"
+    },
+    "p04-me-390-dark": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "我的"
+      ],
+      "fontScale": "15px"
+    },
+    "p05-chat-390-dark": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [],
+      "fontScale": "15px"
+    },
+    "p06-friend-detail-390-dark": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "朋友详情"
+      ],
+      "fontScale": "15px"
+    },
+    "p07-friend-edit-390-dark": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "编辑朋友"
+      ],
+      "fontScale": "15px"
+    },
+    "p08-friend-new-390-dark": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "新建朋友"
+      ],
+      "fontScale": "15px"
+    },
+    "p09-moment-detail-390-dark": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "动态详情"
+      ],
+      "fontScale": "15px"
+    },
+    "p09p-moment-publish-390-dark": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "发布动态"
+      ],
+      "fontScale": "15px"
+    },
+    "p10-appearance-390-dark": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "主题外观"
+      ],
+      "fontScale": "15px"
+    },
+    "p11-plugins-390-dark": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "插件中心"
+      ],
+      "fontScale": "15px"
+    },
+    "p12-model-service-390-dark": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "模型服务"
+      ],
+      "fontScale": "15px"
+    },
+    "p13-backup-390-dark": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "数据备份"
+      ],
+      "fontScale": "15px"
+    },
+    "p14-settings-390-dark": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "设置"
+      ],
+      "fontScale": "15px"
+    },
+    "p15-about-390-dark": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "关于絮语"
+      ],
+      "fontScale": "15px"
+    },
+    "p01-messages-360": {
+      "hasHScroll": false,
+      "innerWidth": 360,
+      "docScrollWidth": 360,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "消息"
+      ],
+      "fontScale": "15px"
+    },
+    "p05-chat-360": {
+      "hasHScroll": false,
+      "innerWidth": 360,
+      "docScrollWidth": 360,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [],
+      "fontScale": "15px"
+    },
+    "p12-model-service-360": {
+      "hasHScroll": false,
+      "innerWidth": 360,
+      "docScrollWidth": 360,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "模型服务"
+      ],
+      "fontScale": "15px"
+    },
+    "p01-messages-412": {
+      "hasHScroll": false,
+      "innerWidth": 412,
+      "docScrollWidth": 412,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "消息"
+      ],
+      "fontScale": "15px"
+    },
+    "p05-chat-412": {
+      "hasHScroll": false,
+      "innerWidth": 412,
+      "docScrollWidth": 412,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [],
+      "fontScale": "15px"
+    },
+    "p12-model-service-412": {
+      "hasHScroll": false,
+      "innerWidth": 412,
+      "docScrollWidth": 412,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "模型服务"
+      ],
+      "fontScale": "15px"
+    }
+  },
+  "flows": {
+    "p13SectionsDefaultAllChecked": [
+      true,
+      true,
+      true,
+      true
+    ],
+    "p13ExportResultCard": true,
+    "p07PersonaFields": true,
+    "p15Available": true,
+    "p15Verified": true
+  },
+  "failures": [],
+  "passed": true
+}

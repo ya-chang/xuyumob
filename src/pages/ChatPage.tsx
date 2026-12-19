@@ -126,7 +126,7 @@ export interface ChatPrefs {
 export const DEFAULT_CHAT_PREFS: ChatPrefs = {
   enterSend: true,
   splitPace: "normal",
-  showContextBar: true,
+  showContextBar: false, // M5：上下文预算横幅默认关（P14 可开）
   ttsRate: 1,
   notifyEnabled: true,
   notifySound: true,
@@ -175,12 +175,14 @@ function MessageBubble({
   bubble,
   showThinking,
   isGroupLast,
+  timeShown,
   onLongPress,
   onRetry,
 }: {
   bubble: Bubble;
   showThinking: boolean;
   isGroupLast: boolean;
+  timeShown: boolean;
   onLongPress: (row: ChatMessageRow) => void;
   onRetry: (row: ChatMessageRow) => void;
 }): ReactElement {
@@ -248,7 +250,7 @@ function MessageBubble({
           ))
         )}
         <div className="msg-meta">
-          <span className="msg-time">{fmtTime(row.createdAt)}</span>
+          {isGroupLast && !timeShown ? <span className="msg-time">{fmtTime(row.createdAt)}</span> : null}
           {row.status === "stopped" ? (
             <span className="msg-stopped" data-testid={`stopped-${row.id}`}>
               已停止
@@ -426,7 +428,7 @@ export function ChatPage({
           await Promise.all([
             g(SETTING_KEYS.enterSend, "1"),
             g(SETTING_KEYS.splitPace, "normal"),
-            g(SETTING_KEYS.showContextBar, "1"),
+            g(SETTING_KEYS.showContextBar, "0"), // M5：上下文预算横幅默认关
             g(SETTING_KEYS.ttsRate, "1"),
             g(SETTING_KEYS.notifyEnabled, "1"),
             g(SETTING_KEYS.notifySound, "1"),
@@ -811,6 +813,7 @@ export function ChatPage({
                 bubble={{ ...b, friendAvatar: init.avatar }}
                 showThinking={showThinkingOn}
                 isGroupLast={isGroupLast(bubbles, i)}
+                timeShown={showTime}
                 onLongPress={(row) => setMenuFor(row)}
                 onRetry={(row) => void retry(row)}
               />

@@ -5,7 +5,7 @@
   flex-direction: column;
   height: 100%;
   min-height: 0;
-  background: var(--bg, #f6f7fb);
+  background: var(--color-bg);
 }
 
 .chat-topbar {
@@ -14,8 +14,8 @@
   gap: 8px;
   padding: 10px 12px;
   padding-top: max(10px, env(safe-area-inset-top));
-  background: var(--color-header-bg, var(--surface, #fff));
-  border-bottom: 1px solid var(--line, rgba(0, 0, 0, 0.06));
+  background: var(--color-header-bg, var(--color-surface));
+  border-bottom: 1px solid var(--color-border);
 }
 
 .chat-topbar__title {
@@ -71,7 +71,7 @@
   padding: 6px 14px;
   font-size: 12px;
   color: var(--text-2, #6b7280);
-  background: color-mix(in srgb, var(--surface, #fff) 55%, transparent);
+  background: color-mix(in srgb, var(--color-surface) 55%, transparent);
 }
 
 .context-bar__value--warn {
@@ -120,8 +120,8 @@
 }
 
 .bubble--assistant {
-  background: var(--color-surface, var(--surface, #fff));
-  border: 1px solid var(--line, rgba(0, 0, 0, 0.05));
+  background: var(--color-surface, var(--color-surface));
+  border: 1px solid var(--color-border);
   border-bottom-left-radius: 6px;
 }
 
@@ -178,7 +178,7 @@
   padding: 6px 14px;
   font-size: 12px;
   color: var(--text-2, #6b7280);
-  border-top: 1px solid var(--line, rgba(0, 0, 0, 0.06));
+  border-top: 1px solid var(--color-border);
 }
 
 .composer {
@@ -186,8 +186,8 @@
   align-items: flex-end;
   gap: 8px;
   padding: 10px 12px calc(10px + var(--keyboard-inset, 0px) + env(safe-area-inset-bottom));
-  background: var(--color-tabbar-bg, var(--surface, #fff));
-  border-top: 1px solid var(--line, rgba(0, 0, 0, 0.06));
+  background: var(--color-tabbar-bg, var(--color-surface));
+  border-top: 1px solid var(--color-border);
 }
 
 .composer__input {
@@ -196,10 +196,10 @@
   max-height: 120px;
   resize: none;
   border-radius: var(--radius-lg, 20px);
-  border: 1px solid var(--line, rgba(0, 0, 0, 0.1));
+  border: 1px solid var(--color-border);
   padding: 9px 14px;
   font-size: 15px;
-  background: var(--surface, #fff);
+  background: var(--color-surface);
   outline: none;
 }
 
@@ -231,7 +231,7 @@
 
 .sheet__panel {
   width: 100%;
-  background: var(--surface, #fff);
+  background: var(--color-surface);
   border-radius: var(--radius-lg, 18px) var(--radius-lg, 18px) 0 0;
   padding: 14px 16px calc(14px + env(safe-area-inset-bottom));
   display: flex;
@@ -250,7 +250,7 @@
   font-size: 15px;
   background: none;
   border: none;
-  border-bottom: 1px solid var(--line, rgba(0, 0, 0, 0.05));
+  border-bottom: 1px solid var(--color-border);
 }
 .sheet__item--danger {
   color: #dc2626;
@@ -314,7 +314,7 @@
 
 /* M3 审计⑨：搜索定位高亮 */
 .msg-anchored {
-  outline: 2px solid var(--accent, #6c8cff);
+  outline: 2px solid var(--color-accent);
   border-radius: var(--radius-md, 12px);
   transition: outline-color 1.2s ease;
 }

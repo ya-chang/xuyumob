@@ -122,7 +122,7 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
         </div>
 
         <h3 className="section-title">圆滑程度</h3>
-        <label className="form-field">
+        <label className="slider-row">
           <input
             type="range"
             min={0}
@@ -132,11 +132,11 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
             data-testid="p10-smooth"
             onChange={(e) => update({ smooth: Number(e.target.value) })}
           />
-          <span className="form-label">{cfg.smooth}%</span>
+          <span className="slider-row__value">{cfg.smooth}%</span>
         </label>
 
         <h3 className="section-title">字号</h3>
-        <label className="form-field">
+        <label className="slider-row">
           <input
             type="range"
             min={85}
@@ -147,8 +147,9 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
             data-testid="p10-font"
             onChange={(e) => update({ fontScale: Number(e.target.value) })}
           />
-          <span className="form-label">{cfg.fontScale}%（在系统字号之上叠加缩放）</span>
+          <span className="slider-row__value">{cfg.fontScale}%</span>
         </label>
+        <p className="hint-line">在系统字号之上叠加缩放。</p>
 
         <h3 className="section-title">聊天背景</h3>
         <div className="notice-card" data-testid="p10-chatbg-global">

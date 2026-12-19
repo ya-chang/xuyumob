@@ -1,6 +1,7 @@
 // P12 模型服务页（S2 2L：N1A N2A N3A N4A N5B N6A N7A）。
 // 打开页面零请求零 Token：只读本地 DB（服务商/设置），测试连接是用户主动动作。
 import { useCallback, useEffect, useMemo, useState } from "react";
+import { FoldSection } from "../components/FoldSection";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
 import { PROVIDER_PRESETS, presetById, type ProviderPreset } from "../data/providerPresets";
@@ -377,6 +378,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
         ) : null}
 
         {state === "ready" ? (
+          <FoldSection title="Token 预算与摘要" testId="p12-budget-fold">
           <section className="budget-card" data-testid="p12-budget">
             <h2 className="section-title">Token 预算</h2>
             <label className="field">
@@ -446,6 +448,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
             </button>
             {budgetSaved ? <p className="form-ok" data-testid="p12-budget-saved">已保存</p> : null}
           </section>
+          </FoldSection>
         ) : null}
       </div>
 

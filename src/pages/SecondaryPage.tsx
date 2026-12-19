@@ -17,7 +17,7 @@ import { SettingsPage } from "./SettingsPage";
 type SecondaryRoute = Extract<Route, { kind: "secondary" }>;
 
 const PLACEHOLDER_DESC: Record<string, string> = {
-  P13: "数据备份：导出、恢复与快照回滚目标 M4。",
+  P13: "数据备份：导出、恢复与快照回滚。",
 };
 
 interface SecondaryPageProps {

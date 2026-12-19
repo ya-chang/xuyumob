@@ -48,6 +48,49 @@ class LockPlugin(private val activity: Activity) : Plugin(activity) {
     private var leftBackground = false
     private var prompting = false
 
+    // ---- 全屏锁屏遮罩（M5-0.2）：验证成功才撤，取消/失败保持遮罩 ----
+    private var overlay: android.view.View? = null
+
+    private fun showOverlay() {
+        if (overlay != null) return
+        val root = android.widget.LinearLayout(activity)
+        root.orientation = android.widget.LinearLayout.VERTICAL
+        root.gravity = android.view.Gravity.CENTER
+        root.setBackgroundColor(0xF2101014.toInt())
+        root.isClickable = true
+        root.isFocusable = true
+        val title = android.widget.TextView(activity)
+        title.text = "絮语已锁定"
+        title.setTextColor(0xFFFFFFFF.toInt())
+        title.textSize = 20f
+        val hint = android.widget.TextView(activity)
+        hint.text = "验证身份后继续使用"
+        hint.setTextColor(0xB3FFFFFF.toInt())
+        hint.textSize = 14f
+        hint.setPadding(0, 16, 0, 48)
+        val btn = android.widget.TextView(activity)
+        btn.text = "验证身份解锁"
+        btn.setTextColor(0xFFFFFFFF.toInt())
+        btn.textSize = 16f
+        btn.setPadding(64, 32, 64, 32)
+        root.addView(title)
+        root.addView(hint)
+        root.addView(btn)
+        // 点遮罩任意处重新弹出验证（取消后 prompt 不能自动重弹，需用户点击）
+        root.setOnClickListener { showLock("解锁絮语") }
+        val lp = android.view.ViewGroup.LayoutParams(
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT,
+            android.view.ViewGroup.LayoutParams.MATCH_PARENT
+        )
+        activity.addContentView(root, lp)
+        overlay = root
+    }
+
+    private fun removeOverlay() {
+        overlay?.let { v -> (v.parent as? android.view.ViewGroup)?.removeView(v) }
+        overlay = null
+    }
+
     private fun config(): Pair<Boolean, String> {
         val enabled = prefs.getBoolean("enabled", false)
         val timing = prefs.getString("timing", TIMING_COLD) ?: TIMING_COLD
@@ -82,10 +125,11 @@ class LockPlugin(private val activity: Activity) : Plugin(activity) {
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                     prompting = false
+                    removeOverlay() // M5-0.2：验证成功才撤遮罩
                 }
 
                 override fun onAuthenticationError(errorCode: Int, errString: CharSequence) {
-                    // 用户取消/暂不验证：保持锁定状态，下次 onStart 再弹（不放行）。
+                    // 用户取消/暂不验证：遮罩保持，内容不可见；点击遮罩重新验证。
                     prompting = false
                 }
 
@@ -108,6 +152,7 @@ class LockPlugin(private val activity: Activity) : Plugin(activity) {
         }
         resumedOnce = true
         if (needLock) {
+            showOverlay() // M5-0.2：先盖遮罩再弹验证，弹窗取消/失败期间内容不可见
             showLock(if (timing == TIMING_BACKGROUND) "返回絮语，验证身份继续" else "解锁絮语")
         }
     }
@@ -143,6 +188,7 @@ class LockPlugin(private val activity: Activity) : Plugin(activity) {
         if (!args.enabled) {
             resumedOnce = true // 关闭后不再触发自动锁
             leftBackground = false
+            removeOverlay()
         } else {
             resumedOnce = false // 开启后下次 onStart 按 timing 触发
             leftBackground = false
@@ -180,6 +226,7 @@ class LockPlugin(private val activity: Activity) : Plugin(activity) {
             ContextCompat.getMainExecutor(activity),
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    removeOverlay() // 主动验证成功同样撤遮罩
                     val ret = JSObject()
                     ret.put("ok", true)
                     invoke.resolve(ret)

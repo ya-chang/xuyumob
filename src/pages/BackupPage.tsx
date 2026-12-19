@@ -232,7 +232,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
           ))}
         </div>
         <p className="placeholder-note" data-testid="p13-nokey-note">
-          API Key 永不进备份（O4B）：服务商地址与模型配置会随备份导出，恢复后请在「模型服务」重填 Key。
+          API Key 永不进备份：服务商地址与模型配置会随备份导出，恢复后请在「模型服务」重填 Key。
         </p>
         <div className="form-actions">
           <button
@@ -419,7 +419,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
           </div>
         ) : null}
         <p className="placeholder-note" data-testid="p13-obl-note">
-          说明：按确认范围（O7B），本页不含存储占用/缓存清理功能。
+          说明：本页不含存储占用/缓存清理功能。
         </p>
       </div>
 
@@ -451,7 +451,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
             </ul>
             {preview.view.providersNeedKey > 0 ? (
               <p className="form-error" data-testid="p13-preview-keynote">
-                备份不含 API Key（O4B）：导入后 {preview.view.providersNeedKey} 个服务商需重填 Key。
+                备份不含 API Key：导入后 {preview.view.providersNeedKey} 个服务商需重填 Key。
               </p>
             ) : null}
             <p className="placeholder-note">导入前会自动为当前数据留快照，失败不动现有数据，可回滚。</p>

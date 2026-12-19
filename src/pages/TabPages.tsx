@@ -842,7 +842,7 @@ function ContactsTab() {
           <>
             {/* M4 审计⑥：拼音索引口径明示——姓氏映射表覆盖常见姓氏，未收录字降级归 # */}
             <p className="field-note" data-testid="contacts-pinyin-note">
-              分组按名字首字拼音（姓氏优先）；未收录的罕见字会归入「#」组。
+              按名称首字母排序；未收录的字会归入「#」组。
             </p>
             {groups.map(([group, list]) => (
             <section key={group} className="contact-group" data-testid={`contact-group-${group}`}>
@@ -1308,7 +1308,7 @@ const ME_ENTRIES: ReadonlyArray<{
   { path: "/appearance", pageId: "P10", title: "主题外观", icon: "palette" },
   { path: "/plugins", pageId: "P11", title: "插件中心", icon: "puzzle" },
   { path: "/model-service", pageId: "P12", title: "模型服务", icon: "server" },
-  { path: "/backup", pageId: "P13", title: "数据备份", icon: "database", badge: "M4" },
+  { path: "/backup", pageId: "P13", title: "数据备份", icon: "database", badge: "" },
   { path: "/settings", pageId: "P14", title: "设置", icon: "settings" },
   { path: "/about", pageId: "P15", title: "关于", icon: "info" },
 ];

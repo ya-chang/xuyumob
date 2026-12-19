@@ -143,7 +143,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
             <Icon name="folder-open" size={20} />
             <span className="provider-row__text">
               <span className="provider-row__name">导入角色卡</span>
-              <span className="provider-row__meta">支持 V2 JSON / PNG（chara 数据块）· 先预览再确认</span>
+              <span className="provider-row__meta">支持 V2 JSON / PNG 角色卡 · 先预览再确认</span>
             </span>
             <Icon name="chevron-right" size={18} className="entry-row__chevron" />
           </button>
@@ -195,8 +195,6 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
             </button>
           ))}
         </div>
-        <p className="hint-line">模板点选后进入编辑页预填可改；手动保存，返回有未保存拦截。没有「AI 一句话生成朋友」。</p>
-        <p className="hint-line">注：从其他 App 分享打开角色卡属 M4 范围，M1 仅应用内选文件。</p>
       </div>
 
       {importing ? <div className="saving-tip" data-testid="p08-importing">解析角色卡中…</div> : null}

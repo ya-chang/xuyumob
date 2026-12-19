@@ -63,7 +63,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
           {[
             ["/appearance", "palette", "主题外观", "深色 / 强调色 / 圆滑 / 字号 / 聊天背景"],
             ["/model-service", "server", "模型服务", "服务商、模型与 Token 预算"],
-            ["/backup", "database", "数据备份", "导出与恢复（M4）"],
+            ["/backup", "database", "数据备份", "导出与恢复"],
           ].map(([path, icon, title, meta]) => (
             <button key={path} type="button" className="provider-row" onClick={() => navigate(path)}>
               <Icon name={icon as never} size={20} />

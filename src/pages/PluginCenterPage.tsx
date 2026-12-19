@@ -298,7 +298,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
           <Icon name="search" size={18} />
           <input
             className="search-bar__input"
-            placeholder="搜索插件（本地已装 + 市场）"
+            placeholder="搜索插件"
             value={search}
             data-testid="p11-search"
             onChange={(e) => setSearch(e.target.value)}
@@ -352,8 +352,8 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
           visibleInstalled.length > 0 ? (
             <>
               {tab === "all" ? (
-                <h3 className="section-title">
-                  已安装
+                <h3 className="section-title section-title--row">
+                  <span>已安装</span>
                   <button
                     type="button"
                     className="ghost-button ghost-button--sm"
@@ -427,10 +427,18 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
 
         {tab !== "installed" ? (
           <>
-            <h3 className="section-title">
-              官方市场
-              <span className="field-note">
-                {marketAt ? `（${new Date(marketAt).toLocaleString()} · ${marketSource ?? ""}）` : ""}
+            <h3 className="section-title section-title--row">
+              <span>官方市场</span>
+              <span className="hint-line">
+                {marketAt
+                  ? `更新于 ${new Date(marketAt).toLocaleDateString()} · 源：${(() => {
+                      try {
+                        return marketSource ? new URL(marketSource).hostname : "未知";
+                      } catch {
+                        return "未知";
+                      }
+                    })()}`
+                  : ""}
               </span>
             </h3>
             {visibleMarket.length === 0 && !marketError ? (

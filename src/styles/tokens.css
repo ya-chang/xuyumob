@@ -43,14 +43,14 @@
   --radius-smooth: 14px;
   --radius-tabbar: 0px;
 
-  /* ---- 字体与字号 ---- */
+  /* ---- 字体与字号（M5 字阶：大标题 28 / 页标题 20 / 正文 15-16 / 次要 13 / 说明 12）---- */
   --font-family: system-ui, -apple-system, "PingFang SC", "HarmonyOS Sans SC", "Noto Sans SC",
     "Microsoft YaHei", sans-serif;
-  --font-xs: 11px;
+  --font-xs: 12px;
   --font-sm: 13px;
   --font-md: 15px;
-  --font-lg: 17px;
-  --font-title: 22px;
+  --font-lg: 16px;
+  --font-title: 20px;
   --font-xl: 28px;
   --font-weight-regular: 400;
   --font-weight-medium: 500;

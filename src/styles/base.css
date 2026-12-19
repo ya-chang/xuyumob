@@ -42,6 +42,7 @@ a {
   font: inherit;
   color: inherit;
   touch-action: manipulation;
+  text-decoration: none;
 }
 
 button {

@@ -146,6 +146,10 @@
   gap: var(--space-3);
   padding: var(--space-3) var(--page-padding) calc(var(--space-6) + var(--keyboard-inset));
 }
+/* M5：滚动区子项不参与 flex 压缩（内容超出应滚动而非把卡片压成 0 高不可见） */
+.page-scroll > * {
+  flex-shrink: 0;
+}
 
 /* ============ 搜索占位框 ============ */
 .search-placeholder {
@@ -227,11 +231,18 @@
 
 /* ============ 入口行 / 入口列表 ============ */
 .entry-list {
-  display: flex;
-  flex-direction: column;
+  display: block;
   border-radius: var(--radius-md);
   background: var(--color-surface);
   overflow: hidden;
+}
+/* M5：列表内相邻行分隔线（block 布局，修 flex 容器高度塌陷导致整组不可见）；行满宽 */
+.entry-list > * {
+  width: 100%;
+  box-sizing: border-box;
+}
+.entry-list > * + * {
+  border-top: 1px solid var(--color-border);
 }
 
 .entry-list .entry-row {
