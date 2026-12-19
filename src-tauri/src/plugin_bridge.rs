@@ -75,6 +75,7 @@ pub fn plugin_theme_variables(
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct RegistryResult {
     /// 实际成功的源（三源降级后）。
     pub source_url: String,

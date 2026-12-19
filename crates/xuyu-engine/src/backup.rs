@@ -31,8 +31,9 @@ fn err(msg: impl Into<String>) -> EngineError {
 pub const BACKUP_FORMAT: &str = "xuyu-backup";
 pub const BACKUP_FORMAT_VERSION: i64 = 1;
 
-/// 导出分项勾选（O1B，默认全勾）。
+/// 导出分项勾选（O1B，默认全勾）。字段名以 camelCase 进出前端（M5-0.6 序列化对齐）。
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BackupSections {
     pub friends: bool,
     pub messages: bool,
@@ -52,6 +53,7 @@ impl Default for BackupSections {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BackupPreview {
     pub format: String,
     pub format_version: i64,
@@ -76,6 +78,7 @@ pub enum ImportMode {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct ImportReport {
     pub imported: BTreeMap<String, usize>,
     pub mode: String,

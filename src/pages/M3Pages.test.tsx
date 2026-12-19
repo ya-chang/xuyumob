@@ -61,6 +61,23 @@ vi.mock("../lib/api", () => {
   themeBgRemove: ok(undefined),
   playNotifySound: ok(true),
   inQuietHours: () => false,
+  // M5：检查更新走 Rust 清单链路（M4-C），mock updateApi 而非 fetch
+  updateApi: {
+    check: ok({
+      manifest: {
+        version: "0.9.0",
+        versionCode: 1,
+        apkUrl: "https://xuyu.lxi.be/u.apk",
+        sha256: "ab00000000000000000000000000000000000000000000000000000000000000",
+        minSystem: "Android 8.0",
+        releaseNotes: "",
+      },
+      isNewer: false,
+      manifestSha256: "",
+    }),
+    download: ok({ ok: true }),
+    install: ok({ ok: true }),
+  },
   pluginApi: {
     list: ok([]),
     registryFetch: vi.fn(() => Promise.reject(new Error("网络不可达"))),
@@ -175,18 +192,12 @@ describe("P14 设置（M3 验收4）", () => {
 
 describe("P15 关于（M3 验收5）", () => {
   it("打开页面不自动请求更新（S1B）；仅手动按钮触发", async () => {
-    const fetchSpy = vi.fn(() =>
-      Promise.resolve({
-        ok: true,
-        json: () => Promise.resolve({ version: "0.9.0", versionCode: 1, apkUrl: "https://xuyu.lxi.be/u.apk", sha256: "ab" }),
-      }),
-    );
-    vi.stubGlobal("fetch", fetchSpy);
+    const { updateApi } = await import("../lib/api");
     render(<AboutPage parentTab="me" />);
     await new Promise((r) => setTimeout(r, 30));
-    expect(fetchSpy).not.toHaveBeenCalled();
+    expect(updateApi.check).not.toHaveBeenCalled();
     fireEvent.click(screen.getByTestId("p15-check-update"));
-    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(updateApi.check).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(screen.getByTestId("p15-latest")).toBeTruthy());
   });
 

@@ -24,6 +24,7 @@ const MAX_ENTRIES: usize = 512;
 const THEME_VAR_PREFIXES: [&str; 5] = ["--color-", "--radius-", "--shadow-", "--font-", "--space-"];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct PluginManifest {
     pub id: String,
     pub name: String,
@@ -350,6 +351,7 @@ pub fn uninstall(conn: &rusqlite::Connection, install_root: &Path, id: &str) -> 
 }
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct InstalledPlugin {
     pub id: String,
     pub name: String,

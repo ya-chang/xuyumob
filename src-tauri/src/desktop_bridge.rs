@@ -9,6 +9,7 @@ use xuyu_engine::desktop::{self, DesktopPreview, DroppedFields};
 use crate::state::AppState;
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DesktopExportResult {
     pub b64: String,
     pub file_name: String,
@@ -28,6 +29,7 @@ pub fn desktop_preview(b64: String) -> Result<DesktopPreviewView, String> {
 
 /// 前端预览视图（与 BackupPreviewView 对齐字段命名，便于复用导入对话框）。
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DesktopPreviewView {
     pub format: String,
     pub format_version: i64,

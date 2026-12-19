@@ -152,6 +152,7 @@ pub struct ProviderConfig {
 
 /// 丢字段清单（报告素材）：互通导入时明确丢弃、需重填/不迁移的字段。
 #[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DroppedFields {
     /// CharacterConfig.apiKey / ProviderConfig.apiKey 丢弃数量
     pub api_keys: usize,
@@ -440,6 +441,7 @@ fn layer_of(tau: u8, layer: &str) -> i64 {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct DesktopPreview {
     pub character_count: usize,
     pub message_count: usize,
@@ -537,6 +539,32 @@ pub fn import_desktop(
             )
             .map_err(|e| err(format!("导入朋友失败 {}: {e}", cfg.name)))?;
             imported.insert("friends".to_string(), imported.get("friends").copied().unwrap_or(0) + 1);
+        }
+
+        // 孤儿数据（M5-0.9 真实数据实测发现）：消息/记忆指向已删除的角色时补建占位朋友，
+        // 保证消息与 NMAFC 记忆不丢；占位标记 from=desktop-orphan，用户可自行改名或删除。
+        let known: std::collections::HashSet<&str> =
+            bundle.characters.iter().map(|c| c.id.as_str()).collect();
+        let mut orphan_ids: Vec<String> = bundle
+            .messages
+            .keys()
+            .chain(bundle.memories.keys())
+            .filter(|id| !known.contains(id.as_str()))
+            .cloned()
+            .collect();
+        orphan_ids.sort();
+        orphan_ids.dedup();
+        for id in &orphan_ids {
+            conn.execute(
+                "INSERT INTO friends (id, name, avatar_path, signature, tags, persona, model_binding, created_at, updated_at)
+                 VALUES (?1, '已删除的角色', '', '', '[]', ?2, '{}', ?3, ?3)
+                 ON CONFLICT(id) DO NOTHING",
+                rusqlite::params![id, json_str(&json!({"from": "desktop-orphan"})), now],
+            )
+            .map_err(|e| err(format!("补建占位角色失败 {id}: {e}")))?;
+        }
+        if !orphan_ids.is_empty() {
+            imported.insert("orphan_friends".to_string(), orphan_ids.len());
         }
 
         // messages（RawMessage → messages + conversations）

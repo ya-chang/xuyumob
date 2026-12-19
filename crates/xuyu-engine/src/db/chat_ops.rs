@@ -34,6 +34,7 @@ pub fn ensure_conversation(conn: &Connection, friend_id: &str) -> Result<String>
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct ChatMessageRow {
     pub id: String,
     pub friend_id: String,
@@ -182,6 +183,7 @@ pub fn soft_delete_chat_message(conn: &Connection, friend_id: &str, id: &str) ->
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+#[serde(rename_all = "camelCase")]
 pub struct UsageSummary {
     pub input_tokens: i64,
     pub output_tokens: i64,

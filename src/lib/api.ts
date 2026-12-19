@@ -717,6 +717,8 @@ export interface BackupImportReport {
   mode: string;
   snapshotPath: string | null;
   migratedFrom: number | null;
+  /** M5-0.5：图片/插件文件落盘失败明细（DB 已提交，失败仅资产） */
+  fileErrors: string[];
 }
 
 export interface SnapshotItem {

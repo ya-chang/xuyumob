@@ -217,7 +217,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
             [
               ["friends", "朋友人设（朋友资料、人设、世界书）"],
               ["messages", "聊天记忆（会话、消息、长期记忆、摘要）"],
-              ["momentsImages", "动态图片（动态配图文件）"],
+              ["momentsImages", "动态图片（仅配图文件；动态文字始终随备份恢复）"],
               ["plugins", "插件设置（已装插件与配置）"],
             ] as const
           ).map(([key, label]) => (
@@ -283,6 +283,16 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
               导入完成（{report.mode === "merge" ? "合并" : "覆盖"}）：{Object.entries(report.imported).map(([t, n]) => `${t} ${n}`).join("、")}
               {report.migratedFrom != null ? `；已从旧格式 v${report.migratedFrom} 自动迁移` : ""}
               ；快照已留存，可回滚。
+            </span>
+          </div>
+        ) : null}
+        {report && (report.fileErrors?.length ?? 0) > 0 ? (
+          <div className="notice-card notice-card--warn" data-testid="p13-import-file-errors">
+            <Icon name="alert" size={16} />
+            <span>
+              {report.fileErrors.length} 个文件未能恢复（数据不受影响）：
+              {report.fileErrors.slice(0, 3).join("；")}
+              {report.fileErrors.length > 3 ? " 等" : ""}
             </span>
           </div>
         ) : null}

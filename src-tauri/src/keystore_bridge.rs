@@ -64,6 +64,7 @@ mod android {
     }
 
     #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
     struct PutPayload<'a> {
         #[serde(rename = "keyRef")]
         key_ref: &'a str,
@@ -71,17 +72,20 @@ mod android {
     }
 
     #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
     struct KeyPayload<'a> {
         #[serde(rename = "keyRef")]
         key_ref: &'a str,
     }
 
     #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
     struct GetResponse {
         value: Option<String>,
     }
 
     #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
     struct DeleteResponse {
         deleted: bool,
     }

@@ -1,6 +1,7 @@
 import { useEffect } from "react";
 import { TabBar } from "./components/TabBar";
 import { useKeyboardWatcher } from "./hooks/useKeyboardWatcher";
+import { api, backupApi } from "./lib/api";
 import { TABS, useNav } from "./lib/router";
 import { applyTheme, loadTheme } from "./lib/theme";
 import { SecondaryPage } from "./pages/SecondaryPage";
@@ -25,6 +26,21 @@ export default function App() {
       (window as unknown as { __XUYU_RAF2__?: number }).__XUYU_RAF2__ = raf2;
     });
     return () => cancelAnimationFrame(raf1);
+  }, []);
+
+  useEffect(() => {
+    // M5-0.4：App 启动时判定一次自动备份时机（纯本地零 Token，不只在进设置页时判定）
+    void (async () => {
+      try {
+        const enabled = await api.settingGet("backup.auto_enabled").catch(() => null);
+        if (enabled !== "1") return;
+        const copies = Number((await api.settingGet("backup.auto_copies").catch(() => null)) ?? "3") || 3;
+        const days = Number((await api.settingGet("backup.auto_interval_days").catch(() => null)) ?? "7") || 7;
+        await backupApi.autoRun(copies, days);
+      } catch {
+        // 启动静默失败：不打扰用户，下次启动再判
+      }
+    })();
   }, []);
 
   return (

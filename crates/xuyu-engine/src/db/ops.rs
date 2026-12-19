@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use crate::error::Result;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct Friend {
     pub id: String,
     pub name: String,
@@ -65,6 +66,7 @@ pub fn insert_message(conn: &Connection, m: &NewMessage<'_>) -> Result<()> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct MessageRow {
     pub id: String,
     pub friend_id: String,
@@ -111,6 +113,7 @@ pub fn list_messages(
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct MessageHit {
     pub id: String,
     pub friend_id: String,
@@ -120,6 +123,7 @@ pub struct MessageHit {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct FriendHit {
     pub id: String,
     pub name: String,
@@ -129,6 +133,7 @@ pub struct FriendHit {
 /// 朋友级模型绑定（N5B：无全局默认模型，每位朋友单独绑定服务商+模型）。
 /// `context_window` 为该朋友对该模型上下文窗口的覆盖值（P12 可配；None = 用服务商配置）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct ModelBinding {
     pub provider_id: String,
     pub model: Option<String>,
@@ -320,6 +325,7 @@ pub fn set_setting(conn: &Connection, key: &str, value: &str, now: i64) -> Resul
 
 /// providers 行（key_ref 只是 Keystore 引用，永远没有 Key 明文）。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
 pub struct Provider {
     pub id: String,
     pub name: String,

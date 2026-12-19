@@ -17,6 +17,7 @@ const MANIFEST_URLS: &[&str] = &[
 ];
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UpdateCheckView {
     pub manifest: UpdateManifest,
     pub is_newer: bool,
@@ -38,6 +39,7 @@ pub async fn update_check(current_version_code: i64) -> Result<UpdateCheckView, 
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct UpdateDownloadView {
     pub path: String,
     pub size_bytes: u64,

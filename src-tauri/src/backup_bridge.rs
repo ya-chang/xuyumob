@@ -13,6 +13,7 @@ fn to_b64(bytes: &[u8]) -> String {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BackupExportResult {
     pub b64: String,
     pub file_name: String,
@@ -21,6 +22,7 @@ pub struct BackupExportResult {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct BackupStats {
     pub friend_count: i64,
     pub message_count: i64,
@@ -163,6 +165,7 @@ pub fn backup_auto_run(
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
 pub struct SnapshotItem {
     pub name: String,
     pub at_ms: i64,
