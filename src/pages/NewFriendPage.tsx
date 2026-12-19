@@ -1,7 +1,7 @@
 // P08 新建/导入页（G1A/G2A/G3A/G4A/G5B/G6B）：模板创建 / 空白创建 / 导入角色卡。
 // 导入 V2 JSON/PNG 先预览再确认；解析失败给明确原因、不产生半成品；
 // 导入内容不带任何 API Key / 模型服务信息。打开页面零 Token。
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
 import { FRIEND_TEMPLATES } from "../data/friendTemplates";
@@ -14,6 +14,7 @@ import {
 } from "../lib/api";
 import { compressDataUrl } from "../lib/image";
 import { goBack, navigate, replaceRoute, type TabKey } from "../lib/router";
+import { takeFriendPageTab } from "../lib/nav-hint";
 import { emptyFriendDraft } from "./FriendEditPage";
 import { setPendingDraft } from "../lib/pendingDraft";
 
@@ -77,6 +78,11 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
   const [preview, setPreview] = useState<{ card: CharaCard; draft: FriendInput; lorebook: LorebookInput[] } | null>(null);
   const [dup, setDup] = useState<{ id: string; name: string } | null>(null);
   const [busy, setBusy] = useState(false);
+
+  // 审计⑨：「导入角色卡」入口直达导入面板（与「新建朋友」路由区分）。
+  useEffect(() => {
+    if (takeFriendPageTab() === "import") fileInput.current?.click();
+  }, []);
 
   const pickFile = async (file: File) => {
     setImporting(true);

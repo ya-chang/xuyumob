@@ -1,4 +1,4 @@
-/* P05 聊天页（M1-E）：移动端 360/390/412dp 自适应；液态玻璃风格延续主题变量。 */
+/* P05 聊天页（M1-E）：移动端 360/390/412dp 自适应；样式全走 tokens.css 设计变量（原版单主题口径，玻璃/Lite 为延期主题不在此实现）。 */
 
 .chat-page {
   display: flex;
@@ -287,4 +287,34 @@
   .bubble {
     max-width: 84%;
   }
+}
+
+
+/* —— M3 审计⑧补齐：代码块不撑破 / 链接可点 / emoji 面板与键盘等高 / 上下文条预警色 —— */
+.msg-code {
+  max-width: 100%;
+  overflow-x: auto;
+  -webkit-overflow-scrolling: touch;
+}
+.msg-link {
+  color: var(--color-accent, #2f6bff);
+  text-decoration: underline;
+  word-break: break-all;
+}
+.chat-emoji-panel {
+  height: var(--keyboard-inset, 260px);
+  overflow-y: auto;
+}
+.chat-ctxbar__level--warn {
+  color: #b8860b;
+}
+.chat-ctxbar__level--danger {
+  color: #c0392b;
+}
+
+/* M3 审计⑨：搜索定位高亮 */
+.msg-anchored {
+  outline: 2px solid var(--accent, #6c8cff);
+  border-radius: 12px;
+  transition: outline-color 1.2s ease;
 }

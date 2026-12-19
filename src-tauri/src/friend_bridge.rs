@@ -120,7 +120,9 @@ pub struct FriendBrief {
     pub id: String,
     pub name: String,
     pub avatar: Option<String>,
+    pub remark: Option<String>,
     pub signature: Option<String>,
+    pub tags: Option<String>,
     pub wake_start: String,
     pub wake_end: String,
     pub model_bound: bool,
@@ -182,7 +184,9 @@ pub fn friend_list(state: State<'_, AppState>) -> Result<Vec<FriendBrief>, Strin
                 id: f.id,
                 name: f.name,
                 avatar: f.avatar_path,
+                remark: f.remark,
                 signature: f.signature,
+                tags: f.tags,
                 wake_start: wake("start"),
                 wake_end: wake("end"),
                 model_bound,
@@ -363,6 +367,15 @@ pub fn friend_name_exists(
 pub fn friend_delete(state: State<'_, AppState>, id: String) -> Result<u32, String> {
     let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
     let n = purge_friend(db.conn(), &id, now_ms()).map_err(|e| e.to_string())?;
+    Ok(n as u32)
+}
+
+/// 移动分组（M3 审计⑩ P02）：只改分组字段，不动人设。
+#[tauri::command]
+pub fn friend_set_group(state: State<'_, AppState>, friend_id: String, group_name: Option<String>) -> Result<u32, String> {
+    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let n = xuyu_engine::db::ops::set_friend_group(db.conn(), &friend_id, group_name.as_deref())
+        .map_err(|e| e.to_string())?;
     Ok(n as u32)
 }
 

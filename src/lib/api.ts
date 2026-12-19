@@ -187,7 +187,9 @@ export interface FriendListItem {
   id: string;
   name: string;
   avatar: string | null;
+  remark: string | null;
   signature: string | null;
+  tags: string | null;
   groupName: string | null;
   wakeStart: string;
   wakeEnd: string;
@@ -344,6 +346,8 @@ export const api = {
   friendNameExists: (name: string, excludeId?: string | null) =>
     invoke<string | null>("friend_name_exists", { name, excludeId: excludeId ?? null }),
   friendDelete: (id: string) => invoke<number>("friend_delete", { id }),
+  friendSetGroup: (friendId: string, groupName: string | null) =>
+    invoke<number>("friend_set_group", { friendId, groupName }),
   charaParse: (fileBase64: string) => invoke<CharaCard>("chara_parse", { fileBase64 }),
 };
 
@@ -517,6 +521,8 @@ export interface MomentRow {
   content: string;
   /** data URL 图片（压缩图，原图不进库不外发） */
   images: string[];
+  /** 缩略图（M3 审计⑪）：列表接口只带 thumbs 不带大图；详情接口两者都带 */
+  thumbs: string[];
   location: string | null;
   createdAt: number;
 }
@@ -554,13 +560,15 @@ export const socialApi = {
   conversationSetDraft: (friendId: string, draft: string | null, quote: string | null) =>
     invoke<void>("conversation_set_draft", { friendId, draft, quote }),
   conversationClear: (friendId: string) => invoke<number>("conversation_clear", { friendId }),
+  /** 删除会话（P01）：删记录与会话状态，朋友保留。 */
+  conversationDelete: (friendId: string) => invoke<number>("conversation_delete", { friendId }),
   searchAll: (query: string) => invoke<SearchHits>("search_all", { query }),
   messageFriend: (messageId: string) => invoke<string | null>("message_friend", { messageId }),
   momentList: (author: string | null, limit?: number, before?: number | null) =>
     invoke<MomentRow[]>("moment_list", { author, limit: limit ?? 20, before: before ?? null }),
   momentGet: (id: string) => invoke<MomentRow | null>("moment_get", { id }),
-  momentSave: (content: string, images: string[], location: string | null, authorFriendId: string | null) =>
-    invoke<MomentRow>("moment_save", { content, images, location, authorFriendId }),
+  momentSave: (content: string, images: string[], thumbs: string[], location: string | null, authorFriendId: string | null) =>
+    invoke<MomentRow>("moment_save", { content, images, thumbs, location, authorFriendId }),
   momentDelete: (id: string) => invoke<boolean>("moment_delete", { id }),
   momentCount: (author: string | null) => invoke<number>("moment_count", { author }),
   relationStats: (friendId: string) => invoke<RelationStats>("relation_stats", { friendId }),

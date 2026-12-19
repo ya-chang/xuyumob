@@ -969,3 +969,37 @@
   color: var(--text-primary, #1c1c1e);
   word-break: break-word;
 }
+
+/* M3 审计⑨：会话行左滑快捷操作 */
+.conv-swipe { position: relative; overflow: hidden; }
+.conv-swipe__actions {
+  position: absolute; top: 0; right: 0; bottom: 0;
+  display: flex; align-items: stretch;
+}
+.conv-swipe__action {
+  width: 72px; border: 0; color: #fff;
+  background: var(--glass-strong, #8a8f99);
+  font-size: 13px;
+}
+.conv-swipe__action--danger { background: #d64545; }
+.conv-swipe__row { position: relative; background: inherit; transition: transform .18s ease; }
+/* 摘要失败样式 */
+.preview-failed { color: #d64545; }
+/* 搜索命中时间 */
+.search-hit__time { display: block; font-size: 11px; opacity: .6; margin-top: 2px; }
+/* 会话分页加载 */
+.conv-loadmore { width: 100%; margin: 8px 0 16px; }
+
+/* M3 审计⑪：动态页封面头（H2A） */
+.moments-cover { position: relative; margin: 4px 0 8px; border-radius: 16px; overflow: hidden; }
+.moments-cover__bg {
+  position: absolute; inset: 0;
+  background: linear-gradient(135deg, var(--glass-strong, #c9d2ff), var(--glass, #eef1fb));
+  background-size: cover; background-position: center; filter: blur(0px); opacity: .55;
+}
+.moments-cover__who { position: relative; display: flex; align-items: center; gap: 12px; padding: 16px 14px; }
+.moments-cover__name { font-size: 18px; font-weight: 700; color: var(--text, #1c1f26); }
+/* 宫格：2-3 一行、4 张 2×2、5-9 三列（02 P03） */
+.moment-grid--2, .moment-grid--3 { grid-template-columns: repeat(3, 1fr); }
+.moment-grid--4 { grid-template-columns: repeat(2, 1fr); }
+.moment-grid--5, .moment-grid--6, .moment-grid--7, .moment-grid--8, .moment-grid--9 { grid-template-columns: repeat(3, 1fr); }

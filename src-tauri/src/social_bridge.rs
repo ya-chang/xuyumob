@@ -69,6 +69,12 @@ pub fn conversation_clear(state: State<'_, AppState>, friend_id: String) -> Resu
     with_db(&state, |conn| social_ops::conversation_clear(conn, &friend_id))
 }
 
+/// 删除会话（P01）：删记录与会话状态，朋友保留。
+#[tauri::command]
+pub fn conversation_delete(state: State<'_, AppState>, friend_id: String) -> Result<usize, String> {
+    with_db(&state, |conn| social_ops::conversation_delete(conn, &friend_id))
+}
+
 // ---------------------------------------------------------------------------
 // 本地搜索（P01）
 // ---------------------------------------------------------------------------
@@ -91,29 +97,67 @@ fn moments_dir(data_dir: &PathBuf) -> PathBuf {
     data_dir.join("moments")
 }
 
+fn thumb_name(full_name: &str) -> String {
+    // 派生命名（M3 审计⑪）：<id>-<i>.jpg → <id>-<i>.thumb.jpg，无需额外落库。
+    full_name.replace(".jpg", ".thumb.jpg")
+}
+
+fn write_images(
+    data_dir: &PathBuf,
+    moment_id: &str,
+    images: &[String],
+    thumbs: &[String],
+) -> Result<Vec<String>, String> {
+    let dir = moments_dir(data_dir);
+    std::fs::create_dir_all(&dir).map_err(|e| format!("创建动态图片目录失败: {e}"))?;
+    let mut names = Vec::new();
+    for (i, data_url) in images.iter().enumerate() {
+        // 审计⑪：格式与单图大小校验（只收 jpeg/png/webp，≤10MB）
+        let (meta, b64) = data_url
+            .split_once(',')
+            .ok_or_else(|| format!("第 {} 张图片数据格式错误", i + 1))?;
+        let meta = meta.to_ascii_lowercase();
+        if !(meta.contains("image/jpeg") || meta.contains("image/png") || meta.contains("image/webp")) {
+            return Err(format!("第 {} 张图片格式不支持（仅 JPG/PNG/WebP）", i + 1));
+        }
+        let bytes = B64
+            .decode(b64.trim())
+            .map_err(|e| format!("第 {} 张图片解码失败: {e}", i + 1))?;
+        if bytes.len() > 10 * 1024 * 1024 {
+            return Err(format!("第 {} 张图片超过 10MB 上限", i + 1));
+        }
+        let name = format!("{moment_id}-{i}.jpg");
+        std::fs::write(dir.join(&name), &bytes).map_err(|e| format!("保存第 {} 张图片失败: {e}", i + 1))?;
+        // 缩略图同步落盘（列表渲染用，不全量读回大图）
+        if let Some(t) = thumbs.get(i) {
+            if let Some(tb) = t.split(',').nth(1) {
+                if let Ok(bytes) = B64.decode(tb.trim()) {
+                    let _ = std::fs::write(dir.join(thumb_name(&name)), &bytes);
+                }
+            }
+        }
+        names.push(name);
+    }
+    Ok(names)
+}
+
 fn read_image_data_url(dir: &PathBuf, name: &str) -> Option<String> {
     let path = dir.join(name);
     let bytes = std::fs::read(path).ok()?;
     Some(format!("data:image/jpeg;base64,{}", B64.encode(bytes)))
 }
 
-fn write_images(data_dir: &PathBuf, moment_id: &str, images: &[String]) -> Result<Vec<String>, String> {
+/// 列表水合（审计⑪）：只读缩略图，读不到回退大图（旧数据无缩略图文件）。
+fn hydrate_moment_thumbs(data_dir: &PathBuf, mut m: MomentRow) -> MomentRow {
     let dir = moments_dir(data_dir);
-    std::fs::create_dir_all(&dir).map_err(|e| format!("创建动态图片目录失败: {e}"))?;
-    let mut names = Vec::new();
-    for (i, data_url) in images.iter().enumerate() {
-        let b64 = data_url
-            .split(',')
-            .nth(1)
-            .ok_or_else(|| format!("第 {} 张图片数据格式错误", i + 1))?;
-        let bytes = B64
-            .decode(b64.trim())
-            .map_err(|e| format!("第 {} 张图片解码失败: {e}", i + 1))?;
-        let name = format!("{moment_id}-{i}.jpg");
-        std::fs::write(dir.join(&name), &bytes).map_err(|e| format!("保存第 {} 张图片失败: {e}", i + 1))?;
-        names.push(name);
-    }
-    Ok(names)
+    m.thumbs = m
+        .images
+        .iter()
+        .map(|name| read_image_data_url(&dir, &thumb_name(name)).or_else(|| read_image_data_url(&dir, name)))
+        .flatten()
+        .collect();
+    m.images = Vec::new(); // 列表不携带大图，点开详情再取
+    m
 }
 
 fn hydrate_moment(data_dir: &PathBuf, mut m: MomentRow) -> MomentRow {
@@ -123,6 +167,11 @@ fn hydrate_moment(data_dir: &PathBuf, mut m: MomentRow) -> MomentRow {
         .iter()
         .filter_map(|name| read_image_data_url(&dir, name))
         .collect();
+    m.thumbs = m
+        .images
+        .iter()
+        .map(|img| img.clone())
+        .collect(); // 详情页直接复用大图作缩略
     m
 }
 
@@ -139,7 +188,7 @@ pub fn moment_list(
     })?;
     Ok(rows
         .into_iter()
-        .map(|m| hydrate_moment(&data_dir, m))
+        .map(|m| hydrate_moment_thumbs(&data_dir, m))
         .collect())
 }
 
@@ -155,6 +204,7 @@ pub fn moment_save(
     state: State<'_, AppState>,
     content: String,
     images: Vec<String>,
+    thumbs: Option<Vec<String>>,
     location: Option<String>,
     author_friend_id: Option<String>,
 ) -> Result<MomentRow, String> {
@@ -165,7 +215,7 @@ pub fn moment_save(
         return Err("动态内容不能为空".to_string());
     }
     let id = new_id();
-    let names = write_images(&state.data_dir, &id, &images)?;
+    let names = write_images(&state.data_dir, &id, &images, thumbs.as_deref().unwrap_or(&[]))?;
     let author_kind = if author_friend_id.is_some() { "friend" } else { "me" };
     let moment = NewMoment {
         id: &id,
@@ -184,7 +234,23 @@ pub fn moment_save(
 
 #[tauri::command]
 pub fn moment_delete(state: State<'_, AppState>, id: String) -> Result<bool, String> {
-    with_db(&state, |conn| social_ops::delete_moment(conn, &id))
+    let names: Vec<String> = {
+        let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+        let conn = db.conn();
+        let row = social_ops::get_moment(conn, &id).map_err(|e| e.to_string())?;
+        let ok = social_ops::delete_moment(conn, &id).map_err(|e| e.to_string())?;
+        if !ok {
+            return Ok(false);
+        }
+        row.map(|m| m.images).unwrap_or_default()
+    };
+    // 审计⑪：删动态同步删图片文件（含派生缩略图），不留孤儿文件
+    let dir = moments_dir(&state.data_dir);
+    for name in names {
+        let _ = std::fs::remove_file(dir.join(&name));
+        let _ = std::fs::remove_file(dir.join(thumb_name(&name)));
+    }
+    Ok(true)
 }
 
 #[tauri::command]
@@ -227,4 +293,35 @@ pub fn me_profile_set(state: State<'_, AppState>, profile: serde_json::Value) ->
         let raw = serde_json::to_string(&profile).unwrap_or_else(|_| "{}".to_string());
         xuyu_engine::db::ops::set_setting(conn, ME_PROFILE_KEY, &raw, now_ms())
     })
+}
+
+// ---------------------------------------------------------------------------
+// 测试（M3 审计③：social_bridge 命令接线冒烟；行为用例见 xuyu-engine tests/social_tests.rs）
+// ---------------------------------------------------------------------------
+
+#[cfg(test)]
+mod tests {
+    use xuyu_engine::db::social_ops;
+
+    #[test]
+    fn init_state_seeds_example_friend_and_commands_data_path_works() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let state = crate::state::init_state(temp.path()).expect("init_state");
+        let db = state.db.lock().expect("db mutex");
+        let conn = db.conn();
+        // init_state 已预置示例朋友（幂等由 social_tests 覆盖）
+        let overview = social_ops::conversation_overview_list(conn).expect("overview");
+        assert!(overview.is_empty(), "新库会话列表应为空（示例朋友未聊过）");
+        // 命令层同链路冒烟：清空/删会话/搜索/统计可调
+        let friend_id: String = conn
+            .query_row("SELECT id FROM friends LIMIT 1", [], |r| r.get(0))
+            .expect("seeded friend");
+        social_ops::conversation_set_flags(conn, &friend_id, Some(true), Some(false)).expect("flags");
+        social_ops::conversation_clear(conn, &friend_id).expect("clear");
+        social_ops::conversation_delete(conn, &friend_id).expect("delete");
+        let hits = social_ops::search_all(conn, "小语", 10).expect("search");
+        assert_eq!(hits.friends.len(), 1);
+        let stats = social_ops::global_stats(conn, 0).expect("stats");
+        assert_eq!(stats.friend_count, 1);
+    }
 }

@@ -581,6 +581,14 @@ pub fn insert_friend_full(conn: &Connection, f: &FriendFull) -> Result<()> {
     Ok(())
 }
 
+/// 移动分组（M3 审计⑩ P02）：只改 group_name，不动人设其他字段。
+pub fn set_friend_group(conn: &Connection, id: &str, group_name: Option<&str>) -> Result<usize> {
+    Ok(conn.execute(
+        "UPDATE friends SET group_name = ?2, updated_at = ?3 WHERE id = ?1",
+        params![id, group_name, crate::time::now_ms()],
+    )?)
+}
+
 pub fn update_friend_full(conn: &Connection, f: &FriendFull) -> Result<usize> {
     let n = conn.execute(
         "UPDATE friends SET

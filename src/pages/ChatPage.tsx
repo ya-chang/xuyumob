@@ -2,10 +2,11 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactElement, ReactNode } from "react";
 import { Icon } from "../components/Icon";
 import {
+  api,
   chatApi,
   onChatEvent,
   socialApi,
-  roughTokens,
+  SETTING_KEYS,
   type ChatFinishedEvent,
   type ChatInitView,
   type ChatMessageRow,
@@ -13,6 +14,7 @@ import {
   type CompressResult,
 } from "../lib/api";
 import { goBack, navigate, useNav } from "../lib/router";
+import { takeChatAnchor } from "../lib/nav-hint";
 import { isAwake } from "../lib/presence";
 import "../styles/chat.css";
 
@@ -54,14 +56,28 @@ function renderRich(text: string): ReactNode[] {
       let rest = line;
       let key = 0;
       while (rest.length > 0) {
-        const m = rest.match(/\*\*([^*]+)\*\*|`([^`]+)`/);
+        const m = rest.match(/\*\*([^*]+)\*\*|`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|(https?:\/\/[^\s]+)/);
         if (!m || m.index == null) {
           parts.push(rest);
           break;
         }
         if (m.index > 0) parts.push(rest.slice(0, m.index));
         if (m[1] != null) parts.push(<strong key={key++}>{m[1]}</strong>);
-        else parts.push(<code className="msg-inline-code" key={key++}>{m[2]}</code>);
+        else if (m[2] != null) parts.push(<code className="msg-inline-code" key={key++}>{m[2]}</code>);
+        else if (m[4] != null) {
+          // 审计⑧（M3）：Markdown 链接渲染为可点链接
+          parts.push(
+            <a className="msg-link" href={m[4]} target="_blank" rel="noreferrer" key={key++} data-testid="msg-link">
+              {m[3]}
+            </a>,
+          );
+        } else {
+          parts.push(
+            <a className="msg-link" href={m[5]} target="_blank" rel="noreferrer" key={key++} data-testid="msg-link">
+              {m[5]}
+            </a>,
+          );
+        }
         rest = rest.slice(m.index + m[0].length);
       }
       nodes.push(
@@ -111,14 +127,26 @@ function toBubble(row: ChatMessageRow): Bubble {
 // 消息气泡
 // ---------------------------------------------------------------------------
 
+/** 审计④（M3）：判断第 i 条是否其回复组（replyGroupId）的组末行——「服务商未返回用量」只在组末显示一次。 */
+function isGroupLast(arr: Bubble[], i: number): boolean {
+  const g = arr[i].row.replyGroupId;
+  if (!g) return true;
+  for (let j = i + 1; j < arr.length; j++) {
+    if (arr[j].row.replyGroupId === g) return false;
+  }
+  return true;
+}
+
 function MessageBubble({
   bubble,
   showThinking,
+  isGroupLast,
   onLongPress,
   onRetry,
 }: {
   bubble: Bubble;
   showThinking: boolean;
+  isGroupLast: boolean;
   onLongPress: (row: ChatMessageRow) => void;
   onRetry: (row: ChatMessageRow) => void;
 }): ReactElement {
@@ -201,7 +229,7 @@ function MessageBubble({
               ) : null}
             </>
           ) : null}
-          {!mine && row.usageTotal == null && row.usageSource == null && row.status === "done" ? (
+          {!mine && isGroupLast && row.usageTotal == null && row.usageSource == null && row.status === "done" ? (
             <span className="msg-usage-missing">服务商未返回用量</span>
           ) : null}
         </div>
@@ -258,17 +286,39 @@ export function ChatPage({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [showThinkingOn, setShowThinkingOn] = useState(true);
   const [compressing, setCompressing] = useState(false);
   const [compressResult, setCompressResult] = useState<CompressResult | null>(null);
   const [nearBottom, setNearBottom] = useState(true);
+  const nearBottomRef = useRef(true);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const restoredRef = useRef(false);
+
+  // 审计⑧（M3）：切换会话时重置草稿恢复标志，防串会话。
+  useEffect(() => {
+    restoredRef.current = false;
+  }, [friendId]);
 
   const showToast = useCallback((text: string) => {
     setToast(text);
     setTimeout(() => setToast(null), 2200);
   }, []);
+
+  // 审计⑨：从消息页搜索命中定位到消息——滚动到该气泡并短暂高亮。
+  const anchorRef = useRef<string | null | undefined>(undefined);
+  if (anchorRef.current === undefined) anchorRef.current = takeChatAnchor() ?? null;
+  useEffect(() => {
+    const id = anchorRef.current;
+    if (!id) return;
+    const el = document.querySelector(`[data-testid="msg-${id}"]`) as HTMLElement | null;
+    if (!el) return; // 消息尚未加载，等 bubbles 就绪后重试
+    anchorRef.current = null;
+    if (typeof el.scrollIntoView === "function") el.scrollIntoView({ block: "center" });
+    el.classList.add("msg-anchored");
+    setTimeout(() => el.classList.remove("msg-anchored"), 2400);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [bubbles.length]);
 
   const scrollToBottom = useCallback((smooth = false) => {
     const el = scrollRef.current;
@@ -279,11 +329,13 @@ export function ChatPage({
       el.scrollTop = el.scrollHeight; // jsdom 等无滚动实现的环境
     }
     setNearBottom(true);
+    nearBottomRef.current = true;
   }, []);
 
   const load = useCallback(async () => {
     const view = await chatApi.init(friendId);
     setInit(view);
+    setShowThinkingOn(view.showThinking);
     const rows = await chatApi.messages(friendId, 100);
     setBubbles(rows.map(toBubble));
     setHasMore(rows.length >= 100);
@@ -330,11 +382,12 @@ export function ChatPage({
       setBusy(false);
       setStreamBubbles([]);
       setStreamReasoning("");
-      // 失败恢复草稿+引用（审计⑧）
-      if (e.status === "failed" && !input.trim()) {
-        // 草稿在发送时已暂存，此处由 send 失败路径恢复
-      }
-      void load().then(() => scrollToBottom(true)).catch(() => undefined);
+      // 审计⑥（M3）：finished 不强制拉回——仅用户近底时才滚到底。
+      void load()
+        .then(() => {
+          if (nearBottomRef.current) scrollToBottom(true);
+        })
+        .catch(() => undefined);
     });
     return () => {
       void un1.then((u) => u());
@@ -366,7 +419,9 @@ export function ChatPage({
     const el = scrollRef.current;
     if (!el) return;
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
-    setNearBottom(distance < 100);
+    const near = distance < 100;
+    setNearBottom(near);
+    nearBottomRef.current = near;
   };
 
   useEffect(() => {
@@ -392,6 +447,8 @@ export function ChatPage({
     setInput("");
     setQuote(null);
     setPanel("none");
+    // 审计⑤（M3）：发送时取消待发防抖定时器，防旧草稿把输入框「复活」。
+    if (draftTimer.current) clearTimeout(draftTimer.current);
     // 乐观插入用户气泡
     setBubbles((prev) => [
       ...prev,
@@ -476,13 +533,20 @@ export function ChatPage({
     setBubbles((prev) => [...rows.map(toBubble), ...prev]);
   };
 
-  // ---- 上下文条口径（审计⑩：只计 system prompt 注入与消息数组；窗口未知标注） ----
+  // ---- 上下文条口径（审计⑦ M3：占用 = 上一轮真实 usage 输入 Token，T5B 不做本地估算） ----
+  // 取最后一组回复组末 assistant 行的 usageInput（后端把 usage 记在组末行）。
+  // 首轮无数据时显示「发送后显示」；窗口取朋友绑定 contextWindow，未知只显示占用并标注。
   const contextEstimate = useMemo(() => {
-    const historyTokens = bubbles.reduce((sum, b) => sum + roughTokens(b.chunks.join("")), 0);
-    // 人设/世界书/记忆注入 600 Token 硬上限（引擎侧已保证）。
-    const injectedTokens = 600;
+    let used: number | null = null;
+    for (let i = bubbles.length - 1; i >= 0; i--) {
+      const row = bubbles[i].row;
+      if (row.role === "assistant" && row.usageInput != null) {
+        used = row.usageInput;
+        break;
+      }
+    }
     return {
-      used: historyTokens + injectedTokens,
+      used,
       window: init?.contextWindow ?? null,
     };
   }, [bubbles, init]);
@@ -544,16 +608,35 @@ export function ChatPage({
         </button>
       </header>
 
-      {/* 上下文条（审计⑩：输入 Token 口径 + 窗口未知标注 + 点开明细） */}
+      {/* 上下文条（审计⑦ M3：占用=上一轮真实 usage 输入 Token；窗口未知标注；70% 黄 90% 红） */}
       <button
         type="button"
         className="chat-ctxbar"
         onClick={() => setUsageOpen(true)}
         data-testid="chat-context-bar"
       >
-        上下文 {contextEstimate.used} Token
-        {contextEstimate.window ? ` / 窗口 ${contextEstimate.window}` : " / 窗口未知"}
-        （粗略估算）· 明细
+        {contextEstimate.used == null ? (
+          "上下文占用：发送后显示（按服务商真实用量）"
+        ) : (
+          <>
+            上下文{" "}
+            <span
+              className={
+                contextEstimate.window
+                  ? contextEstimate.used / contextEstimate.window >= 0.9
+                    ? "chat-ctxbar__level chat-ctxbar__level--danger"
+                    : contextEstimate.used / contextEstimate.window >= 0.7
+                      ? "chat-ctxbar__level chat-ctxbar__level--warn"
+                      : "chat-ctxbar__level"
+                  : "chat-ctxbar__level"
+              }
+            >
+              {contextEstimate.used} Token
+            </span>
+            {contextEstimate.window ? ` / 窗口 ${contextEstimate.window}` : " / 窗口未知（按朋友绑定配置）"}
+            （上一轮真实用量）· 明细
+          </>
+        )}
       </button>
 
       <div
@@ -577,7 +660,8 @@ export function ChatPage({
               ) : null}
               <MessageBubble
                 bubble={{ ...b, friendAvatar: init.avatar }}
-                showThinking={init.showThinking}
+                showThinking={showThinkingOn}
+                isGroupLast={isGroupLast(bubbles, i)}
                 onLongPress={(row) => setMenuFor(row)}
                 onRetry={(row) => void retry(row)}
               />
@@ -701,20 +785,9 @@ export function ChatPage({
 
       {panel === "attach" ? (
         <div className="chat-attach-panel" data-testid="attach-panel">
-          <button type="button" className="chat-attach-panel__item" disabled>
+          <button type="button" className="chat-attach-panel__item" disabled data-testid="attach-image-disabled">
             <Icon name="image" size={22} />
             图片（暂未开放）
-          </button>
-          <button
-            type="button"
-            className="chat-attach-panel__item"
-            onClick={() => {
-              setPanel("none");
-              showToast("已开启输入框");
-            }}
-          >
-            <Icon name="edit" size={22} />
-            文字
           </button>
         </div>
       ) : null}
@@ -825,6 +898,19 @@ export function ChatPage({
               模型：{init.model ?? "未绑定"}（上下文窗口{" "}
               {init.contextWindow ?? "未知"}）
             </p>
+            {/* 审计⑧（M3）：思考过程展示开关，与 P14 设置同源（chat.show_thinking） */}
+            <label className="switch-row" data-testid="chat-show-thinking">
+              <span>显示思考过程</span>
+              <input
+                type="checkbox"
+                checked={showThinkingOn}
+                onChange={(e) => {
+                  const on = e.target.checked;
+                  setShowThinkingOn(on);
+                  void api.settingSet(SETTING_KEYS.showThinking, on ? "1" : "0").catch(() => undefined);
+                }}
+              />
+            </label>
             <div className="leave-actions">
               <button
                 type="button"
@@ -858,7 +944,10 @@ export function ChatPage({
           <div className="sheet" onClick={(e) => e.stopPropagation()}>
             <h2 className="sheet__title">Token 明细</h2>
             <ul className="usage-list" data-testid="usage-detail">
-              <li>本次上下文估算：{contextEstimate.used} Token（消息 + 600 注入上限）</li>
+              <li>
+                上次请求输入 {contextEstimate.used ?? "—"} Token
+                （真实 usage 输入口径；{contextEstimate.window ? `窗口 ${contextEstimate.window}` : "窗口未知"}）
+              </li>
               <li>
                 上下文窗口：
                 {contextEstimate.window

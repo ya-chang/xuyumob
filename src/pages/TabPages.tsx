@@ -12,6 +12,7 @@ import {
   type SearchHits,
 } from "../lib/api";
 import { navigate, useNav, type TabKey } from "../lib/router";
+import { navHint } from "../lib/nav-hint";
 import { isAwake } from "../lib/presence";
 import "../styles/social.css";
 
@@ -48,7 +49,90 @@ function fmtWhen(ms: number | null): string {
   return `${d.getMonth() + 1}/${d.getDate()}`;
 }
 
+// 摘要类型文案（M3 审计⑨）：图片/语音/表情/红包/转账按 kind 占位显示，
+// 生成中显示「正在输入…」，失败显示「发送失败，点击重试」。
+const PREVIEW_KINDS = ["[图片]", "[语音]", "[表情]", "[红包]", "[转账]", "[文件]", "[卡片]"];
+function previewOf(c: ConversationOverview): string {
+  if (c.draft) return c.draft;
+  const raw = c.lastPreview ?? "";
+  if (PREVIEW_KINDS.some((k) => raw.startsWith(k))) return raw;
+  if (c.lastStatus === "typing" || c.lastStatus === "generating") return "正在输入…";
+  if (c.lastStatus === "failed") return "发送失败，点击重试";
+  return raw || "打个招呼吧";
+}
+
+// 搜索命中时间（M3 审计⑨）：显示完整日期时间，便于定位。
+function fmtFull(ms: number | null): string {
+  if (!ms) return "";
+  const d = new Date(ms);
+  return `${d.getFullYear()}/${d.getMonth() + 1}/${d.getDate()} ${String(d.getHours()).padStart(2, "0")}:${String(
+    d.getMinutes(),
+  ).padStart(2, "0")}`;
+}
+
 // ---------------------------------------------------------------------------
+// 左滑快捷操作（M3 审计⑨）：触摸左滑露出与长按菜单一致的操作（标已读/免打扰/删除）。
+function SwipeRow({
+  children,
+  actions,
+  testId,
+}: {
+  children: ReactElement;
+  actions: { label: string; testId: string; danger?: boolean; onClick: () => void }[];
+  testId: string;
+}) {
+  const [dx, setDx] = useState(0);
+  const [open, setOpen] = useState(false);
+  const start = useRef<number | null>(null);
+  const width = actions.length * 72;
+
+  return (
+    <div className="conv-swipe" data-testid={`${testId}-swipe`}>
+      <div className="conv-swipe__actions" aria-hidden={!open}>
+        {actions.map((a) => (
+          <button
+            type="button"
+            key={a.testId}
+            className={`conv-swipe__action ${a.danger ? "conv-swipe__action--danger" : ""}`}
+            data-testid={a.testId}
+            onClick={() => {
+              setOpen(false);
+              setDx(0);
+              a.onClick();
+            }}
+          >
+            {a.label}
+          </button>
+        ))}
+      </div>
+      <div
+        className="conv-swipe__row"
+        style={{ transform: `translateX(${dx}px)` }}
+        onTouchStart={(e) => {
+          start.current = e.touches[0]?.clientX ?? null;
+        }}
+        onTouchMove={(e) => {
+          if (start.current == null) return;
+          const delta = (e.touches[0]?.clientX ?? 0) - start.current;
+          if (delta < 0) setDx(Math.max(delta, -width));
+        }}
+        onTouchEnd={() => {
+          if (dx < -width / 2) {
+            setDx(-width);
+            setOpen(true);
+          } else {
+            setDx(0);
+            setOpen(false);
+          }
+          start.current = null;
+        }}
+      >
+        {children}
+      </div>
+    </div>
+  );
+}
+
 // P01 消息页
 // ---------------------------------------------------------------------------
 
@@ -65,6 +149,9 @@ function MessagesTab() {
   const [loaded, setLoaded] = useState(false);
   const [plusOpen, setPlusOpen] = useState(false);
   const [modelHint, setModelHint] = useState(false);
+  // 100 会话分页增量加载（M3 审计⑨）
+  const CONV_PAGE = 100;
+  const [convLimit, setConvLimit] = useState(CONV_PAGE);
 
   const reload = async () => {
     try {
@@ -135,27 +222,22 @@ function MessagesTab() {
       );
     }
     if (emptyState === "no-chats") {
+      // 02 P01 空状态：有朋友没聊过 → 引导去通讯录，不把朋友列表复制到消息页。
       return (
         <div className="state-card" data-testid="messages-empty-nochat">
           <div className="state-illustration" aria-hidden="true">
             <Icon name="users" size={34} />
           </div>
           <p className="state-card__title">还没有聊天</p>
-          <p className="state-card__hint">选一位朋友，开始第一段对话</p>
-          <div className="friend-chip-row">
-            {friends.slice(0, 6).map((f) => (
-              <button
-                type="button"
-                className="friend-chip"
-                key={f.id}
-                onClick={() => navigate(`/chat/${f.id}`)}
-                data-testid={`messages-empty-friend-${f.id}`}
-              >
-                <Avatar src={f.avatar} name={f.name} size={48} />
-                <span className="friend-chip__name">{f.name}</span>
-              </button>
-            ))}
-          </div>
+          <p className="state-card__hint">去通讯录找朋友聊聊</p>
+          <button
+            type="button"
+            className="primary-button"
+            onClick={() => navigate("/contacts")}
+            data-testid="messages-empty-nochat-btn"
+          >
+            去通讯录
+          </button>
         </div>
       );
     }
@@ -288,7 +370,11 @@ function MessagesTab() {
                           data-testid={`search-message-${h.messageId}`}
                           onClick={() => {
                             void socialApi.messageFriend(h.messageId ?? "").then((fid) => {
-                              if (fid) navigate(`/chat/${fid}`);
+                              if (fid) {
+                                // 审计⑨：点命中句定位到该消息（ChatPage 挂载时滚动+高亮）
+                                navHint.chatAnchor = h.messageId ?? undefined;
+                                navigate(`/chat/${fid}`);
+                              }
                             });
                           }}
                         >
@@ -296,6 +382,9 @@ function MessagesTab() {
                           <span className="search-hit__text">
                             <span className="search-hit__name">{h.friendName}</span>
                             <span className="search-hit__snippet">{h.snippet}</span>
+                            <span className="search-hit__time" data-testid={`search-message-time-${h.messageId}`}>
+                              {fmtFull(h.createdAt)}
+                            </span>
                           </span>
                         </button>
                       ))}
@@ -310,9 +399,30 @@ function MessagesTab() {
             {loaded && conversations.length === 0 ? renderEmpty() : null}
             {conversations.length > 0 ? (
               <div className="conversation-list" data-testid="conversation-list">
-                {conversations.map((c) => {
+                {conversations.slice(0, convLimit).map((c) => {
                   const awake = isAwake({ wakeStart: c.wakeStart, wakeEnd: c.wakeEnd });
                   return (
+                    <SwipeRow
+                      testId={`conversation-${c.friendId}`}
+                      actions={[
+                        {
+                          label: "标为已读",
+                          testId: `conversation-swipe-read-${c.friendId}`,
+                          onClick: () => void socialApi.conversationMarkRead(c.friendId).then(reload),
+                        },
+                        {
+                          label: c.muted ? "取消免打扰" : "免打扰",
+                          testId: `conversation-swipe-mute-${c.friendId}`,
+                          onClick: () => void socialApi.conversationSetFlags(c.friendId, null, !c.muted).then(reload),
+                        },
+                        {
+                          label: "删除",
+                          testId: `conversation-swipe-delete-${c.friendId}`,
+                          danger: true,
+                          onClick: () => setConfirmDelete(c),
+                        },
+                      ]}
+                    >
                     <div
                       key={c.friendId}
                       className={`conversation-row ${c.pinned ? "conversation-row--pinned" : ""}`}
@@ -346,7 +456,7 @@ function MessagesTab() {
                         <span className="conversation-row__bottom">
                           <span className="conversation-row__preview">
                             {c.draft ? <em className="draft-flag">[草稿]</em> : null}
-                            {c.draft || c.lastPreview || (c.lastStatus === "failed" ? "[失败]" : "打个招呼吧")}
+                            <span className={c.lastStatus === "failed" ? "preview-failed" : ""}>{previewOf(c)}</span>
                           </span>
                           {c.muted ? (
                             <Icon name="bell-off" size={13} />
@@ -370,8 +480,19 @@ function MessagesTab() {
                         <Icon name="more-horizontal" size={18} />
                       </button>
                     </div>
+                    </SwipeRow>
                   );
                 })}
+                {conversations.length > convLimit ? (
+                  <button
+                    type="button"
+                    className="ghost-button conv-loadmore"
+                    data-testid="conversation-loadmore"
+                    onClick={() => setConvLimit((l) => l + CONV_PAGE)}
+                  >
+                    加载更多（还有 {conversations.length - convLimit} 个会话）
+                  </button>
+                ) : null}
               </div>
             ) : null}
           </>
@@ -400,6 +521,8 @@ function MessagesTab() {
                 data-testid="messages-plus-import-card"
                 onClick={() => {
                   setPlusOpen(false);
+                  // 审计⑨：导入与新建路由区分——导入直达角色卡导入面板
+                  navHint.friendPageTab = "import";
                   navigate("/friend-new");
                 }}
               >
@@ -418,6 +541,18 @@ function MessagesTab() {
           <div className="sheet" onClick={(e) => e.stopPropagation()}>
             <h2 className="sheet__title">{actionFor.name}</h2>
             <div className="leave-actions">
+              <button
+                type="button"
+                className="ghost-button"
+                data-testid="conversation-action-read"
+                onClick={() => {
+                  const c = actionFor;
+                  setActionFor(null);
+                  void socialApi.conversationMarkRead(c.friendId).then(reload);
+                }}
+              >
+                标为已读
+              </button>
               <button
                 type="button"
                 className="ghost-button"
@@ -481,7 +616,7 @@ function MessagesTab() {
                 onClick={() => {
                   const c = confirmDelete;
                   setConfirmDelete(null);
-                  void socialApi.conversationClear(c.friendId).then(reload);
+                  void socialApi.conversationDelete(c.friendId).then(reload);
                 }}
               >
                 确认删除
@@ -498,9 +633,45 @@ function MessagesTab() {
 // P02 通讯录页
 // ---------------------------------------------------------------------------
 
+// 中文姓氏拼音首字母映射（M3 审计⑩）：覆盖常见姓氏，其余罕见字归 #。
+// 映射方案：按姓氏首字查静态表（零依赖、零网络）；后续可扩展多音姓（单/曾/解）按名字整体修正。
+const PINYIN_GROUPS: Record<string, string> = {
+  A: "艾安敖",
+  B: "白柏班包暴鲍贝毕边卞薄卜步",
+  C: "蔡曹岑昌常巢晁陈谌程池迟褚淳崔丛",
+  D: "戴党邓狄刁丁东董窦杜段",
+  F: "樊范方房费冯凤傅富",
+  G: "甘高葛耿龚宫勾古顾关管桂郭",
+  H: "韩杭郝何贺衡洪侯胡花华黄霍惠",
+  J: "嵇吉汲纪季贾简姜江蒋焦金靳荆晋",
+  K: "康柯孔匡邝况",
+  L: "赖蓝郎劳雷冷黎李连廉梁廖林凌刘柳龙卢鲁陆路罗骆吕",
+  M: "麻马满毛茅梅孟米苗缪闵明莫牟穆",
+  N: "倪聂牛农",
+  O: "欧区",
+  P: "潘庞裴彭皮平蒲",
+  Q: "齐祁钱强乔秦邱仇屈瞿权全",
+  R: "冉饶任荣阮",
+  S: "沙单商尚邵佘申沈盛师施石时史舒帅司宋苏孙",
+  T: "谭汤唐陶滕田童涂屠",
+  W: "万汪王韦卫魏温文闻翁巫邬吴武伍",
+  X: "奚席夏鲜向项萧肖谢辛邢幸熊徐许薛宣",
+  Y: "严言阎颜杨姚叶殷尹应雍尤于余俞虞禹袁岳云",
+  Z: "臧曾詹张章赵郑钟周朱诸庄卓宗邹左",
+};
+const PINYIN_MAP: Record<string, string> = (() => {
+  const m: Record<string, string> = {};
+  for (const [letter, chars] of Object.entries(PINYIN_GROUPS)) {
+    for (const ch of chars) m[ch] = letter;
+  }
+  return m;
+})();
+
 function indexLetterOf(name: string): string {
-  const first = name.trim().slice(0, 1).toUpperCase();
-  return /^[A-Z]$/.test(first) ? first : "#";
+  const first = name.trim().slice(0, 1);
+  const upper = first.toUpperCase();
+  if (/^[A-Z]$/.test(upper)) return upper;
+  return PINYIN_MAP[first] ?? "#";
 }
 
 function ContactsTab() {
@@ -511,6 +682,10 @@ function ContactsTab() {
   const [confirmDelete, setConfirmDelete] = useState<FriendListItem | null>(null);
   const [deleting, setDeleting] = useState(false);
   const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  // 审计⑩：搜索框（名字/备注/标签）+ 长按移动分组
+  const [query, setQuery] = useState("");
+  const [moveFor, setMoveFor] = useState<FriendListItem | null>(null);
+  const [moveGroup, setMoveGroup] = useState("");
   // 审计⑪：长按弹菜单后抑制随之而来的 click，避免误导航。
   const suppressClickUntil = useRef(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -523,10 +698,19 @@ function ContactsTab() {
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
 
+  // 审计⑩：搜索过滤（名字/备注/签名/标签，纯本地）
+  const filtered = useMemo(() => {
+    const q = query.trim().toLowerCase();
+    if (!q) return friends;
+    return friends.filter((f) =>
+      [f.name, f.remark ?? "", f.signature ?? "", f.tags ?? ""].join(" ").toLowerCase().includes(q),
+    );
+  }, [friends, query]);
+
   // 分组：自定义分组（groupName），示例组固定在末尾（02 D7A）。
   const groups = useMemo(() => {
     const map = new Map<string, FriendListItem[]>();
-    for (const f of friends) {
+    for (const f of filtered) {
       const g = f.groupName?.trim() || "我的朋友";
       const list = map.get(g) ?? [];
       list.push(f);
@@ -542,13 +726,13 @@ function ContactsTab() {
       return aSample - bSample;
     });
     return entries;
-  }, [friends]);
+  }, [filtered]);
 
   const letters = useMemo(() => {
     const set = new Set<string>();
-    for (const f of friends) set.add(indexLetterOf(f.name));
+    for (const f of filtered) set.add(indexLetterOf(f.name));
     return ["↑", ...[...set].sort(), "#"].filter((v, i, arr) => arr.indexOf(v) === i);
-  }, [friends]);
+  }, [filtered]);
 
   const jumpTo = (letter: string) => {
     if (letter === "↑") {
@@ -576,7 +760,20 @@ function ContactsTab() {
             <Icon name="plus" size={24} />
           </button>
         }
-      />
+      >
+        <div className="search-box" role="search">
+          <Icon name="search" size={18} />
+          <input
+            className="search-box__input"
+            type="text"
+            placeholder="搜索名字、备注或标签"
+            aria-label="搜索朋友"
+            data-testid="contacts-search-input"
+            value={query}
+            onChange={(e) => setQuery(e.target.value)}
+          />
+        </div>
+      </PageHeader>
       <div
         className="page-scroll contacts-scroll"
         ref={scrollRef}
@@ -681,19 +878,12 @@ function ContactsTab() {
                           {awake ? "清醒" : "休息"}
                           {f.modelBound ? "" : " · 未绑模型"}
                         </span>
+                        {f.signature ? (
+                          <span className="friend-row__signature" data-testid={`contacts-sign-${f.id}`}>
+                            {f.signature}
+                          </span>
+                        ) : null}
                       </span>
-                      <button
-                        type="button"
-                        className="icon-button"
-                        aria-label="更多操作"
-                        data-testid={`contacts-more-${f.id}`}
-                        onClick={(e) => {
-                          e.stopPropagation();
-                          setActionFor(f);
-                        }}
-                      >
-                        <Icon name="more-horizontal" size={20} />
-                      </button>
                     </div>
                   </div>
                 );
@@ -762,6 +952,18 @@ function ContactsTab() {
               <button
                 type="button"
                 className="ghost-button"
+                data-testid="contacts-action-move-group"
+                onClick={() => {
+                  setMoveFor(actionFor);
+                  setMoveGroup(actionFor.groupName ?? "");
+                  setActionFor(null);
+                }}
+              >
+                移动分组
+              </button>
+              <button
+                type="button"
+                className="ghost-button"
                 onClick={() => {
                   navigate(`/friend/${actionFor.id}`);
                   setActionFor(null);
@@ -822,6 +1024,60 @@ function ContactsTab() {
           </div>
         </div>
       ) : null}
+      {moveFor ? (
+        <div className="sheet-mask" data-testid="contacts-move-group-sheet" onClick={() => setMoveFor(null)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <h2 className="sheet__title">移动「{moveFor.name}」到分组</h2>
+            <div className="group-chip-row">
+              {groups.map(([g]) => (
+                <button
+                  key={g}
+                  type="button"
+                  className={`friend-chip ${moveGroup === g ? "friend-chip--active" : ""}`}
+                  data-testid={`contacts-move-chip-${g}`}
+                  onClick={() => setMoveGroup(g)}
+                >
+                  {g}
+                </button>
+              ))}
+              <button
+                type="button"
+                className={`friend-chip ${moveGroup === "" ? "friend-chip--active" : ""}`}
+                data-testid="contacts-move-chip-default"
+                onClick={() => setMoveGroup("")}
+              >
+                我的朋友
+              </button>
+            </div>
+            <input
+              className="text-input"
+              placeholder="或输入新分组名"
+              aria-label="新分组名"
+              data-testid="contacts-move-input"
+              value={moveGroup}
+              onChange={(e) => setMoveGroup(e.target.value)}
+            />
+            <div className="form-actions">
+              <button type="button" className="ghost-button" onClick={() => setMoveFor(null)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="primary-button"
+                data-testid="contacts-move-confirm"
+                onClick={async () => {
+                  const f = moveFor;
+                  await api.friendSetGroup(f.id, moveGroup.trim() || null);
+                  setMoveFor(null);
+                  void reload();
+                }}
+              >
+                移动
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
     </>
   );
 }
@@ -838,6 +1094,8 @@ function MomentsTab() {
   const [menuFor, setMenuFor] = useState<Awaited<ReturnType<typeof socialApi.momentList>>[number] | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<Awaited<ReturnType<typeof socialApi.momentList>>[number] | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  // H2A：封面 + 我的头像名字顶部
+  const [me, setMe] = useState<MeProfile | null>(null);
 
   const reload = () =>
     socialApi
@@ -849,7 +1107,10 @@ function MomentsTab() {
       .catch(() => setLoaded(true));
 
   useEffect(() => {
-    if (active) void reload();
+    if (active) {
+      void reload();
+      void socialApi.meProfileGet().then(setMe).catch(() => undefined);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
 
@@ -869,7 +1130,20 @@ function MomentsTab() {
             <Icon name="edit" size={22} />
           </button>
         }
-      />
+      >
+        {/* H2A：封面 + 我的头像名字 */}
+        <div className="moments-cover" data-testid="moments-cover">
+          <div
+            className="moments-cover__bg"
+            aria-hidden="true"
+            style={me?.avatar ? { backgroundImage: `url(${me.avatar})` } : undefined}
+          />
+          <div className="moments-cover__who">
+            <Avatar src={me?.avatar ?? null} name={me?.name ?? "我"} size={52} />
+            <span className="moments-cover__name">{me?.name ?? "我"}</span>
+          </div>
+        </div>
+      </PageHeader>
       <div className="page-scroll" data-testid="scroll-moments" data-scroll-key="moments">
         {loaded && moments.length === 0 ? (
           <div className="state-card" data-testid="moments-empty">
@@ -906,9 +1180,10 @@ function MomentsTab() {
                   </div>
                 </div>
                 {m.content ? <p className="moment-card__text">{m.content}</p> : null}
-                {m.images.length > 0 ? (
-                  <div className={`moment-grid moment-grid--${Math.min(m.images.length, 9)}`}>
-                    {m.images.slice(0, 9).map((img, i) => (
+                {(m.thumbs.length ? m.thumbs : m.images).length > 0 ? (
+                  // 审计⑪：列表用缩略图渲染（thumbs），不全量读回大图
+                  <div className={`moment-grid moment-grid--${Math.min((m.thumbs.length ? m.thumbs : m.images).length, 9)}`}>
+                    {(m.thumbs.length ? m.thumbs : m.images).slice(0, 9).map((img, i) => (
                       <img key={i} src={img} alt="" className="moment-grid__img" />
                     ))}
                   </div>

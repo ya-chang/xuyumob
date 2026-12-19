@@ -174,8 +174,27 @@ pub fn conversation_touch(
     Ok(())
 }
 
-/// 删除会话（P01 长按删除）：只删聊天记录与会话状态，朋友与记忆保留。
+/// 清空聊天记录（P06 ···菜单）：只删消息记录；
+/// 会话的置顶/免打扰/草稿状态保留（审计⑫：清空不连带删会话状态）。
 pub fn conversation_clear(conn: &Connection, friend_id: &str) -> Result<usize> {
+    let now = now_ms();
+    let n = conn.execute(
+        "UPDATE messages SET deleted_at = ?2, updated_at = ?2
+         WHERE friend_id = ?1 AND deleted_at IS NULL",
+        params![friend_id, now],
+    )?;
+    conn.execute(
+        "UPDATE conversations SET unread_count = 0, last_message_preview = NULL,
+                last_message_at = NULL, updated_at = ?2
+         WHERE friend_id = ?1 AND deleted_at IS NULL",
+        params![friend_id, now],
+    )?;
+    Ok(n)
+}
+
+/// 删除会话（P01 长按删除）：删聊天记录与会话状态（含草稿/未读/置顶），
+/// 朋友与记忆保留，可从通讯录重新发起。
+pub fn conversation_delete(conn: &Connection, friend_id: &str) -> Result<usize> {
     let now = now_ms();
     let n = conn.execute(
         "UPDATE messages SET deleted_at = ?2, updated_at = ?2
@@ -325,18 +344,19 @@ pub fn search_all(conn: &Connection, query: &str, limit: u32) -> Result<SearchHi
     }
 
     for (id, content, created_at) in message_ids {
-        let friend_name: Option<(String, Option<String>)> = conn
+        // M3 审计⑨：命中结果带 friend_id（点击定位 P05 需要；此前硬编码空串是 bug）。
+        let friend_info: Option<(String, String, Option<String>)> = conn
             .query_row(
-                "SELECT f.name, f.avatar_path FROM messages m
+                "SELECT m.friend_id, f.name, f.avatar_path FROM messages m
                  JOIN friends f ON f.id = m.friend_id
                  WHERE m.id = ?1 AND f.deleted_at IS NULL",
                 params![id],
-                |row| Ok((row.get(0)?, row.get(1)?)),
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
             )
             .optional()?;
-        if let Some((name, avatar)) = friend_name {
+        if let Some((fid, name, avatar)) = friend_info {
             hits.messages.push(SearchHit {
-                friend_id: String::new(),
+                friend_id: fid,
                 friend_name: name,
                 avatar,
                 message_id: Some(id),
@@ -374,6 +394,9 @@ pub struct MomentRow {
     pub author_avatar: Option<String>,
     pub content: String,
     pub images: Vec<String>,
+    /// 缩略图（M3 审计⑪）：由桥层从派生缩略图文件填充，列表渲染用，不落库。
+    #[serde(default)]
+    pub thumbs: Vec<String>,
     pub location: Option<String>,
     pub created_at: i64,
 }
@@ -475,6 +498,7 @@ pub fn list_moments(
             author_avatar,
             content,
             images: serde_json::from_str(&images_json).unwrap_or_default(),
+            thumbs: Vec::new(),
             location,
             created_at,
         });
@@ -513,6 +537,7 @@ pub fn get_moment(conn: &Connection, id: &str) -> Result<Option<MomentRow>> {
             author_avatar,
             content,
             images: serde_json::from_str(&images_json).unwrap_or_default(),
+            thumbs: Vec::new(),
             location,
             created_at,
         }));
@@ -556,9 +581,10 @@ pub struct RelationStats {
 }
 
 pub fn relation_stats(conn: &Connection, friend_id: &str) -> Result<RelationStats> {
+    // 审计⑫（M3）：相识天数按朋友 created_at 起算（不是首条消息时间）。
     let first_at: Option<i64> = conn
         .query_row(
-            "SELECT MIN(created_at) FROM messages WHERE friend_id = ?1 AND deleted_at IS NULL",
+            "SELECT created_at FROM friends WHERE id = ?1",
             params![friend_id],
             |row| row.get(0),
         )
@@ -630,19 +656,36 @@ pub fn global_stats(conn: &Connection, month_start_ms: i64) -> Result<GlobalStat
         [],
         |row| row.get(0),
     )?;
-    let (month_input, month_output, month_total, month_turns) = conn.query_row(
+    // 审计④（M3）：轮数与未返回用量按 reply_group 组末行去重——分条回复一行一条，
+    // 逐行计数会把一轮误报成 N 次；usage 挂在组末行，故只看组末。
+    // 轮数统计全部组末 assistant 行（含服务商未返回用量的轮），Token 求和只计真实 usage 行。
+    let (month_input, month_output, month_total) = conn.query_row(
         "SELECT COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
-                COALESCE(SUM(total_tokens), 0),
-                COALESCE(SUM(CASE WHEN role = 'assistant' THEN 1 ELSE 0 END), 0)
-         FROM messages
-         WHERE deleted_at IS NULL AND usage_source = 'api' AND created_at >= ?1",
+                COALESCE(SUM(total_tokens), 0)
+         FROM messages m
+         WHERE m.deleted_at IS NULL AND m.usage_source = 'api' AND m.created_at >= ?1
+           AND m.rowid = (SELECT MAX(m2.rowid) FROM messages m2
+                          WHERE m2.deleted_at IS NULL
+                            AND COALESCE(m2.reply_group_id, m2.id) = COALESCE(m.reply_group_id, m.id))",
         params![month_start_ms],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+    )?;
+    let month_turns: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM messages m
+         WHERE m.deleted_at IS NULL AND m.role = 'assistant' AND m.created_at >= ?1
+           AND m.rowid = (SELECT MAX(m2.rowid) FROM messages m2
+                          WHERE m2.deleted_at IS NULL
+                            AND COALESCE(m2.reply_group_id, m2.id) = COALESCE(m.reply_group_id, m.id))",
+        params![month_start_ms],
+        |row| row.get(0),
     )?;
     let unreturned: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM messages
-         WHERE deleted_at IS NULL AND role = 'assistant' AND status = 'done'
-           AND usage_source IS NULL AND created_at >= ?1",
+        "SELECT COUNT(*) FROM messages m
+         WHERE m.deleted_at IS NULL AND m.role = 'assistant' AND m.status = 'done'
+           AND m.usage_source IS NULL AND m.created_at >= ?1
+           AND m.rowid = (SELECT MAX(m2.rowid) FROM messages m2
+                          WHERE m2.deleted_at IS NULL
+                            AND COALESCE(m2.reply_group_id, m2.id) = COALESCE(m.reply_group_id, m.id))",
         params![month_start_ms],
         |row| row.get(0),
     )?;

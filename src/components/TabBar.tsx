@@ -6,6 +6,7 @@ import { navigate, TABS, type TabKey } from "../lib/router";
 /** 底部四 Tab：只在一级页渲染；键盘弹起时由 [data-keyboard="open"] 规则隐藏。 */
 export function TabBar({ active }: { active: TabKey }) {
   const [unread, setUnread] = useState(0);
+  const [momentsDot, setMomentsDot] = useState(false);
 
   // 消息 Tab 未读总数角标（P01）：本地聚合会话未读，零 Token；Tab 切换时刷新。
   useEffect(() => {
@@ -15,6 +16,37 @@ export function TabBar({ active }: { active: TabKey }) {
       .then((list) => {
         if (!alive) return;
         setUnread(list.reduce((sum, c) => sum + (c.muted ? 0 : c.unread), 0));
+      })
+      .catch(() => undefined);
+    return () => {
+      alive = false;
+    };
+  }, [active]);
+
+  // 动态 Tab 新动态红点（M3 审计⑪ / 02 H7A）：最新动态时间晚于上次浏览即亮，零 Token。
+  useEffect(() => {
+    let alive = true;
+    const LAST_SEEN = "xuyu.moments.lastSeen";
+    if (active === "moments") {
+      try {
+        localStorage.setItem(LAST_SEEN, String(Date.now()));
+      } catch {
+        // 忽略
+      }
+      setMomentsDot(false);
+      return;
+    }
+    socialApi
+      .momentList(null, 1)
+      .then((rows) => {
+        if (!alive) return;
+        let lastSeen = 0;
+        try {
+          lastSeen = Number(localStorage.getItem(LAST_SEEN) ?? 0) || 0;
+        } catch {
+          lastSeen = 0;
+        }
+        setMomentsDot(rows.length > 0 && rows[0].createdAt > lastSeen);
       })
       .catch(() => undefined);
     return () => {
@@ -44,6 +76,9 @@ export function TabBar({ active }: { active: TabKey }) {
                 <span className="tabbar__badge" data-testid="tab-messages-badge">
                   {unread > 99 ? "99+" : unread}
                 </span>
+              ) : null}
+              {tab.key === "moments" && momentsDot ? (
+                <span className="tabbar__dot" data-testid="tab-moments-dot" aria-label="有新动态" />
               ) : null}
             </span>
             <span className="tabbar__label">{tab.label}</span>
