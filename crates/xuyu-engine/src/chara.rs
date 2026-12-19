@@ -34,6 +34,8 @@ pub struct CharaCard {
     pub worldbook: Vec<WorldbookEntry>,
     /// "json" | "png"
     pub source_kind: String,
+    /// 头像（data URL）：JSON 卡取 avatar 字段，PNG 卡取整图；预览确认后由前端压缩导入。
+    pub avatar: Option<String>,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -134,6 +136,12 @@ pub fn parse_chara_json(text: &str) -> Result<CharaCard, CharaError> {
         tags,
         worldbook: parse_worldbook(&root),
         source_kind: "json".to_string(),
+        // 头像白名单：只接受内嵌 data URL 图片，外部 URL/路径一律丢弃。
+        avatar: root
+            .get("avatar")
+            .and_then(Value::as_str)
+            .filter(|s| s.starts_with("data:image/"))
+            .map(str::to_string),
     })
 }
 
@@ -223,6 +231,8 @@ pub fn parse_chara_bytes(bytes: &[u8]) -> Result<CharaCard, CharaError> {
             .map_err(|e| CharaError::Decompress(format!("内层不是 UTF-8：{e}")))?;
         let mut card = parse_chara_json(json_text)?;
         card.source_kind = "png".to_string();
+        // PNG 卡头像 = 整张卡图（预览确认后由前端压缩导入，原图不落库）。
+        card.avatar = Some(format!("data:image/png;base64,{}", B64.encode(bytes)));
         return Ok(card);
     }
     Err(CharaError::UnsupportedFormat)

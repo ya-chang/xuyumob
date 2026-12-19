@@ -12,6 +12,7 @@ import {
   type FriendInput,
   type LorebookInput,
 } from "../lib/api";
+import { compressDataUrl } from "../lib/image";
 import { goBack, navigate, replaceRoute, type TabKey } from "../lib/router";
 import { emptyFriendDraft } from "./FriendEditPage";
 import { setPendingDraft } from "../lib/pendingDraft";
@@ -98,6 +99,11 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
     setBusy(true);
     try {
       let target = preview.draft;
+      // 审计⑪：角色卡头像（PNG 整图 / JSON avatar）经压缩后导入，原图不落库。
+      if (!target.avatar && preview.card.avatar) {
+        const { full } = await compressDataUrl(preview.card.avatar);
+        if (full) target = { ...target, avatar: full };
+      }
       if (mode === "fresh") {
         const dupId = await api.friendNameExists(preview.draft.name);
         if (dupId) {
@@ -107,8 +113,8 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
       }
       if (mode === "replace" && dup) target = { ...target, id: dup.id };
       if (mode === "copy" && dup) target = { ...target, name: `${dup.name}(副本)` };
-      const saved = await api.friendSave(target);
-      await api.friendSaveLorebook(saved.full.id, preview.lorebook);
+      // 审计⑪：朋友 + 世界书同事务原子落库，失败不留半成品。
+      const saved = await api.friendSaveFull(target, preview.lorebook);
       // G6B：导入完成落朋友详情
       replaceRoute(`/friend/${saved.full.id}`);
     } catch (e) {
@@ -209,7 +215,11 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
             <h2 className="sheet__title">导入预览</h2>
             <div className="preview-head">
               <span className="avatar-picker" aria-hidden="true">
-                <Icon name="user" size={26} />
+                {preview.card.avatar ? (
+                  <img src={preview.card.avatar} alt="" className="preview-avatar" data-testid="p08-preview-avatar" />
+                ) : (
+                  <Icon name="user" size={26} />
+                )}
               </span>
               <div>
                 <p className="preview-name" data-testid="p08-preview-name">{preview.card.name}</p>
@@ -223,7 +233,17 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
             </p>
             <p data-testid="p08-preview-worldbook">世界书：{preview.card.worldbook.length} 条</p>
             <p data-testid="p08-preview-greeting">开场白：{preview.card.firstMes || "（无）"}</p>
-            <p data-testid="p08-preview-examples">示例对话：{preview.card.mesExample ? "有" : "无"}</p>
+            <p data-testid="p08-preview-examples">
+              示例对话：
+              {preview.card.mesExample ? (
+                <details data-testid="p08-preview-examples-body">
+                  <summary>有（点击查看）</summary>
+                  <pre className="preview-examples-text">{preview.card.mesExample}</pre>
+                </details>
+              ) : (
+                "无"
+              )}
+            </p>
             <p className="hint-line">导入内容不带任何 API Key / 模型服务信息；导入后需为朋友单独绑定模型。</p>
             <div className="form-actions">
               <button type="button" className="ghost-button" onClick={() => setPreview(null)} data-testid="p08-preview-cancel">

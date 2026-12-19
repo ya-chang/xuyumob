@@ -245,6 +245,30 @@ pub fn friend_save(
     Ok(view_of(full, lorebook))
 }
 
+fn lorebook_rows(friend_id: &str, entries: &[LorebookInput], now: i64) -> Vec<LorebookEntry> {
+    entries
+        .iter()
+        .enumerate()
+        .map(|(i, e)| LorebookEntry {
+            id: e
+                .id
+                .clone()
+                .filter(|s| !s.is_empty())
+                .unwrap_or_else(new_id),
+            friend_id: friend_id.to_string(),
+            title: e.title.clone(),
+            keywords: e.keywords.clone(),
+            content: e.content.clone(),
+            is_constant: e.constant,
+            priority: 100,
+            order_index: i as i64,
+            enabled: e.enabled,
+            created_at: now,
+            updated_at: now,
+        })
+        .collect()
+}
+
 /// 保存世界书（与 friend_save 分开调用，避免大 JSON 反复传；创建后/保存时调用一次）。
 #[tauri::command]
 pub fn friend_save_lorebook(
@@ -264,29 +288,61 @@ pub fn friend_save_lorebook(
         return Err("朋友不存在".to_string());
     }
     let now = now_ms();
-    let rows: Vec<LorebookEntry> = entries
-        .iter()
-        .enumerate()
-        .map(|(i, e)| LorebookEntry {
-            id: e
-                .id
-                .clone()
-                .filter(|s| !s.is_empty())
-                .unwrap_or_else(new_id),
-            friend_id: friend_id.clone(),
-            title: e.title.clone(),
-            keywords: e.keywords.clone(),
-            content: e.content.clone(),
-            is_constant: e.constant,
-            priority: 100,
-            order_index: i as i64,
-            enabled: e.enabled,
-            created_at: now,
-            updated_at: now,
-        })
-        .collect();
+    let rows = lorebook_rows(&friend_id, &entries, now);
     replace_lorebook(conn, &friend_id, &rows, now).map_err(|e| e.to_string())?;
     Ok(list_lorebook(conn, &friend_id).map_err(|e| e.to_string())?)
+}
+
+/// 原子保存：朋友 + 世界书在同一事务里落库，任一步失败整体回滚（审计⑪：不留半成品）。
+#[tauri::command]
+pub fn friend_save_full(
+    state: State<'_, AppState>,
+    input: FriendInput,
+    entries: Vec<LorebookInput>,
+) -> Result<FriendView, String> {
+    let name = input.name.trim().to_string();
+    if name.is_empty() {
+        return Err("名字不能为空".to_string());
+    }
+    if name.chars().count() > 40 {
+        return Err("名字最多 40 字".to_string());
+    }
+    if entries.len() > 200 {
+        return Err("世界书最多 200 条".to_string());
+    }
+    let mut db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let now = now_ms();
+    let id = db
+        .with_transaction(|tx| {
+            let id = match input.id.as_deref().filter(|s| !s.is_empty()) {
+                Some(existing) => {
+                    let mut full = to_full(&input, existing.to_string(), now);
+                    if let Some(old) = get_friend_full(tx, existing)? {
+                        full.created_at = old.created_at;
+                        full.model_binding = old.model_binding;
+                        full.is_pinned = old.is_pinned;
+                        full.is_muted = old.is_muted;
+                        full.sort_order = old.sort_order;
+                    }
+                    update_friend_full(tx, &full)?;
+                    existing.to_string()
+                }
+                None => {
+                    let id = new_id();
+                    insert_friend_full(tx, &to_full(&input, id.clone(), now))?;
+                    id
+                }
+            };
+            let rows = lorebook_rows(&id, &entries, now);
+            replace_lorebook(tx, &id, &rows, now)?;
+            Ok(id)
+        })
+        .map_err(|e| e.to_string())?;
+    let full = get_friend_full(db.conn(), &id)
+        .map_err(|e| e.to_string())?
+        .ok_or("朋友保存后读取失败")?;
+    let lorebook = list_lorebook(db.conn(), &id).map_err(|e| e.to_string())?;
+    Ok(view_of(full, lorebook))
 }
 
 /// 重名检查：返回已存在的同名朋友 id（exclude_id 编辑时排除自己）。

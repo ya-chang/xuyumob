@@ -205,6 +205,8 @@ export interface CharaCard {
   tags: string[];
   worldbook: Array<{ title: string; keywords: string[]; content: string; enabled: boolean; constant: boolean }>;
   sourceKind: string;
+  /** 头像 data URL（JSON 卡 avatar 字段 / PNG 卡整图）；预览确认后压缩导入 */
+  avatar: string | null;
 }
 
 function emptyPersona(): PersonaInput {
@@ -328,6 +330,17 @@ export const api = {
   },
   friendSaveLorebook: (friendId: string, entries: LorebookInput[]) =>
     invoke<LorebookInput[]>("friend_save_lorebook", { friendId, entries }),
+  friendSaveFull: async (input: FriendInput, entries: LorebookInput[]): Promise<FriendView> => {
+    const raw = await invoke<{ full: FriendFullRaw; lorebook: LorebookInput[]; modelBinding: unknown }>(
+      "friend_save_full",
+      { input, entries },
+    );
+    return {
+      full: hydrateFriend(raw.full),
+      lorebook: raw.lorebook.map((e) => ({ ...e, id: e.id ?? null })),
+      modelBinding: hydrateBinding(raw.full.modelBinding),
+    };
+  },
   friendNameExists: (name: string, excludeId?: string | null) =>
     invoke<string | null>("friend_name_exists", { name, excludeId: excludeId ?? null }),
   friendDelete: (id: string) => invoke<number>("friend_delete", { id }),

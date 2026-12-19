@@ -126,7 +126,7 @@ export function MomentPublishPage(): ReactElement {
             onClick={() => void publish()}
             data-testid="moment-publish-btn"
           >
-            {publishing ? "发布中…" : "发布"}
+            {publishing ? "发表中…" : "发表"}
           </button>
         }
       />
@@ -175,6 +175,40 @@ export function MomentPublishPage(): ReactElement {
               >
                 <Icon name="x" size={14} />
               </button>
+              {i > 0 ? (
+                <button
+                  type="button"
+                  className="moment-grid__move moment-grid__move--left"
+                  aria-label="左移"
+                  data-testid={`moment-move-left-${i}`}
+                  onClick={() =>
+                    setDraft((d) => {
+                      const images = [...d.images];
+                      [images[i - 1], images[i]] = [images[i], images[i - 1]];
+                      return { ...d, images };
+                    })
+                  }
+                >
+                  <Icon name="chevron-left" size={13} />
+                </button>
+              ) : null}
+              {i < draft.images.length - 1 ? (
+                <button
+                  type="button"
+                  className="moment-grid__move moment-grid__move--right"
+                  aria-label="右移"
+                  data-testid={`moment-move-right-${i}`}
+                  onClick={() =>
+                    setDraft((d) => {
+                      const images = [...d.images];
+                      [images[i + 1], images[i]] = [images[i], images[i + 1]];
+                      return { ...d, images };
+                    })
+                  }
+                >
+                  <Icon name="chevron-right" size={13} />
+                </button>
+              ) : null}
             </div>
           ))}
           {draft.images.length < 9 ? (
@@ -251,6 +285,8 @@ export function MomentPublishPage(): ReactElement {
 export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: string }): ReactElement {
   const [moment, setMoment] = useState<MomentRow | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
+  const [preview, setPreview] = useState<number | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
     void socialApi.momentGet(momentId).then(setMoment).catch(() => undefined);
@@ -284,7 +320,14 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
             {moment.images.length > 0 ? (
               <div className={`moment-grid moment-grid--${Math.min(moment.images.length, 9)}`}>
                 {moment.images.map((img, i) => (
-                  <img key={i} src={img} alt="" className="moment-grid__img" />
+                  <img
+                    key={i}
+                    src={img}
+                    alt=""
+                    className="moment-grid__img"
+                    data-testid={`moment-img-${i}`}
+                    onClick={() => setPreview(i)}
+                  />
                 ))}
               </div>
             ) : null}
@@ -293,12 +336,87 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
                 <Icon name="map-pin" size={13} /> {moment.location}
               </p>
             ) : null}
+            <div className="detail-actions">
+              <button
+                type="button"
+                className="ghost-button"
+                data-testid="moment-copy-text"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(moment.content).catch(() => undefined);
+                  setToast("已复制文字");
+                }}
+              >
+                复制文字
+              </button>
+            </div>
           </article>
         ) : (
           <div className="state-card">加载中…</div>
         )}
       </div>
 
+      {/* 图片预览（点开左右滑） */}
+      {preview != null && moment ? (
+        <div
+          className="moment-preview"
+          data-testid="moment-preview"
+          onClick={() => setPreview(null)}
+          onKeyDown={(e) => {
+            if (e.key === "ArrowLeft") setPreview((p) => (p != null ? Math.max(0, p - 1) : p));
+            if (e.key === "ArrowRight")
+              setPreview((p) => (p != null ? Math.min(moment.images.length - 1, p + 1) : p));
+          }}
+          role="dialog"
+          aria-label="图片预览"
+        >
+          <img src={moment.images[preview]} alt="" />
+          <div className="moment-preview__nav">
+            <button
+              type="button"
+              aria-label="上一张"
+              data-testid="moment-preview-prev"
+              disabled={preview <= 0}
+              onClick={(e) => {
+                e.stopPropagation();
+                setPreview((p) => (p != null ? Math.max(0, p - 1) : p));
+              }}
+            >
+              上一张
+            </button>
+            <span style={{ color: "#fff", alignSelf: "center" }}>
+              {preview + 1}/{moment.images.length}
+            </span>
+            <button
+              type="button"
+              aria-label="下一张"
+              data-testid="moment-preview-next"
+              disabled={preview >= moment.images.length - 1}
+              onClick={(e) => {
+                e.stopPropagation();
+                setPreview((p) => (p != null ? Math.min(moment.images.length - 1, p + 1) : p));
+              }}
+            >
+              下一张
+            </button>
+            <button
+              type="button"
+              aria-label="关闭预览"
+              onClick={(e) => {
+                e.stopPropagation();
+                setPreview(null);
+              }}
+            >
+              关闭
+            </button>
+          </div>
+        </div>
+      ) : null}
+
+      {toast ? (
+        <div className="toast" role="status" data-testid="moment-detail-toast">
+          {toast}
+        </div>
+      ) : null}
       {confirmDelete && moment ? (
         <div className="sheet-mask" onClick={() => setConfirmDelete(false)}>
           <div className="sheet" onClick={(e) => e.stopPropagation()}>

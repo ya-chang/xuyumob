@@ -1,5 +1,5 @@
 // P06 朋友详情完整版（M2-B：封面头 / 关系数据 / 专属模型 / ···菜单）。
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
 import { presetById } from "../data/providerPresets";
@@ -38,6 +38,17 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmAction, setConfirmAction] = useState<"clear" | "delete" | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const [personaFull, setPersonaFull] = useState(false);
+  const [flags, setFlags] = useState<{ pinned: boolean; muted: boolean }>({ pinned: false, muted: false });
+
+  // 人设简介摘要（M2-B）：结构化取背景/性格，自由文本取全文。
+  const personaSummary = useMemo(() => {
+    const p = view?.full.persona;
+    if (!p) return "";
+    return p.mode === "structured"
+      ? [p.fields.background, p.fields.personality].filter(Boolean).join(" · ")
+      : p.text;
+  }, [view]);
 
   const reload = useCallback(async () => {
     setState("loading");
@@ -50,6 +61,13 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
       setView(v);
       setBinding(v.modelBinding);
       socialApi.relationStats(friendId).then(setStats).catch(() => undefined);
+      socialApi
+        .conversationList()
+        .then((list) => {
+          const mine = list.find((c) => c.friendId === friendId);
+          if (mine) setFlags({ pinned: mine.pinned, muted: mine.muted });
+        })
+        .catch(() => undefined);
       setState("ready");
     } catch {
       setState("error");
@@ -82,6 +100,13 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
       const result = await api.providerTest(pick.providerId);
       setPick((p) => ({ ...p, models: result.models.map((m) => m.id) }));
       if (!result.ok) setBindError(result.errorDetail ?? "拉取模型列表失败");
+      else {
+        // 审计⑪：服务商标注的窗口要带入绑定，不得丢弃自动识别结果。
+        const chosen = result.models.find((m) => m.id === pick.model.trim());
+        if (chosen && chosen.contextWindow != null) {
+          setPick((p) => ({ ...p, contextWindow: String(chosen.contextWindow) }));
+        }
+      }
     } catch (e) {
       setBindError(String(e));
     } finally {
@@ -186,6 +211,54 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                 <span className="relation-cell__num">{stats?.totalTokens ?? 0}</span>
                 <span className="relation-cell__label">累计 Token</span>
               </div>
+            </div>
+
+            {/* 人设简介摘要 + 查看完整（M2-B） */}
+            {personaSummary ? (
+              <div className="notice-card" data-testid="p06-persona">
+                <Icon name="user" size={16} />
+                <span>
+                  {personaFull ? personaSummary : `${personaSummary.slice(0, 80)}${personaSummary.length > 80 ? "…" : ""}`}
+                </span>
+                {personaSummary.length > 80 ? (
+                  <button
+                    type="button"
+                    className="ghost-button ghost-button--sm"
+                    data-testid="p06-persona-toggle"
+                    onClick={() => setPersonaFull((v) => !v)}
+                  >
+                    {personaFull ? "收起" : "查看完整"}
+                  </button>
+                ) : null}
+              </div>
+            ) : null}
+
+            {/* 会话设置：置顶 / 免打扰（M2-B） */}
+            <div className="detail-actions detail-actions--switches">
+              <label className="switch-row" data-testid="p06-pin-row">
+                <span>置顶会话</span>
+                <input
+                  type="checkbox"
+                  checked={flags.pinned}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setFlags((f) => ({ ...f, pinned: next }));
+                    void socialApi.conversationSetFlags(friendId, next, null).catch(() => undefined);
+                  }}
+                />
+              </label>
+              <label className="switch-row" data-testid="p06-mute-row">
+                <span>免打扰</span>
+                <input
+                  type="checkbox"
+                  checked={flags.muted}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setFlags((f) => ({ ...f, muted: next }));
+                    void socialApi.conversationSetFlags(friendId, null, next).catch(() => undefined);
+                  }}
+                />
+              </label>
             </div>
 
             {/* 专属模型（M2-B） */}
@@ -353,7 +426,14 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                     value={pick.providerId}
                     onChange={(e) => {
                       const p = providers.find((x) => x.id === e.target.value);
-                      setPick((s) => ({ ...s, providerId: e.target.value, model: s.model || p?.model || "", models: [] }));
+                      // 审计⑪：切换服务商清旧模型与旧窗口，避免残留串到新服务商。
+                      setPick((s) => ({
+                        ...s,
+                        providerId: e.target.value,
+                        model: p?.model ?? "",
+                        contextWindow: "",
+                        models: [],
+                      }));
                     }}
                     data-testid="p06-binding-provider"
                   >

@@ -14,9 +14,7 @@
   gap: 8px;
   padding: 10px 12px;
   padding-top: max(10px, env(safe-area-inset-top));
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
-  background: color-mix(in srgb, var(--surface, #fff) 72%, transparent);
+  background: var(--color-header-bg, var(--surface, #fff));
   border-bottom: 1px solid var(--line, rgba(0, 0, 0, 0.06));
 }
 
@@ -116,15 +114,13 @@
 }
 
 .bubble--user {
-  background: linear-gradient(135deg, #6f8cff, #8a6cff);
-  color: #fff;
+  background: var(--color-accent, #2f6fed);
+  color: var(--color-on-accent, #fff);
   border-bottom-right-radius: 6px;
 }
 
 .bubble--assistant {
-  background: color-mix(in srgb, var(--surface, #fff) 88%, transparent);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: var(--color-surface, var(--surface, #fff));
   border: 1px solid var(--line, rgba(0, 0, 0, 0.05));
   border-bottom-left-radius: 6px;
 }
@@ -190,9 +186,7 @@
   align-items: flex-end;
   gap: 8px;
   padding: 10px 12px calc(10px + var(--keyboard-inset, 0px) + env(safe-area-inset-bottom));
-  background: color-mix(in srgb, var(--surface, #fff) 78%, transparent);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+  background: var(--color-tabbar-bg, var(--surface, #fff));
   border-top: 1px solid var(--line, rgba(0, 0, 0, 0.06));
 }
 
@@ -210,8 +204,8 @@
 }
 
 .icon-button--send {
-  background: linear-gradient(135deg, #6f8cff, #8a6cff);
-  color: #fff;
+  background: var(--color-accent, #2f6fed);
+  color: var(--color-on-accent, #fff);
 }
 .icon-button--stop {
   background: #fee2e2;

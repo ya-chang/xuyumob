@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   friendGet: vi.fn(),
   friendSave: vi.fn(),
   friendSaveLorebook: vi.fn(),
+  friendSaveFull: vi.fn(),
   friendNameExists: vi.fn(),
   friendDelete: vi.fn(),
   charaParse: vi.fn(),
@@ -39,6 +40,11 @@ beforeEach(() => {
     lorebook: [],
     modelBinding: null,
   }));
+  mocks.friendSaveFull.mockImplementation(async (input: { name: string }) => ({
+    full: { id: "f-new", name: input.name, tags: [], persona: "{}", schedule: "{}", modelBinding: null },
+    lorebook: [],
+    modelBinding: null,
+  }));
   mocks.friendSaveLorebook.mockResolvedValue([]);
   mocks.friendNameExists.mockResolvedValue(null);
   mocks.charaParse.mockResolvedValue({
@@ -52,6 +58,7 @@ beforeEach(() => {
     tags: ["日常"],
     worldbook: [{ title: "咖啡馆", keys: [], keywords: ["咖啡"], content: "街角", enabled: true, constant: false }],
     sourceKind: "json",
+    avatar: null,
   });
 });
 
@@ -85,7 +92,7 @@ describe("P07 未保存守卫（F7A 三选一弹窗）", () => {
     await userEvent.click(screen.getByTestId("back-button"));
     await screen.findByTestId("p07-leave-dialog");
     await userEvent.click(screen.getByTestId("p07-leave-save"));
-    await waitFor(() => expect(mocks.friendSave).toHaveBeenCalled());
+    await waitFor(() => expect(mocks.friendSaveFull).toHaveBeenCalled());
     await waitFor(() => expect(window.location.pathname).toBe("/friend/f-new"));
   });
 
@@ -125,6 +132,7 @@ describe("P07 人设双模式与粗估标注（F3C/F4A）", () => {
     expect(dup.textContent).toContain("小雨");
     await userEvent.click(screen.getByTestId("p07-dup-cancel"));
     expect(mocks.friendSave).not.toHaveBeenCalled();
+    expect(mocks.friendSaveFull).not.toHaveBeenCalled();
   });
 });
 
@@ -156,6 +164,7 @@ describe("P08 新建/导入页（G1A/G3A/G4A）", () => {
     const err = await screen.findByTestId("p08-import-error");
     expect(err.textContent).toContain("缺少名字");
     expect(mocks.friendSave).not.toHaveBeenCalled();
+    expect(mocks.friendSaveFull).not.toHaveBeenCalled();
     void second;
   });
 
@@ -172,11 +181,11 @@ describe("P08 新建/导入页（G1A/G3A/G4A）", () => {
     expect(screen.getByTestId("p08-preview-worldbook").textContent).toContain("1 条");
 
     await userEvent.click(screen.getByTestId("p08-preview-confirm"));
-    await waitFor(() => expect(mocks.friendSave).toHaveBeenCalledTimes(1));
-    await waitFor(() => expect(mocks.friendSaveLorebook).toHaveBeenCalledWith("f-new", expect.any(Array)));
+    // 审计⑪：朋友 + 世界书同事务原子落库（一次 friend_save_full 调用）
+    await waitFor(() => expect(mocks.friendSaveFull).toHaveBeenCalledTimes(1));
     await waitFor(() => expect(window.location.pathname).toBe("/friend/f-new"));
     // 导入内容不带 API 信息（白名单映射）
-    const saved = mocks.friendSave.mock.calls[0][0];
+    const saved = mocks.friendSaveFull.mock.calls[0][0];
     expect(JSON.stringify(saved)).not.toMatch(/apiKey|baseUrl/);
   });
 });

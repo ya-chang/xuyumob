@@ -31,7 +31,10 @@ export const SECONDARY_ROUTES: readonly SecondaryDef[] = [
   { path: "/friend", pageId: "P06", title: "朋友详情", parentTab: "contacts", param: "id" },
   { path: "/friend-edit", pageId: "P07", title: "编辑朋友", parentTab: "contacts", param: "id" },
   { path: "/friend-new", pageId: "P08", title: "新建朋友", parentTab: "contacts" },
-  { path: "/moment", pageId: "P09", title: "动态详情 / 发布", parentTab: "moments", param: "id" },
+  { path: "/moment", pageId: "P09", title: "动态详情", parentTab: "moments", param: "id" },
+  { path: "/moment-publish", pageId: "P09P", title: "发布动态", parentTab: "moments" },
+  { path: "/moment-list", pageId: "P03L", title: "动态列表", parentTab: "moments", param: "id" },
+  { path: "/me-edit", pageId: "P04E", title: "编辑资料", parentTab: "me" },
   { path: "/appearance", pageId: "P10", title: "主题外观", parentTab: "me" },
   { path: "/plugins", pageId: "P11", title: "插件中心", parentTab: "me" },
   { path: "/model-service", pageId: "P12", title: "模型服务", parentTab: "me", param: "id" },
@@ -136,9 +139,10 @@ function allowLeave(intent: LeaveIntent): boolean {
   return leaveGuard ? leaveGuard(intent) : true;
 }
 
-/** 弹窗三选一后「保存并退出 / 不保存退出」的强制出口（跳过守卫执行原意图）。 */
+/** 弹窗三选一后「保存并退出 / 不保存退出」的强制出口（跳过守卫执行原意图）。
+ *  审计⑪：不在此预置旁路——导航路径不经过 allowLeave，预置会残留误放行下一次返回；
+ *  走 History 的返回由 goBackInternal 在 popstate 前自行置一次性旁路。 */
 export function forceLeave(intent: LeaveIntent, fallbackTab?: TabKey): void {
-  bypassGuardOnce = true;
   if (intent.kind === "back") {
     goBackInternal(fallbackTab);
   } else {

@@ -50,7 +50,8 @@ function draftFromPreset(p: ProviderPreset): Draft {
     presetId: p.id,
     baseUrl: p.baseUrl,
     model: p.defaultModel,
-    allowPrivateHttp: Boolean(p.privateHttp),
+    // 审计⑪：Ollama 等私网预设不自动勾选放开明文，必须用户显式勾选。
+    allowPrivateHttp: false,
   };
 }
 
@@ -107,6 +108,8 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
   const [saveError, setSaveError] = useState<string | null>(null);
   const [deleting, setDeleting] = useState<ProviderView | null>(null);
   const [deleteTargets, setDeleteTargets] = useState<FriendBrief[] | null>(null);
+  const [deleteQueryFailed, setDeleteQueryFailed] = useState(false);
+  const [keyVisible, setKeyVisible] = useState(false);
   const [budget, setBudget] = useState({ ...DEFAULT_BUDGET });
   const [budgetSaved, setBudgetSaved] = useState(false);
 
@@ -237,10 +240,13 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
 
   const askDelete = async (p: ProviderView) => {
     setDeleting(p);
+    setDeleteTargets(null);
+    setDeleteQueryFailed(false);
     try {
       setDeleteTargets(await api.providerUsage(p.id));
     } catch {
-      setDeleteTargets([]);
+      // 审计⑪：查询失败不得伪装"无人使用"；确认按钮在查询完成前禁用。
+      setDeleteQueryFailed(true);
     }
   };
 
@@ -472,7 +478,18 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
                 className="field__input"
                 value={draft.baseUrl}
                 placeholder="https://api.example.com/v1"
-                onChange={(e) => setDraft({ ...draft, baseUrl: e.target.value })}
+                onChange={(e) => {
+                  const baseUrl = e.target.value;
+                  setDraft((d) => {
+                    if (!d) return d;
+                    // 审计⑪：改地址清理残留——新地址不在私网放开范围时收回勾选。
+                    return {
+                      ...d,
+                      baseUrl,
+                      allowPrivateHttp: looksPrivateHttp(baseUrl) ? d.allowPrivateHttp : false,
+                    };
+                  });
+                }}
                 data-testid="p12-input-baseurl"
               />
             </label>
@@ -481,21 +498,37 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
               <div className="field__row">
                 <input
                   className="field__input"
-                  type={draft.clearKey ? "text" : "password"}
-                  value={draft.clearKey ? "" : draft.apiKey}
+                  type={keyVisible ? "text" : "password"}
+                  value={draft.apiKey}
                   placeholder={draft.id ? "已保存（不回显）；留空则不修改" : "sk-..."}
                   onChange={(e) => setDraft({ ...draft, apiKey: e.target.value, clearKey: false })}
                   data-testid="p12-input-key"
                 />
-                {draft.id ? (
+                {draft.apiKey ? (
                   <button
                     type="button"
                     className="ghost-button ghost-button--sm"
-                    onClick={() => setDraft({ ...draft, clearKey: true, apiKey: "" })}
-                    data-testid="p12-key-clear"
+                    aria-label={keyVisible ? "隐藏" : "显示"}
+                    data-testid="p12-key-toggle-vis"
+                    onClick={() => setKeyVisible((v) => !v)}
                   >
-                    清除
+                    <Icon name={keyVisible ? "eye-off" : "eye"} size={16} />
                   </button>
+                ) : null}
+                {draft.id ? (
+                  <>
+                    <span className="key-masked-badge" data-testid="p12-key-masked">
+                      {draft.clearKey ? "将清除" : "已保存 ••••"}
+                    </span>
+                    <button
+                      type="button"
+                      className="ghost-button ghost-button--sm"
+                      onClick={() => setDraft({ ...draft, clearKey: true, apiKey: "" })}
+                      data-testid="p12-key-clear"
+                    >
+                      清除
+                    </button>
+                  </>
                 ) : null}
               </div>
             </label>
@@ -524,7 +557,13 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
                   setDraft((d) => {
                     if (!d) return d;
                     const chosen = probe?.models.find((m) => m.id === model);
-                    const cw = chosen?.contextWindow != null ? String(chosen.contextWindow) : d.contextWindow;
+                    // 审计⑪：换模型不残留旧窗口——服务商标注才带入，未知清空由用户填。
+                    const cw =
+                      chosen != null
+                        ? chosen.contextWindow != null
+                          ? String(chosen.contextWindow)
+                          : ""
+                        : d.contextWindow;
                     return { ...d, model, contextWindow: cw };
                   });
                 }}
@@ -590,18 +629,30 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
         <div className="sheet-mask" data-testid="p12-delete-dialog">
           <div className="sheet">
             <h2 className="sheet__title">删除服务商？</h2>
-            {deleteTargets && deleteTargets.length > 0 ? (
+            {deleteQueryFailed ? (
+              <p className="form-error" data-testid="p12-delete-query-failed">
+                使用情况查询失败，无法确认是否有朋友正在使用。请重试，避免误删。
+              </p>
+            ) : deleteTargets && deleteTargets.length > 0 ? (
               <p className="form-error" data-testid="p12-delete-affected">
                 以下 {deleteTargets.length} 位朋友正在使用它，删除后需要重新绑定：{deleteTargets.map((f) => f.name).join("、")}
               </p>
-            ) : (
+            ) : deleteTargets ? (
               <p data-testid="p12-delete-safe">当前没有朋友在使用它。</p>
+            ) : (
+              <p data-testid="p12-delete-querying">正在查询使用情况…</p>
             )}
             <div className="form-actions">
               <button type="button" className="ghost-button" onClick={() => { setDeleting(null); setDeleteTargets(null); }}>
                 取消
               </button>
-              <button type="button" className="danger-button" onClick={() => void confirmDelete()} data-testid="p12-delete-confirm">
+              <button
+                type="button"
+                className="danger-button"
+                disabled={deleteQueryFailed || deleteTargets == null}
+                onClick={() => void confirmDelete()}
+                data-testid="p12-delete-confirm"
+              >
                 确认删除
               </button>
             </div>

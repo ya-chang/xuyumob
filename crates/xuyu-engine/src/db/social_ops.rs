@@ -59,7 +59,7 @@ pub fn conversation_overview_list(conn: &Connection) -> Result<Vec<ConversationO
          JOIN friends f ON f.id = c.friend_id
          WHERE c.deleted_at IS NULL AND f.deleted_at IS NULL
            AND c.last_message_at IS NOT NULL
-         ORDER BY c.pinned DESC, c.last_message_at DESC",
+         ORDER BY c.is_pinned DESC, c.last_message_at DESC",
     )?;
     let rows = stmt.query_map([], |row| {
         Ok((

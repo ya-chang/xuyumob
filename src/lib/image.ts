@@ -63,3 +63,24 @@ export async function compressImage(file: File): Promise<CompressedImage> {
     thumb: canvasToDataUrl(thumb, JPEG_QUALITY),
   };
 }
+
+/** 压缩既有 data URL（角色卡头像导入用）。canvas 不可用时原样返回。 */
+export async function compressDataUrl(dataUrl: string): Promise<CompressedImage> {
+  if (!dataUrl) return { full: "", thumb: "" };
+  const img = new Image();
+  try {
+    await new Promise<void>((resolve, reject) => {
+      img.onload = () => resolve();
+      img.onerror = () => reject(new Error("解析图片失败"));
+      img.src = dataUrl;
+    });
+    const full = drawScaled(img, MAX_EDGE);
+    const thumb = drawScaled(img, THUMB_EDGE);
+    return {
+      full: canvasToDataUrl(full, JPEG_QUALITY),
+      thumb: canvasToDataUrl(thumb, JPEG_QUALITY),
+    };
+  } catch {
+    return { full: dataUrl, thumb: dataUrl };
+  }
+}

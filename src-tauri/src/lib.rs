@@ -43,6 +43,7 @@ pub fn run() {
             friend_bridge::friend_get,
             friend_bridge::friend_save,
             friend_bridge::friend_save_lorebook,
+            friend_bridge::friend_save_full,
             friend_bridge::friend_name_exists,
             friend_bridge::friend_delete,
             friend_bridge::chara_parse,

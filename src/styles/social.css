@@ -611,6 +611,23 @@
   font-size: var(--font-xs);
   color: var(--color-text-3);
 }
+.detail-actions--switches {
+  flex-direction: column;
+  gap: 0;
+}
+.switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 12px 4px;
+  font-size: var(--font-sm);
+  color: var(--color-text);
+  border-bottom: 1px solid var(--color-border);
+}
+.switch-row input {
+  width: 20px;
+  height: 20px;
+}
 
 /* 聊天新组件（审计①⑦⑧⑨⑩） */
 .chat-topbar {
@@ -786,4 +803,130 @@
   border: none;
   background: transparent;
   font-size: 20px;
+}
+
+/* 底栏消息未读角标 */
+.tabbar__iconwrap {
+  position: relative;
+  display: inline-flex;
+}
+.tabbar__badge {
+  position: absolute;
+  top: -4px;
+  right: -10px;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 4px;
+  border-radius: var(--radius-pill);
+  background: var(--color-danger);
+  color: var(--color-on-accent);
+  font-size: 10px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+/* P01 补充：头像挂状态点、模型提示条 */
+.conversation-row__avatarwrap {
+  position: relative;
+  flex-shrink: 0;
+}
+.conversation-row__avatarwrap .status-dot {
+  position: absolute;
+  right: 0;
+  bottom: 1px;
+  border: 1.5px solid var(--color-surface);
+}
+.model-hint {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  margin: 0 var(--space-4, 16px) 4px;
+  padding: 8px 12px;
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-sm);
+  background: var(--color-surface);
+  font-size: var(--font-xs);
+  color: var(--color-text-2);
+}
+.model-hint span {
+  flex: 1;
+}
+.icon-button--sm {
+  width: 28px;
+  height: 28px;
+}
+
+/* P02 补充：分组标题按钮化（可折叠）+ 底部总数 */
+.contact-group__title {
+  display: block;
+  width: 100%;
+  border: none;
+  text-align: left;
+}
+.contacts-count {
+  padding: 14px var(--space-4, 16px) 24px;
+  font-size: var(--font-xs);
+  color: var(--color-text-3);
+  text-align: center;
+}
+
+/* 动态宫格（决定表：1 大图 / 2–3 一行 / 4 张 2×2 / 5–9 三列） */
+.moment-grid--2,
+.moment-grid--3 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  max-width: 66%;
+}
+.moment-grid--4 {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  max-width: 66%;
+}
+.moment-grid__move {
+  position: absolute;
+  bottom: 4px;
+  width: 22px;
+  height: 22px;
+  border: none;
+  border-radius: var(--radius-xs);
+  background: var(--color-overlay);
+  color: var(--color-on-accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.moment-grid__move--left {
+  left: 4px;
+}
+.moment-grid__move--right {
+  left: 30px;
+}
+
+/* 图片预览层 */
+.moment-preview {
+  position: fixed;
+  inset: 0;
+  z-index: 50;
+  background: rgba(0, 0, 0, 0.9);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+}
+.moment-preview img {
+  max-width: 100%;
+  max-height: 80vh;
+  object-fit: contain;
+}
+.moment-preview__nav {
+  display: flex;
+  gap: 16px;
+  padding: 12px;
+}
+.moment-preview__nav button {
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+  border: none;
+  border-radius: var(--radius-pill);
+  background: rgba(255, 255, 255, 0.18);
+  color: #fff;
 }

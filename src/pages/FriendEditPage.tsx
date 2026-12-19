@@ -187,6 +187,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
 
   /** 保存；返回朋友 id。重名走覆盖/副本/取消弹窗（创建流程 G4A）。 */
   const save = async (): Promise<string | null> => {
+    if (!loaded) return null; // 审计⑪：加载完成前不可编辑保存
     setSaveError(null);
     const name = draft.name.trim();
     if (!name) {
@@ -203,8 +204,8 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
           return null;
         }
       }
-      const saved = await api.friendSave(target);
-      await api.friendSaveLorebook(saved.full.id, lorebook);
+      // 审计⑪：朋友 + 世界书同事务原子落库，失败不留半成品。
+      const saved = await api.friendSaveFull(target, lorebook);
       setBaseline(JSON.stringify([target, lorebook]));
       setDraft(target);
       return saved.full.id;
@@ -229,8 +230,8 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
         mode === "replace"
           ? { ...draft, id: dup.id, name: dup.name }
           : { ...draft, id: null, name: `${dup.name}(副本)` };
-      const saved = await api.friendSave(target);
-      await api.friendSaveLorebook(saved.full.id, lorebook);
+      // 审计⑪：原子落库。
+      const saved = await api.friendSaveFull(target, lorebook);
       setDup(null);
       setLeaveGuard(null);
       replaceRoute(`/friend/${saved.full.id}`);
@@ -286,7 +287,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
         onBack={() => goBack(parentTab)}
         testId="secondary-header-P07"
         right={
-          <button type="button" className="text-button" onClick={() => void headerSave()} data-testid="p07-save">
+          <button type="button" className="text-button" onClick={() => void headerSave()} disabled={!loaded || saving} data-testid="p07-save">
             保存
           </button>
         }

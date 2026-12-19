@@ -163,8 +163,15 @@ describe("P12 模型服务页", () => {
     await userEvent.click(screen.getByTestId("p12-empty-add"));
     await userEvent.click(screen.getByTestId("p12-preset-ollama"));
     const check = screen.getByTestId("p12-allow-private").querySelector("input") as HTMLInputElement;
-    expect(check.checked).toBe(true); // Ollama 预设默认勾选并明示风险
+    // 审计⑪：Ollama 预设不得自动勾选放开明文，必须用户显式勾选。
+    expect(check.checked).toBe(false);
     expect(screen.getByTestId("p12-allow-private").textContent).toContain("明文");
+    await userEvent.click(check);
+    expect(check.checked).toBe(true);
+    // 审计⑪：改地址清理残留——地址离开私网范围即收回勾选。
+    await userEvent.clear(screen.getByTestId("p12-input-baseurl"));
+    await userEvent.type(screen.getByTestId("p12-input-baseurl"), "https://api.example.com/v1");
+    expect(check.checked).toBe(false);
 
     await userEvent.click(screen.getByTestId("p12-editor-cancel"));
     // Token 预算区：修改并保存

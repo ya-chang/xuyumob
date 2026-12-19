@@ -170,9 +170,35 @@ describe("移动壳骨架（M0）", () => {
         modelBound: true,
       },
     ]);
+    vi.mocked(api.friendGet).mockResolvedValue({
+      full: {
+        id: "f1",
+        name: "小雨",
+        remark: null,
+        avatarPath: null,
+        coverPath: null,
+        signature: null,
+        gender: null,
+        age: null,
+        birthday: null,
+        region: null,
+        tags: [],
+        groupName: null,
+        persona: { mode: "structured", fields: { personality: "", background: "", speaking: "", relation: "", bottomLine: "" }, greeting: null, examples: "", systemPromptOverride: null, sampling: null },
+        schedule: { start: "07:00", end: "23:00" },
+        modelBinding: null,
+        createdAt: 0,
+        updatedAt: 0,
+      },
+      lorebook: [],
+      modelBinding: null,
+    } as never);
     boot();
     fireEvent.click(screen.getByTestId("tab-contacts"));
     fireEvent.click(await screen.findByTestId("contacts-friend-f1"));
+    // 通讯录点朋友进 P06 详情，再点「发消息」进 P05（S2 决定表 D5）
+    expect(await screen.findByTestId("secondary-P06")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("p06-message"));
     expect(await screen.findByTestId("page-chat")).toBeInTheDocument();
     expect(await screen.findByTestId("chat-input")).toBeInTheDocument();
     expect(screen.queryByTestId("tabbar")).not.toBeInTheDocument();

@@ -63,6 +63,8 @@ function MessagesTab() {
   const [actionFor, setActionFor] = useState<ConversationOverview | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<ConversationOverview | null>(null);
   const [loaded, setLoaded] = useState(false);
+  const [plusOpen, setPlusOpen] = useState(false);
+  const [modelHint, setModelHint] = useState(false);
 
   const reload = async () => {
     try {
@@ -76,6 +78,18 @@ function MessagesTab() {
 
   useEffect(() => {
     if (active) void reload();
+    // 模型未配置提示条（P01）：一次配置后永久消失，可手动关闭一次。
+    if (active) {
+      void api.providerList().then((providers) => {
+        let dismissed = false;
+        try {
+          dismissed = localStorage.getItem("xuyu.dismiss.modelHint") === "1";
+        } catch {
+          dismissed = false;
+        }
+        setModelHint(providers.length === 0 && !dismissed);
+      }).catch(() => undefined);
+    }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
 
@@ -173,14 +187,38 @@ function MessagesTab() {
           <button
             type="button"
             className="icon-button"
-            aria-label="新建朋友"
+            aria-label="更多入口"
             data-testid="messages-plus"
-            onClick={() => navigate("/friend-new")}
+            onClick={() => setPlusOpen(true)}
           >
             <Icon name="plus" size={24} />
           </button>
         }
       >
+        {modelHint ? (
+          <div className="model-hint" data-testid="messages-model-hint">
+            <span>还没配置模型，朋友暂时无法回复</span>
+            <button type="button" className="ghost-button ghost-button--sm" onClick={() => navigate("/model-service")}>
+              去配置
+            </button>
+            <button
+              type="button"
+              className="icon-button icon-button--sm"
+              aria-label="关闭提示"
+              data-testid="messages-model-hint-close"
+              onClick={() => {
+                setModelHint(false);
+                try {
+                  localStorage.setItem("xuyu.dismiss.modelHint", "1");
+                } catch {
+                  // 忽略
+                }
+              }}
+            >
+              <Icon name="x" size={14} />
+            </button>
+          </div>
+        ) : null}
         <div className="search-box" role="search">
           <Icon name="search" size={18} />
           <input
@@ -272,64 +310,108 @@ function MessagesTab() {
             {loaded && conversations.length === 0 ? renderEmpty() : null}
             {conversations.length > 0 ? (
               <div className="conversation-list" data-testid="conversation-list">
-                {conversations.map((c) => (
-                  <div
-                    key={c.friendId}
-                    className={`conversation-row ${c.pinned ? "conversation-row--pinned" : ""}`}
-                    role="button"
-                    tabIndex={0}
-                    data-testid={`conversation-${c.friendId}`}
-                    onClick={() => navigate(`/chat/${c.friendId}`)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") navigate(`/chat/${c.friendId}`);
-                    }}
-                    onContextMenu={(e) => {
-                      e.preventDefault();
-                      setActionFor(c);
-                    }}
-                  >
-                    <Avatar src={c.avatar} name={c.name} />
-                    <span className="conversation-row__text">
-                      <span className="conversation-row__top">
-                        <span className="conversation-row__name">
-                          {c.pinned ? <Icon name="pin" size={12} /> : null}
-                          {c.name}
-                        </span>
-                        <span className="conversation-row__time">{fmtWhen(c.lastMessageAt)}</span>
-                      </span>
-                      <span className="conversation-row__bottom">
-                        <span className="conversation-row__preview">
-                          {c.draft ? <em className="draft-flag">[草稿]</em> : null}
-                          {c.draft || c.lastPreview || (c.lastStatus === "failed" ? "[失败]" : "打个招呼吧")}
-                        </span>
-                        {c.muted ? (
-                          <Icon name="bell-off" size={13} />
-                        ) : c.unread > 0 ? (
-                          <span className="unread-badge" data-testid={`unread-${c.friendId}`}>
-                            {c.unread > 99 ? "99+" : c.unread}
-                          </span>
-                        ) : null}
-                      </span>
-                    </span>
-                    <button
-                      type="button"
-                      className="icon-button"
-                      aria-label="会话操作"
-                      data-testid={`conversation-more-${c.friendId}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
+                {conversations.map((c) => {
+                  const awake = isAwake({ wakeStart: c.wakeStart, wakeEnd: c.wakeEnd });
+                  return (
+                    <div
+                      key={c.friendId}
+                      className={`conversation-row ${c.pinned ? "conversation-row--pinned" : ""}`}
+                      role="button"
+                      tabIndex={0}
+                      data-testid={`conversation-${c.friendId}`}
+                      onClick={() => navigate(`/chat/${c.friendId}`)}
+                      onKeyDown={(e) => {
+                        if (e.key === "Enter") navigate(`/chat/${c.friendId}`);
+                      }}
+                      onContextMenu={(e) => {
+                        e.preventDefault();
                         setActionFor(c);
                       }}
                     >
-                      <Icon name="more-horizontal" size={18} />
-                    </button>
-                  </div>
-                ))}
+                      <span className="conversation-row__avatarwrap">
+                        <Avatar src={c.avatar} name={c.name} />
+                        <span
+                          className={`status-dot ${awake ? "status-dot--ok" : ""}`}
+                          data-testid={`conv-status-${c.friendId}`}
+                        />
+                      </span>
+                      <span className="conversation-row__text">
+                        <span className="conversation-row__top">
+                          <span className="conversation-row__name">
+                            {c.pinned ? <Icon name="pin" size={12} /> : null}
+                            {c.remark || c.name}
+                          </span>
+                          <span className="conversation-row__time">{fmtWhen(c.lastMessageAt)}</span>
+                        </span>
+                        <span className="conversation-row__bottom">
+                          <span className="conversation-row__preview">
+                            {c.draft ? <em className="draft-flag">[草稿]</em> : null}
+                            {c.draft || c.lastPreview || (c.lastStatus === "failed" ? "[失败]" : "打个招呼吧")}
+                          </span>
+                          {c.muted ? (
+                            <Icon name="bell-off" size={13} />
+                          ) : c.unread > 0 ? (
+                            <span className="unread-badge" data-testid={`unread-${c.friendId}`}>
+                              {c.unread > 99 ? "99+" : c.unread}
+                            </span>
+                          ) : null}
+                        </span>
+                      </span>
+                      <button
+                        type="button"
+                        className="icon-button"
+                        aria-label="会话操作"
+                        data-testid={`conversation-more-${c.friendId}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setActionFor(c);
+                        }}
+                      >
+                        <Icon name="more-horizontal" size={18} />
+                      </button>
+                    </div>
+                  );
+                })}
               </div>
             ) : null}
           </>
         )}
       </div>
+
+      {plusOpen ? (
+        <div className="sheet-mask" data-testid="messages-plus-sheet" onClick={() => setPlusOpen(false)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <h2 className="sheet__title">新建</h2>
+            <div className="leave-actions">
+              <button
+                type="button"
+                className="primary-button"
+                data-testid="messages-plus-new-friend"
+                onClick={() => {
+                  setPlusOpen(false);
+                  navigate("/friend-new");
+                }}
+              >
+                新建朋友
+              </button>
+              <button
+                type="button"
+                className="ghost-button"
+                data-testid="messages-plus-import-card"
+                onClick={() => {
+                  setPlusOpen(false);
+                  navigate("/friend-new");
+                }}
+              >
+                导入角色卡
+              </button>
+              <button type="button" className="ghost-button" onClick={() => setPlusOpen(false)}>
+                取消
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
 
       {actionFor ? (
         <div className="sheet-mask" data-testid="conversation-action-sheet" onClick={() => setActionFor(null)}>
@@ -428,6 +510,9 @@ function ContactsTab() {
   const [actionFor, setActionFor] = useState<FriendListItem | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<FriendListItem | null>(null);
   const [deleting, setDeleting] = useState(false);
+  const [collapsed, setCollapsed] = useState<Set<string>>(new Set());
+  // 审计⑪：长按弹菜单后抑制随之而来的 click，避免误导航。
+  const suppressClickUntil = useRef(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const anchors = useRef<Map<string, HTMLDivElement>>(new Map());
 
@@ -541,8 +626,24 @@ function ContactsTab() {
         ) : (
           groups.map(([group, list]) => (
             <section key={group} className="contact-group" data-testid={`contact-group-${group}`}>
-              <h3 className="contact-group__title">{group}</h3>
-              {list.map((f) => {
+              <button
+                type="button"
+                className="contact-group__title"
+                data-testid={`contact-group-toggle-${group}`}
+                onClick={() =>
+                  setCollapsed((prev) => {
+                    const next = new Set(prev);
+                    if (next.has(group)) next.delete(group);
+                    else next.add(group);
+                    return next;
+                  })
+                }
+              >
+                {collapsed.has(group) ? "▸" : "▾"} {group}
+              </button>
+              {collapsed.has(group)
+                ? null
+                : list.map((f) => {
                 const awake = isAwake({ wakeStart: f.wakeStart, wakeEnd: f.wakeEnd });
                 return (
                   <div key={f.id}>
@@ -556,12 +657,16 @@ function ContactsTab() {
                       role="button"
                       tabIndex={0}
                       data-testid={`contacts-friend-${f.id}`}
-                      onClick={() => navigate(`/chat/${f.id}`)}
+                      onClick={() => {
+                        if (Date.now() < suppressClickUntil.current) return;
+                        navigate(`/friend/${f.id}`);
+                      }}
                       onKeyDown={(e) => {
-                        if (e.key === "Enter") navigate(`/chat/${f.id}`);
+                        if (e.key === "Enter") navigate(`/friend/${f.id}`);
                       }}
                       onContextMenu={(e) => {
                         e.preventDefault();
+                        suppressClickUntil.current = Date.now() + 700;
                         setActionFor(f);
                       }}
                     >
@@ -596,6 +701,11 @@ function ContactsTab() {
             </section>
           ))
         )}
+        {friends.length > 0 ? (
+          <p className="contacts-count" data-testid="contacts-count">
+            共 {friends.length} 位朋友
+          </p>
+        ) : null}
       </div>
 
       {/* 字母索引条（02 P02-C） */}
@@ -614,6 +724,17 @@ function ContactsTab() {
           <div className="sheet" onClick={(e) => e.stopPropagation()}>
             <h2 className="sheet__title">{actionFor.name}</h2>
             <div className="leave-actions">
+              <button
+                type="button"
+                className="primary-button"
+                data-testid="contacts-action-message"
+                onClick={() => {
+                  navigate(`/chat/${actionFor.id}`);
+                  setActionFor(null);
+                }}
+              >
+                发消息
+              </button>
               <button
                 type="button"
                 className="primary-button"
@@ -714,6 +835,9 @@ function MomentsTab() {
   const active = route.kind === "tab" && route.tab === "moments";
   const [moments, setMoments] = useState<Awaited<ReturnType<typeof socialApi.momentList>>>([]);
   const [loaded, setLoaded] = useState(false);
+  const [menuFor, setMenuFor] = useState<Awaited<ReturnType<typeof socialApi.momentList>>[number] | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState<Awaited<ReturnType<typeof socialApi.momentList>>[number] | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
 
   const reload = () =>
     socialApi
@@ -769,6 +893,10 @@ function MomentsTab() {
                 className="moment-card"
                 data-testid={`moment-${m.id}`}
                 onClick={() => navigate(`/moment/${m.id}`)}
+                onContextMenu={(e) => {
+                  e.preventDefault();
+                  setMenuFor(m);
+                }}
               >
                 <div className="moment-card__head">
                   <Avatar src={m.authorAvatar} name={m.authorName} size={38} />
@@ -795,6 +923,73 @@ function MomentsTab() {
           </div>
         )}
       </div>
+      {menuFor ? (
+        <div className="sheet-mask" data-testid="moment-menu" onClick={() => setMenuFor(null)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <h2 className="sheet__title">动态操作</h2>
+            <div className="leave-actions">
+              <button
+                type="button"
+                className="ghost-button"
+                data-testid="moment-menu-copy"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(menuFor.content).catch(() => undefined);
+                  setToast("已复制文字");
+                  setMenuFor(null);
+                }}
+              >
+                复制文字
+              </button>
+              <button
+                type="button"
+                className="danger-button"
+                data-testid="moment-menu-delete"
+                onClick={() => {
+                  setConfirmDelete(menuFor);
+                  setMenuFor(null);
+                }}
+              >
+                删除
+              </button>
+              <button type="button" className="ghost-button" onClick={() => setMenuFor(null)}>
+                取消
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {confirmDelete ? (
+        <div className="sheet-mask" onClick={() => setConfirmDelete(null)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <h2 className="sheet__title">删除这条动态？</h2>
+            <p className="form-error">删除后不可恢复。</p>
+            <div className="form-actions">
+              <button type="button" className="ghost-button" onClick={() => setConfirmDelete(null)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="danger-button"
+                data-testid="moment-delete-confirm"
+                onClick={() => {
+                  const target = confirmDelete;
+                  setConfirmDelete(null);
+                  void socialApi.momentDelete(target.id).then(reload);
+                }}
+              >
+                确认删除
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {toast ? (
+        <div className="toast" role="status" data-testid="moments-toast">
+          {toast}
+        </div>
+      ) : null}
     </>
   );
 }
@@ -863,8 +1058,8 @@ function MeTab() {
               <span className="stats-cell__label">消息</span>
             </div>
             <div className="stats-cell">
-              <span className="stats-cell__num">{stats?.momentCount ?? 0}</span>
-              <span className="stats-cell__label">动态</span>
+              <span className="stats-cell__num">{stats?.totalTokens ?? 0}</span>
+              <span className="stats-cell__label">累计 Token</span>
             </div>
           </div>
         </section>
