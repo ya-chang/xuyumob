@@ -1,5 +1,9 @@
 // P10 主题外观引擎（M3）：全部外观参数走设计变量（tokens.css），即时生效、持久化、可一键还原。
 // 深色三档：跟随系统 / 浅色 / 深色（data-theme）；强调色、圆滑、字号、聊天背景、气泡样式。
+// M4 审计④：主题包变量停用即移除；聊天背景落文件（data URL 静默失败已根治）；
+// 状态栏/导航栏图标明暗随深色。
+import { convertFileSrc } from "@tauri-apps/api/core";
+import { systemSetAppearance, themeBgRemove, themeBgSave } from "./api";
 import { compressImage } from "./image";
 
 export interface ThemeConfig {
@@ -72,6 +76,32 @@ const BASE_FONTS: Record<string, number> = {
   "--font-title": 22,
 };
 
+/** M4 审计④：记录主题包实际写入过的变量，停用/更换时先 removeProperty 旧值，防叠加残留。 */
+let appliedPackVars: string[] = [];
+
+/** 背景原始值 → CSS url() 值。bgfile:<path> 为文件引用（M4 落盘），data: 为旧值兼容。 */
+export function bgToCss(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  if (raw.startsWith("bgfile:")) {
+    try {
+      return `url(${convertFileSrc(raw.slice(7))})`;
+    } catch {
+      return null;
+    }
+  }
+  return `url(${raw})`;
+}
+
+function isDarkNow(cfg: ThemeConfig): boolean {
+  if (cfg.dark === "dark") return true;
+  if (cfg.dark === "light") return false;
+  try {
+    return window.matchMedia?.("(prefers-color-scheme: dark)").matches ?? false;
+  } catch {
+    return true;
+  }
+}
+
 /** 全局应用主题：只写变量，不写死视觉常量（02 P10 固定规则）。 */
 export function applyTheme(cfg: ThemeConfig): void {
   const root = document.documentElement;
@@ -80,9 +110,15 @@ export function applyTheme(cfg: ThemeConfig): void {
   root.style.setProperty("--color-accent-soft", hexToRgba(cfg.accent, 0.12));
 
   // P11 主题包变量叠加（五段白名单已校验；后应用覆盖用户手调，停用即移除）
-  for (const [k, v] of Object.entries(cfg.cssVars ?? {})) {
+  // M4 审计④：先清上一次主题包写入的变量，防旧包变量残留叠加。
+  const nextVars = cfg.cssVars ?? {};
+  for (const key of appliedPackVars) {
+    if (!(key in nextVars)) root.style.removeProperty(key);
+  }
+  for (const [k, v] of Object.entries(nextVars)) {
     root.style.setProperty(k, v);
   }
+  appliedPackVars = Object.keys(nextVars);
 
   // 圆滑程度：smooth=0 直角倾向，50 为默认，100 最圆滑；全局圆角变量同比缩放。
   const f = 0.35 + (cfg.smooth / 100) * 1.3;
@@ -101,14 +137,19 @@ export function applyTheme(cfg: ThemeConfig): void {
   }
 
   // 聊天背景（全局）：由 ChatPage 按 friends 覆盖优先级取用。
-  if (cfg.chatBg) {
-    root.style.setProperty("--chat-bg-image", `url(${cfg.chatBg})`);
+  const bgCss = bgToCss(cfg.chatBg);
+  if (bgCss) {
+    root.style.setProperty("--chat-bg-image", bgCss);
   } else {
     root.style.removeProperty("--chat-bg-image");
   }
+
+  // M4 审计④：状态栏 / 导航栏图标明暗随深色（失败不阻塞外观）。
+  void systemSetAppearance(isDarkNow(cfg)).catch(() => undefined);
 }
 
-/** 每位朋友单独的聊天背景（P06 聊天背景行与此同源，M3 审计⑫）。 */
+/** 每位朋友单独的聊天背景（P06 聊天背景行与此同源，M3 审计⑫）。
+ *  返回原始值（bgfile:<path> 或旧 data URL）；渲染用 chatBgCss() 转 URL。 */
 export function chatBgFor(friendId: string | null | undefined): string | null {
   const global = loadTheme().chatBg;
   if (!friendId) return global;
@@ -119,27 +160,49 @@ export function chatBgFor(friendId: string | null | undefined): string | null {
   }
 }
 
+/** 背景原始值转 CSS url()（M4 审计④：文件引用与 data URL 口径统一在此）。 */
+export function chatBgCss(friendId: string | null | undefined): string | null {
+  return bgToCss(chatBgFor(friendId));
+}
+
+/** 该朋友是否单独设置了背景（不含跟随全局的回退）。 */
+export function hasOwnChatBg(friendId: string | null | undefined): boolean {
+  if (!friendId) return !!loadTheme().chatBg;
+  try {
+    return !!localStorage.getItem(CHAT_BG_PREFIX + friendId);
+  } catch {
+    return false;
+  }
+}
+
 export async function setChatBgFor(friendId: string | null, file: File | null): Promise<void> {
   const key = friendId ? CHAT_BG_PREFIX + friendId : KEY_BG_GLOBAL();
   if (!file) {
+    // M4 审计⑤：单朋友背景清除——删文件 + 清键 + 立即刷新（调用方重渲染）。
     try {
       localStorage.removeItem(key);
     } catch {
       // 忽略
     }
+    await themeBgRemove(friendId).catch(() => undefined);
     if (!friendId) saveTheme({ ...loadTheme(), chatBg: null });
     return;
   }
   const { full } = await compressImage(file);
-  if (!full) return;
+  if (!full) {
+    throw new Error("图片读取失败，请换一张图");
+  }
+  // M4 审计④：localStorage 存 data URL 超限会静默失败——改为落文件存路径。
+  const path = await themeBgSave(friendId, full);
+  const raw = `bgfile:${path}`;
   if (friendId) {
     try {
-      localStorage.setItem(key, full);
+      localStorage.setItem(key, raw);
     } catch {
-      // 忽略
+      // 极端情况：localStorage 满，背景仍已落文件，仅本次不记键
     }
   } else {
-    saveTheme({ ...loadTheme(), chatBg: full });
+    saveTheme({ ...loadTheme(), chatBg: raw });
   }
 }
 

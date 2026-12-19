@@ -10,6 +10,13 @@ description = "絮语 Xuyu 安卓移动端外壳（Tauri 2 · M0 地基）"
 name = "xuyumob_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
 
+# M4 审计① P0：正式包必须启用 custom-protocol，否则 Tauri 走开发模式连 devUrl
+# （localhost:5173）导致白屏。本工程用 cargo 直编 .so（不经 tauri CLI 自动注入），
+# 故把 custom-protocol 放进 default features，任何构建路径都生效。
+[features]
+default = ["custom-protocol"]
+custom-protocol = ["tauri/custom-protocol"]
+
 [[bin]]
 name = "xuyumob"
 path = "src/main.rs"

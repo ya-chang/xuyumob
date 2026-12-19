@@ -4,7 +4,7 @@ import { useEffect, useState } from "react";
 import type { ReactElement } from "react";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
-import { SETTING_KEYS, api } from "../lib/api";
+import { SETTING_KEYS, api, appApi, playNotifySound } from "../lib/api";
 import { goBack, navigate, type TabKey } from "../lib/router";
 import "../styles/social.css";
 
@@ -26,18 +26,29 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
   const [confirmWipe, setConfirmWipe] = useState(false);
   const [wipeAck, setWipeAck] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  const [notifyGranted, setNotifyGranted] = useState<boolean | null>(null);
 
   useEffect(() => {
     void (async () => {
       const keys = Object.values(SETTING_KEYS);
       const entries = await Promise.all(keys.map(async (k) => [k, await loadSetting(k, "")] as const));
       setValues(Object.fromEntries(entries));
+      // M4 审计① P1：通知权限真实状态（Android 13+ 运行时权限）
+      appApi.notifyGranted().then((r) => setNotifyGranted(r.granted)).catch(() => setNotifyGranted(null));
     })();
   }, []);
 
   const set = (key: string, value: string) => {
     setValues((v) => ({ ...v, [key]: value }));
     void api.settingSet(key, value).catch(() => undefined);
+  };
+
+  /** M4 审计① P1：锁配置写 settings 后镜像到 Kotlin 侧（冷启动/切后台真锁消费）。 */
+  const setLock = (key: string, value: string) => {
+    set(key, value);
+    const enabled = key === SETTING_KEYS.lockEnabled ? value === "1" : fmtToggle(values[SETTING_KEYS.lockEnabled] ?? null, false);
+    const timing = key === SETTING_KEYS.lockTiming ? value : values[SETTING_KEYS.lockTiming] || "cold";
+    void appApi.lockSetConfig(enabled, timing === "background" ? "background" : "cold").catch(() => undefined);
   };
 
   const toggle = (key: string, def: boolean) => fmtToggle(values[key] ?? null, def);
@@ -129,7 +140,12 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
             <input
               type="checkbox"
               checked={toggle(SETTING_KEYS.notifyEnabled, true)}
-              onChange={(e) => set(SETTING_KEYS.notifyEnabled, e.target.checked ? "1" : "0")}
+              onChange={(e) => {
+                set(SETTING_KEYS.notifyEnabled, e.target.checked ? "1" : "0");
+                if (e.target.checked) {
+                  void appApi.notifyRequest().then((r) => setNotifyGranted(r.granted)).catch(() => undefined);
+                }
+              }}
             />
           </label>
           <label className="switch-row" data-testid="p14-notify-sound">
@@ -141,17 +157,43 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
             />
           </label>
         </div>
-        <button
-          type="button"
-          className="ghost-button"
-          data-testid="p14-notify-preview"
-          onClick={() => {
-            const audio = new Audio("notify.mp3");
-            void audio.play().catch(() => setToast("提示音文件缺失或系统静音"));
-          }}
-        >
-          试听提示音
-        </button>
+        <div className="detail-actions">
+          <button
+            type="button"
+            className="ghost-button"
+            data-testid="p14-notify-preview"
+            onClick={async () => {
+              const ok = await playNotifySound();
+              if (!ok) setToast("提示音文件缺失或系统静音");
+            }}
+          >
+            试听提示音
+          </button>
+          <div className="switch-row" data-testid="p14-notify-permission">
+            <span>
+              系统通知权限：
+              {notifyGranted == null ? "未知" : notifyGranted ? "已授予" : "未授予（回复到达时仅 App 内提示）"}
+            </span>
+            {notifyGranted === false ? (
+              <button
+                type="button"
+                className="ghost-button"
+                data-testid="p14-notify-permission-request"
+                onClick={() => {
+                  void appApi
+                    .notifyRequest()
+                    .then((r) => {
+                      setNotifyGranted(r.granted);
+                      if (!r.granted && r.requested) setToast("请在系统弹窗中允许通知");
+                    })
+                    .catch(() => undefined);
+                }}
+              >
+                申请通知权限
+              </button>
+            ) : null}
+          </div>
+        </div>
         <div className="form-field">
           <span className="form-label">免打扰时段（到点不响提示音；与 P01/P06 单朋友「免打扰」独立：那边只压该朋友未读角标）</span>
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
@@ -181,7 +223,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
             min={50}
             max={200}
             step={10}
-            value={Number(values[SETTING_KEYS.ttsRate] || 100)}
+            value={Number(values[SETTING_KEYS.ttsRate] || 1) * 100}
             data-testid="p14-tts-rate"
             onChange={(e) => set(SETTING_KEYS.ttsRate, String(Number(e.target.value) / 100))}
           />
@@ -198,7 +240,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
             <input
               type="checkbox"
               checked={toggle(SETTING_KEYS.lockEnabled, false)}
-              onChange={(e) => set(SETTING_KEYS.lockEnabled, e.target.checked ? "1" : "0")}
+              onChange={(e) => setLock(SETTING_KEYS.lockEnabled, e.target.checked ? "1" : "0")}
             />
           </label>
         </div>
@@ -215,7 +257,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
                 key={v}
                 type="button"
                 className={`segmented__item ${(values[SETTING_KEYS.lockTiming] || "cold") === v ? "is-active" : ""}`}
-                onClick={() => set(SETTING_KEYS.lockTiming, v)}
+                onClick={() => setLock(SETTING_KEYS.lockTiming, v)}
               >
                 {label}
               </button>
@@ -243,15 +285,17 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
               </button>
             ))}
           </div>
-          <p className="placeholder-note">首版仅简体中文完整；其他语言缺翻译时回退中文（已标注）。</p>
+          <p className="placeholder-note" data-testid="p14-language-note">
+            暂未生效（明示）：首版仅简体中文，其他语言翻译未提供，切换此选项不改变界面文本；翻译就绪后此开关才会接线。
+          </p>
         </div>
 
         <h3 className="section-title">危险区</h3>
         <div className="notice-card notice-card--warn" data-testid="p14-danger">
           <Icon name="circle-alert" size={16} />
           <span>
-            清空全部数据：删除朋友与人设、聊天记录、动态与图片、统计与全部设置（含模型服务配置与密钥）。
-            不可恢复；建议先用「数据备份」导出（M4）。
+            清空全部数据：删除朋友与人设、聊天记录、动态与图片、统计与全部设置（含模型服务配置与密钥）、
+            已装插件目录与页面本地状态；清空后内置示例朋友会重新预置。不可恢复；请先用「数据备份」导出。
           </span>
           <button
             type="button"
@@ -293,6 +337,11 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
                 onClick={async () => {
                   try {
                     await api.dataWipeAll();
+                    try {
+                      localStorage.clear();
+                    } catch {
+                      /* 忽略：localStorage 不可用 */
+                    }
                     setConfirmWipe(false);
                     setWipeAck(false);
                     setToast("已清空全部数据，应用回到首次使用状态");

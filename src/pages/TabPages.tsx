@@ -218,6 +218,15 @@ function MessagesTab() {
           >
             新建朋友
           </button>
+          {/* M4 审计⑥：空状态双按钮——导入入口直达（P08 页内含角色卡导入区） */}
+          <button
+            type="button"
+            className="ghost-button"
+            onClick={() => navigate("/friend-new")}
+            data-testid="messages-empty-import-btn"
+          >
+            导入角色卡
+          </button>
         </div>
       );
     }
@@ -819,9 +828,23 @@ function ContactsTab() {
             >
               新建朋友
             </button>
+            {/* M4 审计⑥：空状态双按钮——导入入口直达 */}
+            <button
+              type="button"
+              className="ghost-button"
+              onClick={() => navigate("/friend-new")}
+              data-testid="contacts-empty-import"
+            >
+              导入角色卡
+            </button>
           </div>
         ) : (
-          groups.map(([group, list]) => (
+          <>
+            {/* M4 审计⑥：拼音索引口径明示——姓氏映射表覆盖常见姓氏，未收录字降级归 # */}
+            <p className="field-note" data-testid="contacts-pinyin-note">
+              分组按名字首字拼音（姓氏优先）；未收录的罕见字会归入「#」组。
+            </p>
+            {groups.map(([group, list]) => (
             <section key={group} className="contact-group" data-testid={`contact-group-${group}`}>
               <button
                 type="button"
@@ -889,7 +912,8 @@ function ContactsTab() {
                 );
               })}
             </section>
-          ))
+          ))}
+          </>
         )}
         {friends.length > 0 ? (
           <p className="contacts-count" data-testid="contacts-count">

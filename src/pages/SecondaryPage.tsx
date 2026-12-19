@@ -2,6 +2,7 @@ import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
 import { goBack, type Route } from "../lib/router";
 import { AboutPage } from "./AboutPage";
+import { BackupPage } from "./BackupPage";
 import { AppearancePage } from "./AppearancePage";
 import { ChatPage } from "./ChatPage";
 import { FriendDetailPage } from "./FriendDetailPage";
@@ -60,6 +61,9 @@ export function SecondaryPage({ route }: SecondaryPageProps) {
   }
   if (route.pageId === "P14") {
     return <SettingsPage parentTab={route.parentTab} />;
+  }
+  if (route.pageId === "P13") {
+    return <BackupPage parentTab={route.parentTab} />;
   }
   if (route.pageId === "P15") {
     return <AboutPage parentTab={route.parentTab} />;

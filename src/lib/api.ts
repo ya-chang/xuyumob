@@ -611,6 +611,8 @@ export interface InstalledPluginInfo extends PluginManifestInfo {
 
 export const pluginApi = {
   installB64: (b64: string) => invoke<PluginManifestInfo>("plugin_install", { b64 }),
+  /** M4 审计③：本地导入先解析 manifest（含权限），展示确认后才 install。 */
+  inspectB64: (b64: string) => invoke<PluginManifestInfo>("plugin_inspect", { b64 }),
   uninstall: (id: string) => invoke<void>("plugin_uninstall", { id }),
   list: () => invoke<InstalledPluginInfo[]>("plugin_list"),
   setEnabled: (id: string, enabled: boolean) => invoke<void>("plugin_set_enabled", { id, enabled }),
@@ -624,3 +626,156 @@ export const pluginApi = {
   sendEmoji: (friendId: string, dataUrl: string) =>
     invoke<string>("message_send_emoji", { friendId, dataUrl }),
 };
+
+// ---------------------------------------------------------------------------
+// M4 审计① P1：应用锁（BiometricPrompt 真锁）与系统通知真链路
+// ---------------------------------------------------------------------------
+export interface LockConfig {
+  enabled: boolean;
+  timing: "cold" | "background";
+  canAuth?: boolean;
+}
+
+export interface NotifyPostResult {
+  sent: boolean;
+  reason?: string;
+}
+
+export const appApi = {
+  lockSetConfig: (enabled: boolean, timing: "cold" | "background") =>
+    invoke<{ ok: boolean }>("app_lock_set_config", { enabled, timing }),
+  lockAuth: (reason?: string) => invoke<{ ok: boolean }>("app_lock_auth", { reason: reason ?? null }),
+  notifyPost: (title: string, body: string) =>
+    invoke<NotifyPostResult>("app_notify_post", { title, body }),
+  notifyRequest: () =>
+    invoke<{ granted: boolean; requested?: boolean }>("app_notify_request"),
+  notifyGranted: () => invoke<{ granted: boolean }>("app_notify_granted"),
+};
+
+/** M4 审计②：版本信息由 Rust 构建注入（禁页面手写常量漂移）。 */
+export interface AppInfoView {
+  version: string;
+  versionCode: number;
+  dataFormatVersion: string;
+  schemaVersion: number;
+  platform: string;
+  keystoreBackend: string;
+}
+
+export const appInfo = () => invoke<AppInfoView>("app_info");
+
+/** M4 审计④ P10：系统栏外观 / 聊天背景文件存储。 */
+export const systemSetAppearance = (dark: boolean) =>
+  invoke<void>("system_set_appearance", { dark });
+export const themeBgSave = (friendId: string | null, b64: string) =>
+  invoke<string>("theme_bg_save", { friendId, b64 });
+export const themeBgRemove = (friendId: string | null) =>
+  invoke<void>("theme_bg_remove", { friendId });
+
+// ---------------------------------------------------------------------------
+// P13 数据备份（M4）：全量导出/预览/导入/自动备份/快照回滚；Key 永不进备份（O4B）
+// ---------------------------------------------------------------------------
+export interface BackupSectionsInput {
+  friends: boolean;
+  messages: boolean;
+  momentsImages: boolean;
+  plugins: boolean;
+}
+
+export interface BackupExportResult {
+  b64: string;
+  fileName: string;
+  savedPath: string;
+  sizeBytes: number;
+}
+
+export interface BackupStats {
+  friendCount: number;
+  messageCount: number;
+  momentCount: number;
+  totalBytes: number;
+  lastBackupAt: number;
+}
+
+export interface BackupPreviewView {
+  format: string;
+  formatVersion: number;
+  appVersion: string;
+  schemaVersion: number;
+  createdAt: number;
+  sections: string[];
+  counts: Record<string, number>;
+  imageFiles: number;
+  pluginFiles: number;
+  providersNeedKey: number;
+  needsMigration: boolean;
+}
+
+export interface BackupImportReport {
+  imported: Record<string, number>;
+  mode: string;
+  snapshotPath: string | null;
+  migratedFrom: number | null;
+}
+
+export interface SnapshotItem {
+  name: string;
+  atMs: number;
+  sizeBytes: number;
+}
+
+export const backupApi = {
+  stats: () => invoke<BackupStats>("backup_stats"),
+  exportZip: (s: BackupSectionsInput) =>
+    invoke<BackupExportResult>("backup_export", {
+      friends: s.friends,
+      messages: s.messages,
+      momentsImages: s.momentsImages,
+      plugins: s.plugins,
+    }),
+  preview: (b64: string) => invoke<BackupPreviewView>("backup_preview", { b64 }),
+  importZip: (b64: string, mode: "merge" | "overwrite") =>
+    invoke<BackupImportReport>("backup_import", { b64, mode }),
+  autoRun: (maxCopies: number, intervalDays: number) =>
+    invoke<string | null>("backup_auto_run", { maxCopies, intervalDays }),
+  snapshotList: () => invoke<SnapshotItem[]>("backup_snapshot_list"),
+  rollback: (snapshotName: string) =>
+    invoke<BackupImportReport>("backup_rollback", { snapshotName }),
+};
+
+// ---------------------------------------------------------------------------
+// T3A 桌面互通转换层（M4）：桌面数据包 ↔ 移动数据；apiKey 互通导入时丢弃（Key 重填）
+// ---------------------------------------------------------------------------
+export const desktopApi = {
+  preview: (b64: string) => invoke<BackupPreviewView>("desktop_preview", { b64 }),
+  importZip: (b64: string, mode: "merge" | "overwrite") =>
+    invoke<BackupImportReport>("desktop_import", { b64, mode }),
+  exportZip: () => invoke<BackupExportResult>("desktop_export"),
+};
+
+// ---------------------------------------------------------------------------
+// M4 审计① P1：提示音文件（App 内播放；系统通知走渠道默认音）
+// ---------------------------------------------------------------------------
+export function playNotifySound(): Promise<boolean> {
+  return new Promise((resolve) => {
+    try {
+      const audio = new Audio("notify.mp3");
+      audio.play().then(() => resolve(true)).catch(() => resolve(false));
+    } catch {
+      resolve(false);
+    }
+  });
+}
+
+/** 免打扰判定：start-end 跨午夜支持；开关关闭或时段外返回 false。 */
+export function inQuietHours(now: Date, start: string, end: string): boolean {
+  const toMin = (t: string) => {
+    const [h, m] = t.split(":").map((x) => Number(x));
+    return (h || 0) * 60 + (m || 0);
+  };
+  const cur = now.getHours() * 60 + now.getMinutes();
+  const s = toMin(start);
+  const e = toMin(end);
+  if (s === e) return false;
+  return s < e ? cur >= s && cur < e : cur >= s || cur < e;
+}

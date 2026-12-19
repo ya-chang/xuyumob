@@ -33,6 +33,8 @@ interface MarketItem {
   scope?: string;
   size: number;
   icon?: string;
+  /** M4 审计③：详情预览图（仅 https 显示） */
+  previewUrl?: string;
   downloadUrl: string;
   sha256: string;
 }
@@ -57,6 +59,27 @@ function fmtSize(bytes: number): string {
   if (!bytes || bytes <= 0) return "—";
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))}KB`;
   return `${(bytes / 1024 / 1024).toFixed(1)}MB`;
+}
+
+/** M4 审计③：semver 比较——仅市场版本更高才提示更新（同版本/降级不提示）。 */
+export function compareSemver(a: string, b: string): number {
+  const parse = (v: string) =>
+    v
+      .trim()
+      .replace(/^v/i, "")
+      .split(/[.\-+]/)
+      .map((x) => (/^\d+$/.test(x) ? Number(x) : x));
+  const pa = parse(a);
+  const pb = parse(b);
+  const n = Math.max(pa.length, pb.length);
+  for (let i = 0; i < n; i++) {
+    const x = pa[i] ?? 0;
+    const y = pb[i] ?? 0;
+    if (x === y) continue;
+    if (typeof x === "number" && typeof y === "number") return x > y ? 1 : -1;
+    return String(x) > String(y) ? 1 : -1;
+  }
+  return 0;
 }
 
 /** 主题包启停联动外观（P10 同源）：只写五段白名单变量。 */
@@ -87,6 +110,8 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
   const [busy, setBusy] = useState<string | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const [confirmRemove, setConfirmRemove] = useState<InstalledPluginInfo | null>(null);
+  /** M4 审计③：本地导入先解析展示权限，用户确认后才安装。 */
+  const [pendingLocal, setPendingLocal] = useState<{ b64: string } | null>(null);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const refreshInstalled = async () => {
@@ -185,8 +210,39 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
         reader.readAsDataURL(file);
       });
       const b64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
-      const manifest = await pluginApi.installB64(b64);
-      setToast(`已导入安装「${manifest.name}」`);
+      // M4 审计③：先解析 manifest 展示权限，用户在详情弹窗确认后才安装。
+      const manifest = await pluginApi.inspectB64(b64);
+      setPendingLocal({ b64 });
+      setDetail({
+        id: manifest.id,
+        name: manifest.name,
+        version: manifest.version,
+        kind: manifest.kind as MarketItem["kind"],
+        author: manifest.author,
+        description: manifest.description,
+        permissions: manifest.permissions ?? [],
+        scope: manifest.scope,
+        size: file.size,
+        downloadUrl: "",
+        sha256: "",
+      });
+      setDetailKind("local");
+    } catch (e) {
+      setToast(String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  /** M4 审计③：确认后才真正安装本地包。 */
+  const doInstallLocal = async () => {
+    if (!pendingLocal || !detail) return;
+    setBusy(detail.id);
+    try {
+      await pluginApi.installB64(pendingLocal.b64);
+      setToast(`已导入安装「${detail.name}」`);
+      setDetail(null);
+      setPendingLocal(null);
       await refreshInstalled();
     } catch (e) {
       setToast(String(e));
@@ -201,7 +257,37 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
       setToast("市场中未找到该插件的更新源");
       return;
     }
+    // M4 审计③：仅市场版本更高才更新（semver）
+    if (compareSemver(remote.version, p.version) <= 0) {
+      setToast(`「${p.name}」已是最新（v${p.version}）`);
+      return;
+    }
     await doInstall(remote);
+  };
+
+  /** M4 审计③：一键更新全部（顺序执行，逐个报告结果）。 */
+  const doUpdateAll = async () => {
+    const updatables = installed.filter((p) => {
+      const remote = market.find((m) => m.id === p.id);
+      return remote && compareSemver(remote.version, p.version) > 0;
+    });
+    if (updatables.length === 0) {
+      setToast("没有可更新的插件");
+      return;
+    }
+    let okCount = 0;
+    for (const p of updatables) {
+      try {
+        const remote = market.find((m) => m.id === p.id)!;
+        const b64 = await pluginApi.download(remote.downloadUrl, remote.sha256);
+        await pluginApi.installB64(b64);
+        okCount += 1;
+      } catch {
+        // 单个失败不中断，最终统一报告
+      }
+    }
+    await refreshInstalled();
+    setToast(`一键更新完成：${okCount}/${updatables.length} 个成功`);
   };
 
   return (
@@ -265,11 +351,23 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
         {tab === "installed" || tab === "all" ? (
           visibleInstalled.length > 0 ? (
             <>
-              {tab === "all" ? <h3 className="section-title">已安装</h3> : null}
+              {tab === "all" ? (
+                <h3 className="section-title">
+                  已安装
+                  <button
+                    type="button"
+                    className="ghost-button ghost-button--sm"
+                    data-testid="p11-update-all"
+                    onClick={() => void doUpdateAll()}
+                  >
+                    一键更新全部
+                  </button>
+                </h3>
+              ) : null}
               <div className="entry-list" data-testid="p11-installed-list">
                 {visibleInstalled.map((p) => {
                   const remote = market.find((m) => m.id === p.id);
-                  const updatable = remote && remote.version !== p.version;
+                  const updatable = !!remote && compareSemver(remote.version, p.version) > 0;
                   return (
                     <div className="provider-row" key={p.id} data-testid={`p11-installed-${p.id}`}>
                       <Icon name={(p.kind === "theme" ? "palette" : p.kind === "prompt" ? "message-square" : "smile") as never} size={20} />
@@ -390,6 +488,14 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
               v{detail.version} · {detail.author || "未知作者"} · {KIND_LABEL[detail.kind]} · {fmtSize(detail.size)}
             </p>
             <p>{detail.description}</p>
+            {detail.previewUrl && detail.previewUrl.startsWith("https://") ? (
+              <img
+                src={detail.previewUrl}
+                alt={`${detail.name} 预览`}
+                data-testid="p11-detail-preview"
+                style={{ width: "100%", borderRadius: 12, margin: "8px 0" }}
+              />
+            ) : null}
             {detail.kind === "prompt" ? (
               <p className="field-note" data-testid="p11-detail-scope">
                 生效范围：{detail.scope === "global" ? "全局（所有朋友共用）" : `仅指定朋友（${detail.scope ?? ""}）`}，
@@ -419,7 +525,17 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                 >
                   {busy === detail.id ? "安装中…" : installedIds.has(detail.id) ? "更新安装" : "安装"}
                 </button>
-              ) : null}
+              ) : (
+                <button
+                  type="button"
+                  className="primary-button"
+                  data-testid="p11-detail-install-local"
+                  disabled={busy === detail.id}
+                  onClick={() => void doInstallLocal()}
+                >
+                  {busy === detail.id ? "安装中…" : "确认安装"}
+                </button>
+              )}
             </div>
           </div>
         </div>

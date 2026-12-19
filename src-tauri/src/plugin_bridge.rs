@@ -24,6 +24,16 @@ pub fn plugin_install(state: State<'_, AppState>, b64: String) -> Result<PluginM
     xuyu_engine::plugin::install(db.conn(), &root, &bytes).map_err(|e| e.to_string())
 }
 
+/// M4 审计③：本地导入先解析 manifest（含权限声明）展示，用户确认后才 install。
+#[tauri::command]
+pub fn plugin_inspect(b64: String) -> Result<PluginManifest, String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64.trim())
+        .map_err(|e| format!("插件包解码失败: {e}"))?;
+    let (manifest, _) = xuyu_engine::plugin::validate_package(&bytes).map_err(|e| e.to_string())?;
+    Ok(manifest)
+}
+
 #[tauri::command]
 pub fn plugin_uninstall(state: State<'_, AppState>, id: String) -> Result<(), String> {
     let root = root_of(&state);

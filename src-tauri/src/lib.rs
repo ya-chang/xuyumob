@@ -1,5 +1,8 @@
+mod app_bridge;
+mod backup_bridge;
 mod chat_bridge;
 mod commands;
+mod desktop_bridge;
 mod friend_bridge;
 mod keystore_bridge;
 mod plugin_bridge;
@@ -13,6 +16,7 @@ use tauri::Manager;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(app_bridge::init())
         .plugin(keystore_bridge::init())
         .plugin(system_ui_bridge::init())
         .setup(|app| {
@@ -29,6 +33,24 @@ pub fn run() {
             commands::keystore_delete,
             commands::log_line,
             commands::system_insets,
+            commands::system_set_appearance,
+            commands::theme_bg_save,
+            commands::theme_bg_remove,
+            backup_bridge::backup_stats,
+            backup_bridge::backup_export,
+            backup_bridge::backup_preview,
+            backup_bridge::backup_import,
+            backup_bridge::backup_auto_run,
+            backup_bridge::backup_snapshot_list,
+            backup_bridge::backup_rollback,
+            desktop_bridge::desktop_preview,
+            desktop_bridge::desktop_import,
+            desktop_bridge::desktop_export,
+            app_bridge::app_lock_set_config,
+            app_bridge::app_lock_auth,
+            app_bridge::app_notify_post,
+            app_bridge::app_notify_request,
+            app_bridge::app_notify_granted,
             provider_bridge::provider_list,
             provider_bridge::provider_save,
             provider_bridge::provider_usage,
@@ -64,6 +86,7 @@ pub fn run() {
             social_bridge::conversation_delete,
             social_bridge::data_wipe_all,
             plugin_bridge::plugin_install,
+            plugin_bridge::plugin_inspect,
             plugin_bridge::plugin_uninstall,
             plugin_bridge::plugin_list,
             plugin_bridge::plugin_set_enabled,

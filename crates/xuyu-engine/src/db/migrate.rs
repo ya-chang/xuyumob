@@ -32,10 +32,15 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0003_m2_social",
         sql: include_str!("../../migrations/0003_m2_social.sql"),
     },
+    Migration {
+        version: 4,
+        name: "0004_interop_meta",
+        sql: include_str!("../../migrations/0004_interop_meta.sql"),
+    },
 ];
 
 /// 当前代码支持的最新 schema 版本。
-pub const SCHEMA_VERSION: i64 = 3;
+pub const SCHEMA_VERSION: i64 = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MigrationReport {

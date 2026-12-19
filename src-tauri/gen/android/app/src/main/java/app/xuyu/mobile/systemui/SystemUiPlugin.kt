@@ -3,12 +3,19 @@ package app.xuyu.mobile.systemui
 import android.app.Activity
 import androidx.core.graphics.Insets
 import androidx.core.view.ViewCompat
+import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import app.tauri.annotation.Command
+import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+
+@InvokeArg
+class AppearanceArgs {
+    var dark: Boolean = true
+}
 
 /**
  * 絮语系统栏 insets 插件（M0 地基）。
@@ -38,6 +45,24 @@ class SystemUiPlugin(private val activity: Activity) : Plugin(activity) {
             invoke.resolve(res)
         } catch (e: Exception) {
             invoke.reject(e.message ?: "system insets failed")
+        }
+    }
+
+    /**
+     * M4 审计④ P10：状态栏 / 导航栏图标明暗随深色模式（浅色图标）。
+     */
+    @Command
+    fun setAppearance(invoke: Invoke) {
+        try {
+            val args = invoke.parseArgs(AppearanceArgs::class.java)
+            val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+            controller.isAppearanceLightStatusBars = !args.dark
+            controller.isAppearanceLightNavigationBars = !args.dark
+            val res = JSObject()
+            res.put("ok", true)
+            invoke.resolve(res)
+        } catch (e: Exception) {
+            invoke.reject(e.message ?: "set appearance failed")
         }
     }
 }

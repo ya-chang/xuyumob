@@ -47,3 +47,21 @@ pub fn current_insets() -> Insets {
     }
     Insets::default()
 }
+
+/// M4 审计④ P10：状态栏 / 导航栏图标明暗随深色模式。
+pub fn set_appearance(dark: bool) -> Result<(), String> {
+    #[cfg(target_os = "android")]
+    {
+        if let Some(handle) = HANDLE.get() {
+            handle
+                .run_mobile_plugin::<serde_json::Value>(
+                    "setAppearance",
+                    serde_json::json!({ "dark": dark }),
+                )
+                .map_err(|e| format!("系统栏外观设置失败: {e}"))?;
+            return Ok(());
+        }
+    }
+    let _ = dark;
+    Ok(())
+}

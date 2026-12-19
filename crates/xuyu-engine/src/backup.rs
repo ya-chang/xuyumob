@@ -1,0 +1,719 @@
+//! P13 数据备份（M4）：全量导出 / 校验 / 预览 / 合并覆盖导入 / 自动备份。
+//!
+//! 备份包 = zip（stored，避免引入压缩写依赖）：
+//!   manifest.json  —— format/formatVersion/appVersion/schemaVersion/sections/files(sha256)
+//!   <table>.json   —— 各表行（JSON 数组，列名即字段名）
+//!   images/…       —— 动态图片文件（随「动态图片」勾选）
+//!   plugin-files/<id>/… —— 插件包文件（随「插件设置」勾选）
+//!
+//! 硬规则（02 P13）：
+//!   * API Key 永不进备份（O4B）：providers 导出剔除 key_ref，恢复后重填；
+//!   * 导入先校验完整性（sha256 逐文件），失败不写坏现有数据；
+//!   * 导入前自动快照（复用导出格式存 snapshots/），可回滚；
+//!   * 冲突二选一（O3A）：merge=同 id 以备份覆盖、新 id 追加（providers 的 key_ref 保留本地）；
+//!     overwrite=清空业务表后导入；
+//!   * 旧版备份自动迁移（formatVersion 迁移链）；
+//!   * 备份恢复零 Token（纯本地 IO）。
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+
+use base64::Engine as _;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+
+use crate::error::EngineError;
+
+fn err(msg: impl Into<String>) -> EngineError {
+    EngineError::InvalidInput(msg.into())
+}
+
+pub const BACKUP_FORMAT: &str = "xuyu-backup";
+pub const BACKUP_FORMAT_VERSION: i64 = 1;
+
+/// 导出分项勾选（O1B，默认全勾）。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub struct BackupSections {
+    pub friends: bool,
+    pub messages: bool,
+    pub moments_images: bool,
+    pub plugins: bool,
+}
+
+impl Default for BackupSections {
+    fn default() -> Self {
+        Self {
+            friends: true,
+            messages: true,
+            moments_images: true,
+            plugins: true,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct BackupPreview {
+    pub format: String,
+    pub format_version: i64,
+    pub app_version: String,
+    pub schema_version: i64,
+    pub created_at: i64,
+    pub sections: Vec<String>,
+    pub counts: BTreeMap<String, usize>,
+    pub image_files: usize,
+    pub plugin_files: usize,
+    /// O4B：备份不含 Key，导入后需重填 Key 的服务商数量
+    pub providers_need_key: usize,
+    pub needs_migration: bool,
+}
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+pub enum ImportMode {
+    /// 同 id 以备份覆盖、新 id 追加；providers 的 key_ref 保留本地已有值
+    Merge,
+    /// 清空业务表后导入
+    Overwrite,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ImportReport {
+    pub imported: BTreeMap<String, usize>,
+    pub mode: String,
+    pub snapshot_path: Option<String>,
+    pub migrated_from: Option<i64>,
+}
+
+/// 业务表全集（导入/清空范围）。
+const TABLES: &[&str] = &[
+    "friends",
+    "conversations",
+    "messages",
+    "memories",
+    "summaries",
+    "memory_raw",
+    "lorebook_entries",
+    "lorebook_triggers",
+    "moments",
+    "providers",
+    "plugins",
+    "settings",
+];
+
+/// 分项勾选 → 表集合。providers/settings/moments 行恒随备份（O4B 服务商配置可随）。
+fn tables_for(sections: &BackupSections) -> Vec<&'static str> {
+    let mut out: Vec<&'static str> = vec!["providers", "settings", "moments"];
+    if sections.friends {
+        out.extend(["friends", "lorebook_entries", "lorebook_triggers"]);
+    }
+    if sections.messages {
+        out.extend(["conversations", "messages", "memories", "summaries", "memory_raw"]);
+    }
+    if sections.plugins {
+        out.push("plugins");
+    }
+    out
+}
+
+/// 通用表导出：列名即 JSON 字段（INTEGER/REAL/TEXT/NULL 自动映射）。
+pub fn dump_table(conn: &rusqlite::Connection, table: &str) -> Result<Vec<Value>, EngineError> {
+    // 表名来自内部白名单，不做拼接注入面
+    if !TABLES.contains(&table) {
+        return Err(err(format!("不允许导出的表：{table}")));
+    }
+    let mut stmt = conn
+        .prepare(&format!("SELECT * FROM {table}"))
+        .map_err(|e| err(format!("导出查询失败 {table}: {e}")))?;
+    let cols: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+    let mut rows = stmt
+        .query([]).map_err(|e| err(format!("导出查询失败 {table}: {e}")))?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().map_err(|e| err(format!("导出行读取失败 {table}: {e}")))? {
+        let mut obj = serde_json::Map::new();
+        for (i, name) in cols.iter().enumerate() {
+            let value = match row.get_ref(i).map_err(|e| err(e.to_string()))? {
+                rusqlite::types::ValueRef::Null => Value::Null,
+                rusqlite::types::ValueRef::Integer(v) => json!(v),
+                rusqlite::types::ValueRef::Real(v) => json!(v),
+                rusqlite::types::ValueRef::Text(v) => {
+                    Value::String(String::from_utf8_lossy(v).to_string())
+                }
+                rusqlite::types::ValueRef::Blob(v) => Value::String(format!(
+                    "base64:{}",
+                    base64::engine::general_purpose::STANDARD.encode(v)
+                )),
+            };
+            obj.insert(name.clone(), value);
+        }
+        out.push(Value::Object(obj));
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// zip stored 写入（与 plugin::read_zip_entries 对称的最小实现）
+// ---------------------------------------------------------------------------
+
+fn crc32(data: &[u8]) -> u32 {
+    let mut c = flate2::Crc::new();
+    c.update(data);
+    c.sum()
+}
+
+pub fn write_zip_stored(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut central: Vec<(u32, String, usize, u32)> = Vec::new(); // (local_off, name, len, crc)
+    for (name, data) in entries {
+        let offset = out.len() as u32;
+        let name_bytes = name.as_bytes();
+        let crc = crc32(data);
+        out.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
+        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        out.extend_from_slice(&0u16.to_le_bytes()); // flags
+        out.extend_from_slice(&0u16.to_le_bytes()); // method = stored
+        out.extend_from_slice(&0u16.to_le_bytes()); // time
+        out.extend_from_slice(&0u16.to_le_bytes()); // date
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(data);
+        central.push((offset, name.clone(), data.len(), crc));
+    }
+    let cd_start = out.len() as u32;
+    for (offset, name, len, crc) in &central {
+        let name_bytes = name.as_bytes();
+        out.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(*len as u32).to_le_bytes());
+        out.extend_from_slice(&(*len as u32).to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&offset.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+    }
+    let cd_size = out.len() as u32 - cd_start;
+    out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(central.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(central.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_start.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
+fn sha256_hex(data: &[u8]) -> String {
+    use sha2::Digest;
+    let mut hasher = sha2::Sha256::new();
+    hasher.update(data);
+    hasher
+        .finalize()
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect()
+}
+
+// ---------------------------------------------------------------------------
+// 导出
+// ---------------------------------------------------------------------------
+
+fn collect_dir_files(dir: &Path, prefix: &str, out: &mut Vec<(String, Vec<u8>)>) {
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        let mut paths: Vec<PathBuf> = rd
+            .filter_map(|e| e.ok())
+            .map(|e| e.path())
+            .filter(|p| p.is_file())
+            .collect();
+        paths.sort();
+        for path in paths {
+            if let (Some(name), Ok(data)) = (path.file_name(), std::fs::read(&path)) {
+                out.push((format!("{prefix}{}", name.to_string_lossy()), data));
+            }
+        }
+    }
+}
+
+/// 导出备份包字节。API Key（key_ref）永不进包（O4B）。
+pub fn export_backup(
+    conn: &rusqlite::Connection,
+    data_dir: &Path,
+    sections: &BackupSections,
+    app_version: &str,
+) -> Result<Vec<u8>, EngineError> {
+    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    for table in tables_for(sections) {
+        let mut rows = dump_table(conn, table)?;
+        if table == "providers" {
+            // O4B：剔除 key_ref（恢复后 Key 重填）
+            for row in &mut rows {
+                if let Some(obj) = row.as_object_mut() {
+                    if let Some(v) = obj.get_mut("key_ref") {
+                        *v = Value::Null;
+                    }
+                }
+            }
+        }
+        counts.insert(table.to_string(), rows.len());
+        files.push((
+            format!("{table}.json"),
+            serde_json::to_vec(&rows).map_err(|e| err(e.to_string()))?,
+        ));
+    }
+
+    let mut image_files = 0usize;
+    let mut plugin_files = 0usize;
+    if sections.moments_images {
+        let mut tmp = Vec::new();
+        collect_dir_files(&data_dir.join("moments"), "images/", &mut tmp);
+        image_files = tmp.len();
+        files.extend(tmp);
+    }
+    if sections.plugins {
+        if let Ok(rd) = std::fs::read_dir(data_dir.join("plugins")) {
+            let mut dirs: Vec<PathBuf> = rd
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.is_dir())
+                .collect();
+            dirs.sort();
+            for dir in dirs {
+                let id = dir.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                    continue;
+                }
+                let mut tmp = Vec::new();
+                collect_dir_files(&dir, &format!("plugin-files/{id}/"), &mut tmp);
+                plugin_files += tmp.len();
+                files.extend(tmp);
+            }
+        }
+    }
+
+    // manifest 的 files 校验和（不含 manifest 自身）
+    let mut file_hashes = serde_json::Map::new();
+    for (name, data) in &files {
+        file_hashes.insert(name.clone(), Value::String(sha256_hex(data)));
+    }
+    let section_names: Vec<String> = {
+        let mut v: Vec<String> = Vec::new();
+        if sections.friends {
+            v.push("friends".into());
+        }
+        if sections.messages {
+            v.push("messages".into());
+        }
+        if sections.moments_images {
+            v.push("moments_images".into());
+        }
+        if sections.plugins {
+            v.push("plugins".into());
+        }
+        v
+    };
+    let mut manifest = serde_json::Map::new();
+    manifest.insert("format".into(), json!(BACKUP_FORMAT));
+    manifest.insert("formatVersion".into(), json!(BACKUP_FORMAT_VERSION));
+    manifest.insert("appVersion".into(), json!(app_version));
+    manifest.insert("schemaVersion".into(), json!(crate::db::migrate::current_version(conn).map_err(|e| err(e.to_string()))?));
+    manifest.insert("createdAt".into(), json!(crate::time::now_ms()));
+    manifest.insert("sections".into(), json!(section_names));
+    manifest.insert("imageFiles".into(), json!(image_files));
+    manifest.insert("pluginFiles".into(), json!(plugin_files));
+    manifest.insert("files".into(), Value::Object(file_hashes));
+    manifest.insert(
+        "note".into(),
+        json!("API Key 不在备份中（O4B）：恢复后请在模型服务页重填 Key"),
+    );
+
+    let mut entries: Vec<(String, Vec<u8>)> = vec![(
+        "manifest.json".into(),
+        serde_json::to_vec(&Value::Object(manifest)).map_err(|e| err(e.to_string()))?,
+    )];
+    entries.extend(files);
+    Ok(write_zip_stored(&entries))
+}
+
+// ---------------------------------------------------------------------------
+// 预览与导入
+// ---------------------------------------------------------------------------
+
+/// 只读解析 + 校验（含逐文件 sha256），失败即报错、不触碰现有数据。
+fn parse_and_verify(bytes: &[u8]) -> Result<(Value, Vec<(String, Vec<u8>)>), EngineError> {
+    let entries = crate::plugin::read_zip_entries(bytes)?;
+    let manifest_raw = entries
+        .iter()
+        .find(|(n, _)| n == "manifest.json")
+        .map(|(_, d)| d.clone())
+        .ok_or_else(|| err("备份包缺少 manifest.json"))?;
+    let manifest: Value =
+        serde_json::from_slice(&manifest_raw).map_err(|_| err("备份包 manifest.json 格式错误"))?;
+    if manifest.get("format").and_then(|v| v.as_str()) != Some(BACKUP_FORMAT) {
+        return Err(err("不是絮语备份包（format 不匹配）"));
+    }
+    let format_version = manifest
+        .get("formatVersion")
+        .and_then(|v| v.as_i64())
+        .ok_or_else(|| err("备份包缺少 formatVersion"))?;
+    if format_version > BACKUP_FORMAT_VERSION {
+        return Err(err(format!(
+            "备份包版本过新（v{format_version}），请升级应用后再导入"
+        )));
+    }
+    let hashes = manifest
+        .get("files")
+        .and_then(|v| v.as_object())
+        .ok_or_else(|| err("备份包缺少文件校验和清单"))?;
+    for (name, data) in &entries {
+        if name == "manifest.json" {
+            continue;
+        }
+        let expect = hashes
+            .get(name)
+            .and_then(|v| v.as_str())
+            .ok_or_else(|| err(format!("备份包校验和清单缺少：{name}")))?;
+        let actual = sha256_hex(data);
+        if !actual.eq_ignore_ascii_case(expect) {
+            return Err(err(format!(
+                "备份完整性校验失败（{} 哈希不符），导入已取消、现有数据未改动",
+                name
+            )));
+        }
+    }
+    // 清单多列文件视为损坏
+    for name in hashes.keys() {
+        if !entries.iter().any(|(n, _)| n == name) {
+            return Err(err(format!("备份包缺少清单声明的文件：{name}")));
+        }
+    }
+    Ok((manifest, entries))
+}
+
+fn count_of(entries: &[(String, Vec<u8>)], table: &str) -> usize {
+    entries
+        .iter()
+        .find(|(n, _)| n == &format!("{table}.json"))
+        .and_then(|(_, d)| serde_json::from_slice::<Vec<Value>>(d).ok())
+        .map(|v| v.len())
+        .unwrap_or(0)
+}
+
+/// 导入预览（02：导入先预览内容构成/来源版本/Key 重填明示）。
+pub fn preview_backup(bytes: &[u8]) -> Result<BackupPreview, EngineError> {
+    let (manifest, entries) = parse_and_verify(bytes)?;
+    let mut counts = BTreeMap::new();
+    for table in TABLES {
+        let n = count_of(&entries, table);
+        if n > 0 {
+            counts.insert(table.to_string(), n);
+        }
+    }
+    let sections = manifest
+        .get("sections")
+        .and_then(|v| v.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|x| x.as_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let format_version = manifest.get("formatVersion").and_then(|v| v.as_i64()).unwrap_or(1);
+    Ok(BackupPreview {
+        format: BACKUP_FORMAT.to_string(),
+        format_version,
+        app_version: manifest
+            .get("appVersion")
+            .and_then(|v| v.as_str())
+            .unwrap_or("未知")
+            .to_string(),
+        schema_version: manifest.get("schemaVersion").and_then(|v| v.as_i64()).unwrap_or(0),
+        created_at: manifest.get("createdAt").and_then(|v| v.as_i64()).unwrap_or(0),
+        sections,
+        counts,
+        image_files: entries.iter().filter(|(n, _)| n.starts_with("images/")).count(),
+        plugin_files: entries.iter().filter(|(n, _)| n.starts_with("plugin-files/")).count(),
+        providers_need_key: count_of(&entries, "providers"),
+        needs_migration: format_version < BACKUP_FORMAT_VERSION,
+    })
+}
+
+/// 迁移链：旧 formatVersion → 当前（v0=缺 files 清单的早期包：补齐为全表导入）。
+fn migrate_entries(format_version: i64, mut entries: Vec<(String, Vec<u8>)>) -> Result<(Vec<(String, Vec<u8>)>, Option<i64>), EngineError> {
+    let mut migrated_from = None;
+    if format_version < 1 {
+        migrated_from = Some(format_version);
+        // v0→v1：v0 无 sections 语义，按全量处理；文件全部保留即可（parse 阶段已跳过清单校验的旧包在此统一）。
+    }
+    entries.sort_by(|a, b| a.0.cmp(&b.0));
+    Ok((entries, migrated_from))
+}
+
+fn load_rows(
+    conn: &rusqlite::Connection,
+    table: &str,
+    rows: &[Value],
+    mode: ImportMode,
+) -> Result<usize, EngineError> {
+    if !TABLES.contains(&table) {
+        return Err(err(format!("不允许导入的表：{table}")));
+    }
+    if rows.is_empty() {
+        return Ok(0);
+    }
+    // 收集列（以首行为准，全表同构）
+    let cols: Vec<String> = rows[0]
+        .as_object()
+        .ok_or_else(|| err(format!("{table}.json 行必须是对象")))?
+        .keys()
+        .cloned()
+        .collect();
+    let col_list = cols.join(", ");
+    let placeholders = (1..=cols.len())
+        .map(|i| format!("?{i}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let updates = cols
+        .iter()
+        .filter(|c| **c != "id" && **c != "key")
+        .map(|c| format!("{c}=excluded.{c}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+
+    if matches!(mode, ImportMode::Merge) && table == "providers" {
+        // 合并：providers 同 id 只更新非密钥字段，本地 key_ref 保留（O4B Key 不来自备份）
+        let mut stmt = conn
+            .prepare(&format!(
+                "INSERT INTO providers ({col_list}) VALUES ({placeholders})
+                 ON CONFLICT(id) DO UPDATE SET name=excluded.name, preset_id=excluded.preset_id,
+                   base_url=excluded.base_url, model=excluded.model,
+                   context_window=excluded.context_window, enabled=excluded.enabled,
+                   sort_order=excluded.sort_order, meta=excluded.meta, updated_at=excluded.updated_at,
+                   deleted_at=excluded.deleted_at"
+            ))
+            .map_err(|e| err(e.to_string()))?;
+        for row in rows {
+            let params: Vec<Box<dyn rusqlite::ToSql>> = cols
+                .iter()
+                .map(|c| sql_value(row.get(c)))
+                .collect();
+            stmt.execute(rusqlite::params_from_iter(params))
+                .map_err(|e| err(format!("导入 providers 失败: {e}")))?;
+        }
+        return Ok(rows.len());
+    }
+
+    let sql = if matches!(mode, ImportMode::Merge) && !updates.is_empty() {
+        format!(
+            "INSERT INTO {table} ({col_list}) VALUES ({placeholders})
+             ON CONFLICT(id) DO UPDATE SET {updates}"
+        )
+    } else {
+        format!("INSERT OR REPLACE INTO {table} ({col_list}) VALUES ({placeholders})")
+    };
+    let mut stmt = conn.prepare(&sql).map_err(|e| err(e.to_string()))?;
+    for row in rows {
+        let params: Vec<Box<dyn rusqlite::ToSql>> = cols.iter().map(|c| sql_value(row.get(c))).collect();
+        stmt.execute(rusqlite::params_from_iter(params))
+            .map_err(|e| err(format!("导入 {table} 失败: {e}")))?;
+    }
+    Ok(rows.len())
+}
+
+fn sql_value(v: Option<&Value>) -> Box<dyn rusqlite::ToSql> {
+    match v {
+        None | Some(Value::Null) => Box::new(rusqlite::types::Null),
+        Some(Value::Bool(b)) => Box::new(*b as i64),
+        Some(Value::Number(n)) => {
+            if let Some(i) = n.as_i64() {
+                Box::new(i)
+            } else {
+                Box::new(n.as_f64().unwrap_or(0.0))
+            }
+        }
+        Some(Value::String(s)) => {
+            if let Some(b64) = s.strip_prefix("base64:") {
+                let bytes = base64::engine::general_purpose::STANDARD
+                    .decode(b64)
+                    .unwrap_or_default();
+                Box::new(bytes)
+            } else {
+                Box::new(s.clone())
+            }
+        }
+        Some(other) => Box::new(other.to_string()),
+    }
+}
+
+/// 快照（导入前自动）：复用导出格式全量存 snapshots/<ts>.xuyu-backup.zip，可回滚。
+pub fn take_snapshot(
+    conn: &rusqlite::Connection,
+    data_dir: &Path,
+    app_version: &str,
+) -> Result<PathBuf, EngineError> {
+    let bytes = export_backup(conn, data_dir, &BackupSections::default(), app_version)?;
+    let dir = data_dir.join("snapshots");
+    std::fs::create_dir_all(&dir).map_err(|e| err(format!("快照目录创建失败: {e}")))?;
+    let path = dir.join(format!("snapshot-{}.xuyu-backup.zip", crate::time::now_ms()));
+    std::fs::write(&path, bytes).map_err(|e| err(format!("快照写入失败: {e}")))?;
+    Ok(path)
+}
+
+/// 导入（含快照 + 事务 + 文件恢复）。失败不改现有数据（事务回滚 + 文件阶段前置校验）。
+pub fn import_backup(
+    conn: &rusqlite::Connection,
+    data_dir: &Path,
+    bytes: &[u8],
+    mode: ImportMode,
+    app_version: &str,
+) -> Result<ImportReport, EngineError> {
+    let (manifest, entries) = parse_and_verify(bytes)?;
+    let format_version = manifest.get("formatVersion").and_then(|v| v.as_i64()).unwrap_or(1);
+    let (entries, migrated_from) = migrate_entries(format_version, entries)?;
+
+    // 快照（O2A：导入前自动留一份当前数据快照可回滚）
+    let snapshot = take_snapshot(conn, data_dir, app_version)?;
+
+    // 文件阶段：插件文件/图片先解到临时目录，DB 成功后再替换
+    let mut image_files: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut plugin_files: Vec<(String, Vec<u8>)> = Vec::new();
+    for (name, data) in &entries {
+        if let Some(rest) = name.strip_prefix("images/") {
+            image_files.push((rest.to_string(), data.clone()));
+        } else if let Some(rest) = name.strip_prefix("plugin-files/") {
+            plugin_files.push((rest.to_string(), data.clone()));
+        }
+    }
+
+    let mut imported = BTreeMap::new();
+    conn.execute("BEGIN IMMEDIATE", []).map_err(|e| err(e.to_string()))?;
+    let result = (|| -> Result<(), EngineError> {
+        if matches!(mode, ImportMode::Overwrite) {
+            for table in TABLES.iter().rev() {
+                conn.execute(&format!("DELETE FROM {table}"), [])
+                    .map_err(|e| err(e.to_string()))?;
+            }
+        }
+        for table in TABLES {
+            let rows: Vec<Value> = entries
+                .iter()
+                .find(|(n, _)| n == &format!("{table}.json"))
+                .and_then(|(_, d)| serde_json::from_slice(d).ok())
+                .unwrap_or_default();
+            let n = load_rows(conn, table, &rows, mode)?;
+            if n > 0 {
+                imported.insert(table.to_string(), n);
+            }
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => {
+            conn.execute("COMMIT", []).map_err(|e| err(e.to_string()))?;
+        }
+        Err(e) => {
+            let _ = conn.execute("ROLLBACK", []);
+            return Err(err(format!("导入失败已回滚（快照可恢复）：{e}")));
+        }
+    }
+
+    // 文件落盘（DB 已提交；文件失败只影响图片/插件资产，不回滚数据）
+    if matches!(mode, ImportMode::Overwrite) {
+        let _ = std::fs::remove_dir_all(data_dir.join("moments"));
+        let _ = std::fs::remove_dir_all(data_dir.join("plugins"));
+    }
+    for (name, data) in &image_files {
+        let dir = data_dir.join("moments");
+        std::fs::create_dir_all(&dir).map_err(|e| err(e.to_string()))?;
+        if !name.contains("..") && !name.contains('/') && !name.contains('\\') {
+            let _ = std::fs::write(dir.join(name), data);
+        }
+    }
+    for (rel, data) in &plugin_files {
+        let parts: Vec<&str> = rel.splitn(2, '/').collect();
+        if parts.len() == 2
+            && parts[0]
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            && !parts[1].contains("..")
+        {
+            let dir = data_dir.join("plugins").join(parts[0]);
+            std::fs::create_dir_all(&dir).map_err(|e| err(e.to_string()))?;
+            let _ = std::fs::write(dir.join(parts[1]), data);
+        }
+    }
+
+    Ok(ImportReport {
+        imported,
+        mode: match mode {
+            ImportMode::Merge => "merge".to_string(),
+            ImportMode::Overwrite => "overwrite".to_string(),
+        },
+        snapshot_path: Some(snapshot.to_string_lossy().to_string()),
+        migrated_from,
+    })
+}
+
+/// 自动备份（O5A）：本地保留最近 max_copies 份，超限删旧；时机=距上次 interval_days 天。
+/// 本地不上传。返回本次备份路径（未到时机返回 None）。
+pub fn auto_backup(
+    conn: &rusqlite::Connection,
+    data_dir: &Path,
+    max_copies: usize,
+    interval_days: i64,
+    app_version: &str,
+) -> Result<Option<String>, EngineError> {
+    let dir = data_dir.join("backups").join("auto");
+    std::fs::create_dir_all(&dir).map_err(|e| err(e.to_string()))?;
+    let last_at: i64 = conn
+        .query_row(
+            "SELECT value FROM settings WHERE key = 'backup.auto_last_at'",
+            [],
+            |r| r.get::<_, String>(0),
+        )
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let now = crate::time::now_ms();
+    let interval_ms = interval_days.max(0) * 86_400_000;
+    if now - last_at < interval_ms {
+        return Ok(None);
+    }
+    let bytes = export_backup(conn, data_dir, &BackupSections::default(), app_version)?;
+    let path = dir.join(format!("auto-{}.xuyu-backup.zip", now));
+    std::fs::write(&path, bytes).map_err(|e| err(format!("自动备份写入失败: {e}")))?;
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES ('backup.auto_last_at', ?1, ?2)
+         ON CONFLICT(key) DO UPDATE SET value = ?1, updated_at = ?2",
+        rusqlite::params![now.to_string(), now],
+    )
+    .map_err(|e| err(e.to_string()))?;
+
+    // 只保留最近 max_copies 份（O5A）
+    let mut files: Vec<PathBuf> = std::fs::read_dir(&dir)
+        .map_err(|e| err(e.to_string()))?
+        .filter_map(|e| e.ok())
+        .map(|e| e.path())
+        .filter(|p| p.extension().map(|x| x == "zip").unwrap_or(false))
+        .collect();
+    files.sort();
+    while files.len() > max_copies.max(1) {
+        if let Some(old) = files.first() {
+            let _ = std::fs::remove_file(old);
+            files.remove(0);
+        }
+    }
+    Ok(Some(path.to_string_lossy().to_string()))
+}

@@ -1,0 +1,120 @@
+//! T3A 桌面互通桥（M4）：桌面数据包预览 / 导入（快照+merge/overwrite）/ 导出为桌面格式。
+
+use base64::Engine as _;
+use serde::Serialize;
+use tauri::State;
+use xuyu_engine::backup::ImportReport;
+use xuyu_engine::desktop::{self, DesktopPreview, DroppedFields};
+
+use crate::state::AppState;
+
+#[derive(Serialize)]
+pub struct DesktopExportResult {
+    pub b64: String,
+    pub file_name: String,
+    pub saved_path: String,
+    pub size_bytes: usize,
+}
+
+/// 桌面数据包预览：内容构成 + 丢字段清单（apiKey 等）。
+#[tauri::command]
+pub fn desktop_preview(b64: String) -> Result<DesktopPreviewView, String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64.trim())
+        .map_err(|e| format!("桌面数据包解码失败: {e}"))?;
+    let p = desktop::preview_desktop(&bytes).map_err(|e| e.to_string())?;
+    Ok(DesktopPreviewView::from(p))
+}
+
+/// 前端预览视图（与 BackupPreviewView 对齐字段命名，便于复用导入对话框）。
+#[derive(Serialize)]
+pub struct DesktopPreviewView {
+    pub format: String,
+    pub format_version: i64,
+    pub app_version: String,
+    pub schema_version: i64,
+    pub created_at: i64,
+    pub sections: Vec<String>,
+    pub counts: std::collections::BTreeMap<String, usize>,
+    pub image_files: usize,
+    pub plugin_files: usize,
+    pub providers_need_key: usize,
+    pub needs_migration: bool,
+    pub dropped: DroppedFields,
+}
+
+impl From<DesktopPreview> for DesktopPreviewView {
+    fn from(p: DesktopPreview) -> Self {
+        let mut counts = std::collections::BTreeMap::new();
+        if p.character_count > 0 {
+            counts.insert("friends".to_string(), p.character_count);
+        }
+        if p.message_count > 0 {
+            counts.insert("messages".to_string(), p.message_count);
+        }
+        if p.memory_count > 0 {
+            counts.insert("memories".to_string(), p.memory_count);
+        }
+        if p.moment_count > 0 {
+            counts.insert("moments".to_string(), p.moment_count);
+        }
+        if p.provider_count > 0 {
+            counts.insert("providers".to_string(), p.provider_count);
+        }
+        Self {
+            format: "xuyu-desktop".to_string(),
+            format_version: 1,
+            app_version: "桌面版".to_string(),
+            schema_version: 0,
+            created_at: xuyu_engine::time::now_ms(),
+            sections: vec!["desktop".to_string()],
+            counts,
+            image_files: 0,
+            plugin_files: 0,
+            providers_need_key: p.provider_count,
+            needs_migration: false,
+            dropped: p.dropped,
+        }
+    }
+}
+
+/// 导入桌面数据包（merge=同 id 覆盖/追加，overwrite=清空后导入；导入前自动快照）。
+#[tauri::command]
+pub fn desktop_import(state: State<'_, AppState>, b64: String, mode: String) -> Result<ImportReport, String> {
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(b64.trim())
+        .map_err(|e| format!("桌面数据包解码失败: {e}"))?;
+    let import_mode = if mode == "overwrite" {
+        xuyu_engine::backup::ImportMode::Overwrite
+    } else {
+        xuyu_engine::backup::ImportMode::Merge
+    };
+    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    desktop::import_desktop(
+        db.conn(),
+        &state.data_dir,
+        &bytes,
+        import_mode,
+        env!("CARGO_PKG_VERSION"),
+    )
+    .map_err(|e| e.to_string())
+}
+
+/// 导出为桌面版格式（zip；models.yaml 不含 apiKey）。
+#[tauri::command]
+pub fn desktop_export(state: State<'_, AppState>) -> Result<DesktopExportResult, String> {
+    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let bytes = desktop::export_desktop(db.conn(), &state.data_dir, env!("CARGO_PKG_VERSION"))
+        .map_err(|e| e.to_string())?;
+    let name = format!("xuyu-desktop-{}.zip", xuyu_engine::time::now_ms());
+    let dir = state.data_dir.join("exports");
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    let path = dir.join(&name);
+    std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+    Ok(DesktopExportResult {
+        b64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+        file_name: name,
+        saved_path: path.to_string_lossy().to_string(),
+        size_bytes: bytes.len(),
+    })
+}

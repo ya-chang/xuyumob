@@ -9,7 +9,7 @@ import { goBack, navigate, type TabKey } from "../lib/router";
 import {
   ACCENT_PRESETS,
   applyTheme,
-  chatBgFor,
+  hasOwnChatBg,
   loadTheme,
   resetTheme,
   saveTheme,
@@ -24,6 +24,7 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
   const [cfg, setCfg] = useState<ThemeConfig>(loadTheme);
   const [friends, setFriends] = useState<FriendListItem[]>([]);
   const [bgFriendId, setBgFriendId] = useState<string | null>(null);
+  const [bgError, setBgError] = useState<string | null>(null);
   const globalBgRef = useRef<HTMLInputElement>(null);
   const friendBgRef = useRef<HTMLInputElement>(null);
 
@@ -177,7 +178,9 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
             accept="image/*"
             hidden
             onChange={(e) => {
-              void setChatBgFor(null, e.target.files?.[0] ?? null).then(() => setCfg(loadTheme()));
+              void setChatBgFor(null, e.target.files?.[0] ?? null)
+                .then(() => setCfg(loadTheme()))
+                .catch((err) => setBgError(String(err)));
               e.target.value = "";
             }}
           />
@@ -203,7 +206,7 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
             <Avatar src={friends.find((f) => f.id === bgFriendId)?.avatar ?? null} name={friends.find((f) => f.id === bgFriendId)?.name ?? "友"} size={28} />
             <span>
               {friends.find((f) => f.id === bgFriendId)?.name} 的聊天背景
-              {chatBgFor(bgFriendId) ? "（已设置）" : "（跟随全局）"}
+              {hasOwnChatBg(bgFriendId) ? "（已设置）" : "（跟随全局）"}
             </span>
             <button
               type="button"
@@ -217,7 +220,11 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
               type="button"
               className="ghost-button ghost-button--sm"
               data-testid="p10-chatbg-friend-clear"
-              onClick={() => void setChatBgFor(bgFriendId, null)}
+              onClick={() =>
+                void setChatBgFor(bgFriendId, null)
+                  .then(() => setCfg(loadTheme()))
+                  .catch((e) => setBgError(String(e)))
+              }
             >
               清除
             </button>
@@ -227,7 +234,9 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
               accept="image/*"
               hidden
               onChange={(e) => {
-                void setChatBgFor(bgFriendId, e.target.files?.[0] ?? null);
+                void setChatBgFor(bgFriendId, e.target.files?.[0] ?? null)
+                  .then(() => setCfg(loadTheme()))
+                  .catch((err) => setBgError(String(err)));
                 e.target.value = "";
               }}
             />
@@ -235,6 +244,12 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
         ) : null}
 
         <h3 className="section-title">气泡样式</h3>
+        {bgError ? (
+          <p className="form-error" data-testid="p10-chatbg-error">
+            {bgError}
+          </p>
+        ) : null}
+
         <div className="notice-card" data-testid="p10-bubble-style">
           <Icon name="message-circle" size={16} />
           <span>简洁圆角气泡（当前唯一风格；尖角尾巴暂不提供）</span>

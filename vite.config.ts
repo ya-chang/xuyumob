@@ -12,6 +12,8 @@ export default defineConfig({
   clearScreen: false,
   define: {
     __APP_VERSION__: JSON.stringify(pkg.version),
+    // M4 审计②：版本号/构建日期构建注入，禁手写常量漂移
+    __BUILD_DATE__: JSON.stringify(new Date().toISOString().slice(0, 10)),
   },
   server: {
     port: 5173,

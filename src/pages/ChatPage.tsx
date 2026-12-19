@@ -3,8 +3,11 @@ import type { ReactElement, ReactNode } from "react";
 import { Icon } from "../components/Icon";
 import {
   api,
+  appApi,
   chatApi,
+  inQuietHours,
   onChatEvent,
+  playNotifySound,
   pluginApi,
   socialApi,
   SETTING_KEYS,
@@ -16,7 +19,7 @@ import {
 } from "../lib/api";
 import { goBack, navigate, useNav } from "../lib/router";
 import { takeChatAnchor } from "../lib/nav-hint";
-import { chatBgFor } from "../lib/theme";
+import { chatBgCss } from "../lib/theme";
 import { isAwake } from "../lib/presence";
 import "../styles/chat.css";
 
@@ -93,18 +96,47 @@ function renderRich(text: string): ReactNode[] {
   return nodes;
 }
 
-function speak(text: string): boolean {
+function speak(text: string, rate = 1): boolean {
   try {
     const synth = (globalThis as unknown as { speechSynthesis?: SpeechSynthesis }).speechSynthesis;
     if (!synth) return false;
     synth.cancel();
     const u = new SpeechSynthesisUtterance(text);
     u.lang = "zh-CN";
+    u.rate = Math.min(2, Math.max(0.5, rate));
     synth.speak(u);
     return true;
   } catch {
     return false;
   }
+}
+
+/** P14（M4 审计① P1）：聊天页真实消费的偏好（开关改变行为，不再是摆设）。 */
+export interface ChatPrefs {
+  enterSend: boolean;
+  splitPace: "fast" | "normal" | "slow";
+  showContextBar: boolean;
+  ttsRate: number;
+  notifyEnabled: boolean;
+  notifySound: boolean;
+  quietStart: string;
+  quietEnd: string;
+}
+
+export const DEFAULT_CHAT_PREFS: ChatPrefs = {
+  enterSend: true,
+  splitPace: "normal",
+  showContextBar: true,
+  ttsRate: 1,
+  notifyEnabled: true,
+  notifySound: true,
+  quietStart: "22:00",
+  quietEnd: "08:00",
+};
+
+/** 分条呈现间隔（ms）：P14「分条回复节奏」消费点。 */
+export function splitRevealDelay(pace: ChatPrefs["splitPace"]): number {
+  return pace === "fast" ? 120 : pace === "slow" ? 600 : 300;
 }
 
 interface Bubble {
@@ -287,6 +319,8 @@ export function ChatPage({
   const [bubbles, setBubbles] = useState<Bubble[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [streamBubbles, setStreamBubbles] = useState<string[]>([]);
+  // P14（M4 审计① P1）：「分条回复节奏」消费——分条按 pace 间隔逐条呈现，最后一条实时打字。
+  const [revealCount, setRevealCount] = useState(0);
   const [streamReasoning, setStreamReasoning] = useState("");
   const [busy, setBusy] = useState(false);
   const [input, setInput] = useState("");
@@ -305,6 +339,12 @@ export function ChatPage({
   const [showThinkingOn, setShowThinkingOn] = useState(true);
   const [compressing, setCompressing] = useState(false);
   const [compressResult, setCompressResult] = useState<CompressResult | null>(null);
+  const [prefs, setPrefs] = useState<ChatPrefs>(DEFAULT_CHAT_PREFS);
+  // 事件订阅闭包需要最新偏好/会话信息（effect 只按 friendId 订阅）。
+  const prefsRef = useRef(prefs);
+  prefsRef.current = prefs;
+  const initRef = useRef(init);
+  initRef.current = init;
   const [nearBottom, setNearBottom] = useState(true);
   const nearBottomRef = useRef(true);
   const scrollRef = useRef<HTMLDivElement | null>(null);
@@ -377,6 +417,38 @@ export function ChatPage({
     void load().catch(() => showToast("加载失败，请重试"));
   }, [load, showToast]);
 
+  // P14（M4 审计① P1）：读取聊天偏好，回车/分条/上下文条/语速/通知全部真实消费。
+  useEffect(() => {
+    void (async () => {
+      try {
+        const g = async (key: string, def: string) => (await api.settingGet(key).catch(() => null)) ?? def;
+        const [enterSend, splitPace, showContextBar, ttsRate, notifyEnabled, notifySound, quietStart, quietEnd] =
+          await Promise.all([
+            g(SETTING_KEYS.enterSend, "1"),
+            g(SETTING_KEYS.splitPace, "normal"),
+            g(SETTING_KEYS.showContextBar, "1"),
+            g(SETTING_KEYS.ttsRate, "1"),
+            g(SETTING_KEYS.notifyEnabled, "1"),
+            g(SETTING_KEYS.notifySound, "1"),
+            g(SETTING_KEYS.notifyQuietStart, "22:00"),
+            g(SETTING_KEYS.notifyQuietEnd, "08:00"),
+          ]);
+        setPrefs({
+          enterSend: enterSend === "1" || enterSend === "true",
+          splitPace: splitPace === "fast" || splitPace === "slow" ? splitPace : "normal",
+          showContextBar: showContextBar === "1" || showContextBar === "true",
+          ttsRate: Number(ttsRate) || 1,
+          notifyEnabled: notifyEnabled === "1" || notifyEnabled === "true",
+          notifySound: notifySound === "1" || notifySound === "true",
+          quietStart,
+          quietEnd,
+        });
+      } catch {
+        // 读取失败用默认偏好
+      }
+    })();
+  }, []);
+
   // P11：已装提示词包（全局 / 仅当前朋友，防人设串联）与表情包（P05 面板）。
   useEffect(() => {
     void (async () => {
@@ -426,6 +498,14 @@ export function ChatPage({
       setBusy(false);
       setStreamBubbles([]);
       setStreamReasoning("");
+      // P14（M4 审计① P1）：提示音与系统通知真实消费（开关/免打扰/权限共同决定行为）。
+      const p = prefsRef.current;
+      if (e.status === "done" && p.notifyEnabled && !inQuietHours(new Date(), p.quietStart, p.quietEnd)) {
+        const last = [...e.rows].reverse().find((r) => r.role === "assistant");
+        const preview = (last?.content ?? "回复完成").slice(0, 40);
+        if (p.notifySound) void playNotifySound();
+        void appApi.notifyPost(`${initRef.current?.name ?? "朋友"} 回复了你`, preview).catch(() => undefined);
+      }
       // 审计⑥（M3）：finished 不强制拉回——仅用户近底时才滚到底。
       void load()
         .then(() => {
@@ -472,6 +552,20 @@ export function ChatPage({
     if (nearBottom && (streamBubbles.length > 0 || busy)) scrollToBottom();
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [streamBubbles, busy]);
+
+  // P14（M4 审计① P1）：「分条回复节奏」消费——按 pace 间隔逐条呈现分条。
+  useEffect(() => {
+    if (streamBubbles.length === 0) {
+      setRevealCount(0);
+      return;
+    }
+    if (revealCount >= streamBubbles.length) return;
+    const timer = setTimeout(
+      () => setRevealCount((c) => Math.min(c + 1, streamBubbles.length)),
+      splitRevealDelay(prefs.splitPace),
+    );
+    return () => clearTimeout(timer);
+  }, [streamBubbles.length, revealCount, prefs.splitPace]);
 
   // ---- 发送（审计①：未绑模型三处守卫） ----
   const guardBound = (): boolean => {
@@ -654,7 +748,9 @@ export function ChatPage({
         </button>
       </header>
 
-      {/* 上下文条（审计⑦ M3：占用=上一轮真实 usage 输入 Token；窗口未知标注；70% 黄 90% 红） */}
+      {/* 上下文条（审计⑦ M3：占用=上一轮真实 usage 输入 Token；窗口未知标注；70% 黄 90% 红）
+          P14（M4 审计① P1）：「上下文条显示」开关真实消费。 */}
+      {prefs.showContextBar ? (
       <button
         type="button"
         className="chat-ctxbar"
@@ -684,12 +780,13 @@ export function ChatPage({
           </>
         )}
       </button>
+      ) : null}
 
       <div
         className="chat-scroll"
         style={{
-          // P10 聊天背景（全局 + 每位朋友单独，单朋友优先）
-          backgroundImage: chatBgFor(friendId) ? `url(${chatBgFor(friendId)})` : undefined,
+          // P10 聊天背景（全局 + 每位朋友单独，单朋友优先；M4 文件引用统一口径）
+          backgroundImage: chatBgCss(friendId) ?? undefined,
           backgroundSize: "cover",
           backgroundPosition: "center",
         }}
@@ -735,14 +832,16 @@ export function ChatPage({
               </span>
             )}
             <div className="msg-bubble-wrap">
-              {streamBubbles.map((chunk, ci) => (
-                <div className="msg-bubble msg-bubble--friend" key={ci}>
-                  {renderRich(chunk)}
-                  {ci === streamBubbles.length - 1 ? (
-                    <span className="msg-cursor" aria-hidden="true" />
-                  ) : null}
-                </div>
-              ))}
+              {streamBubbles
+                .slice(0, Math.min(revealCount + 1, streamBubbles.length))
+                .map((chunk, ci) => (
+                  <div className="msg-bubble msg-bubble--friend" key={ci}>
+                    {renderRich(chunk)}
+                    {ci === Math.min(revealCount + 1, streamBubbles.length) - 1 && ci === streamBubbles.length - 1 ? (
+                      <span className="msg-cursor" aria-hidden="true" />
+                    ) : null}
+                  </div>
+                ))}
             </div>
           </div>
         ) : null}
@@ -808,6 +907,13 @@ export function ChatPage({
           disabled={!init.bound}
           onChange={(e) => setInputPersist(e.target.value)}
           data-testid="chat-input"
+          onKeyDown={(e) => {
+            // P14（M4 审计① P1）：「回车发送」开关真实消费（关闭则回车换行）。
+            if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing && prefs.enterSend) {
+              e.preventDefault();
+              if (input.trim() && init.bound && !busy) void send();
+            }
+          }}
         />
         <button
           type="button"
@@ -960,7 +1066,7 @@ export function ChatPage({
                 className="ghost-button"
                 data-testid="msg-action-speak"
                 onClick={() => {
-                  if (!speak(menuFor.content)) showToast("当前设备不支持朗读");
+                  if (!speak(menuFor.content, prefs.ttsRate)) showToast("当前设备不支持朗读");
                   setMenuFor(null);
                 }}
               >

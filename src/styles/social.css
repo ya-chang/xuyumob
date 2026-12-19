@@ -797,6 +797,10 @@
   display: grid;
   grid-template-columns: repeat(8, 1fr);
   gap: 4px;
+  /* M4 审计⑥：面板等高（固定 260px 与键盘 inset 口径一致），内容多时内部滚动不撑高 */
+  height: 260px;
+  overflow-y: auto;
+  align-content: start;
 }
 .chat-emoji-panel button {
   padding: 6px;
@@ -991,7 +995,7 @@
 .conv-loadmore { width: 100%; margin: 8px 0 16px; }
 
 /* M3 审计⑪：动态页封面头（H2A） */
-.moments-cover { position: relative; margin: 4px 0 8px; border-radius: 16px; overflow: hidden; }
+.moments-cover { position: relative; margin: 4px 0 8px; border-radius: var(--radius-md, 16px); overflow: hidden; }
 .moments-cover__bg {
   position: absolute; inset: 0;
   background: linear-gradient(135deg, var(--glass-strong, #c9d2ff), var(--glass, #eef1fb));

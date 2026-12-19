@@ -49,6 +49,56 @@ pub fn app_info(state: State<'_, AppState>) -> Result<AppInfo, String> {
     })
 }
 
+/// M4 审计④ P10：状态栏/导航栏图标明暗随深色。
+#[tauri::command]
+pub fn system_set_appearance(dark: bool) -> Result<(), String> {
+    crate::system_ui_bridge::set_appearance(dark)
+}
+
+/// M4 审计④ P10：聊天背景落文件存储（localStorage data URL 会静默失败）。
+/// 写入 data_dir/chat-bg/<key>.img（临时文件+rename 原子写），返回绝对路径。
+#[tauri::command]
+pub fn theme_bg_save(
+    state: State<'_, AppState>,
+    friend_id: Option<String>,
+    b64: String,
+) -> Result<String, String> {
+    use base64::Engine;
+    let clean = b64.strip_prefix("data:").and_then(|s| s.split_once(',').map(|(_, b)| b)).unwrap_or(&b64);
+    if clean.len() > 12_000_000 {
+        return Err("背景图过大（超过 12MB 编码上限），请换更小的图".to_string());
+    }
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(clean)
+        .map_err(|e| format!("背景图编码无效: {e}"))?;
+    if bytes.is_empty() {
+        return Err("背景图内容为空".to_string());
+    }
+    let key = friend_id.unwrap_or_else(|| "global".to_string());
+    if !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err("背景图归属标识非法".to_string());
+    }
+    let dir = state.data_dir.join("chat-bg");
+    std::fs::create_dir_all(&dir).map_err(|e| format!("背景目录创建失败: {e}"))?;
+    let path = dir.join(format!("{key}.img"));
+    let tmp = dir.join(format!("{key}.img.tmp"));
+    std::fs::write(&tmp, &bytes).map_err(|e| format!("背景图写入失败: {e}"))?;
+    std::fs::rename(&tmp, &path).map_err(|e| format!("背景图落盘失败: {e}"))?;
+    Ok(path.to_string_lossy().to_string())
+}
+
+/// 删除聊天背景文件（清空背景）。
+#[tauri::command]
+pub fn theme_bg_remove(state: State<'_, AppState>, friend_id: Option<String>) -> Result<(), String> {
+    let key = friend_id.unwrap_or_else(|| "global".to_string());
+    if !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err("背景图归属标识非法".to_string());
+    }
+    let path = state.data_dir.join("chat-bg").join(format!("{key}.img"));
+    let _ = std::fs::remove_file(path);
+    Ok(())
+}
+
 /// 数据库地基自检：表数量、FTS 是否就绪、日志模式与文件大小（不返回任何业务数据）。
 #[tauri::command]
 pub fn db_status(state: State<'_, AppState>) -> Result<DbStatus, String> {

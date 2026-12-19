@@ -1,0 +1,281 @@
+//! M4 备份引擎（P13）与 T3A 桌面互通转换层的往返测试。
+//! 硬断言：NMAFC 记忆不丢（layer/weight/importance/src_ids 全字段）、apiKey 永不进包。
+
+use serde_json::{json, Value};
+use xuyu_engine::backup::{
+    export_backup, import_backup, preview_backup, write_zip_stored, BackupSections, ImportMode,
+};
+use xuyu_engine::db::Database;
+use xuyu_engine::desktop::{export_desktop, import_desktop, parse_desktop_zip, preview_desktop};
+
+fn seed(conn: &rusqlite::Connection) {
+    let now = 1_766_000_000_000i64;
+    conn.execute(
+        "INSERT INTO friends (id, name, tags, persona, model_binding, created_at, updated_at)
+         VALUES ('f1', '小絮', '[]', '{\"persona\":\"测试人设\"}', '{\"provider\":\"p\",\"model\":\"m\"}', ?1, ?1)",
+        [now],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO conversations (id, friend_id, created_at, updated_at) VALUES ('c1', 'f1', ?1, ?1)",
+        [now],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO messages (id, friend_id, conversation_id, role, content, status, total_tokens, meta, created_at, updated_at)
+         VALUES ('m1', 'f1', 'c1', 'user', '你好', 'done', 12, '{}', ?1, ?1)",
+        [now],
+    )
+    .unwrap();
+    // NMAFC 记忆（含全字段）
+    conn.execute(
+        "INSERT INTO memories (id, friend_id, layer, weight, importance, last_turn, last_used, source_message_ids, category, use_count, content, created_at, updated_at, meta)
+         VALUES ('mem1', 'f1', 0, 1.5, 9, 42, 43, '[1,2]', 'core', 7, '她喜欢雨天', ?1, ?1, '{\"seq\":3,\"tau\":0,\"state\":\"active\"}')",
+        [now],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO memories (id, friend_id, layer, weight, importance, last_turn, last_used, source_message_ids, category, use_count, content, created_at, updated_at, meta)
+         VALUES ('mem2', 'f1', 2, 0.8, 4, 44, 45, '[]', 'session', 1, '正在聊旅行', ?1, ?1, '{}')",
+        [now],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO providers (id, name, base_url, key_ref, model, enabled, sort_order, meta, created_at, updated_at)
+         VALUES ('pr1', 'OpenAI', 'https://api.example.com', 'KEYREF_SECRET', 'gpt', 1, 0, '{}', ?1, ?1)",
+        [now],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO settings (key, value, updated_at) VALUES ('theme.mode', 'dark', ?1)",
+        [now],
+    )
+    .unwrap();
+}
+
+#[test]
+fn backup_roundtrip_keeps_nmafc_memory_and_drops_keys() {
+    let dir = std::env::temp_dir().join("xuyu-test-backup");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut db = Database::open_in_memory().unwrap();
+    db.migrate(&dir).unwrap();
+    seed(db.conn());
+
+    let bytes = export_backup(db.conn(), &dir, &BackupSections::default(), "test").unwrap();
+    // 包内不含 Key（O4B）
+    let preview = preview_backup(&bytes).unwrap();
+    assert_eq!(preview.providers_need_key, 1, "预览应提示 1 个服务商需重填 Key");
+    assert_eq!(preview.counts.get("memories"), Some(&2), "记忆 2 条");
+
+    // 校验失败不动数据：篡改包内文件内容应被拒
+    let mut bad = bytes.clone();
+    let needle = "她喜欢雨天".as_bytes();
+    let pos = bad
+        .windows(needle.len())
+        .position(|w| w == needle)
+        .expect("应能在包内定位到记忆内容字节");
+    bad[pos] ^= 0x01;
+    assert!(preview_backup(&bad).is_err(), "篡改的包必须被完整性校验拒绝");
+
+    // 覆盖导入到新库，NMAFC 字段全在
+    let mut db2 = Database::open_in_memory().unwrap();
+    db2.migrate(&dir).unwrap();
+    let report = import_backup(db2.conn(), &dir, &bytes, ImportMode::Overwrite, "test").unwrap();
+    assert!(report.snapshot_path.is_some(), "导入前必须自动快照");
+    let row = db2
+        .conn()
+        .query_row(
+            "SELECT layer, weight, importance, last_turn, source_message_ids, use_count, content FROM memories WHERE id='mem1'",
+            [],
+            |r| {
+                Ok((
+                    r.get::<_, i64>(0)?,
+                    r.get::<_, f64>(1)?,
+                    r.get::<_, f64>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, i64>(5)?,
+                    r.get::<_, String>(6)?,
+                ))
+            },
+        )
+        .unwrap();
+    assert_eq!(row.0, 0, "layer 不丢");
+    assert!((row.1 - 1.5).abs() < 1e-9, "weight 不丢");
+    assert!((row.2 - 9.0).abs() < 1e-9, "importance 不丢");
+    assert_eq!(row.3, 42, "last_turn 不丢");
+    assert_eq!(row.4, "[1,2]", "source_message_ids 不丢");
+    assert_eq!(row.5, 7, "use_count 不丢");
+    assert_eq!(row.6, "她喜欢雨天", "content 不丢");
+    let count: i64 = db2
+        .conn()
+        .query_row("SELECT count(*) FROM memories", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 2, "NMAFC 记忆条数不丢");
+    let key: Option<String> = db2
+        .conn()
+        .query_row("SELECT key_ref FROM providers WHERE id='pr1'", [], |r| r.get(0))
+        .unwrap();
+    assert_ne!(key.as_deref(), Some("KEYREF_SECRET"), "Key 不允许通过备份恢复");
+}
+
+fn desktop_fixture_zip() -> Vec<u8> {
+    let char_cfg = json!({
+        "id": "char1",
+        "name": "小絮",
+        "avatar": "data:image/png;base64,AAAA",
+        "persona": "桌面人设",
+        "traits": ["温柔"],
+        "promptPacks": ["packA"],
+        "catchphrase": "在呢",
+        "provider": "deepseek",
+        "model": "deepseek-chat",
+        "apiKey": "DESKTOP_KEY_DROP_ME",
+        "temperature": 0.85,
+        "maxTokens": 1024,
+        "ttsEnabled": true,
+        "createdAt": "2026-01-02T03:04:05Z",
+        "updatedAt": "2026-01-02T03:04:05Z"
+    });
+    let raws = json!([
+        { "id": 1, "r": "user", "c": "早上好", "ts": 1767240000000i64, "use": 10, "lr": 0 },
+        { "id": 2, "r": "assistant", "c": "早呀", "ts": 1767240001000i64, "use": 20, "lr": 1 }
+    ]);
+    let session = json!({
+        "sum": [
+            { "c": "核心锚点：她喜欢雨天", "cat": "core", "src_ids": [1, 2], "seq": 3, "ts": 1767240002000i64,
+              "w": 1.5, "k": 7, "tau": 0, "layer": "CoreAnchor", "lr": 2, "imp": 9, "lu": 3, "state": "active" }
+        ],
+        "mem": [
+            { "c": "活跃语境：正在聊旅行", "cat": "topic", "src_ids": [2], "seq": 1, "ts": 1767240003000i64,
+              "w": 0.8, "k": 1, "tau": 1, "layer": "ActiveContext", "lr": 2, "imp": 4, "lu": 2, "state": "" },
+            { "c": "短暂状态：今天心情好", "cat": "state", "src_ids": [], "seq": 2, "ts": 1767240004000i64,
+              "w": 0.5, "k": 0, "tau": 2, "layer": "EphemeralState", "lr": 2, "imp": 2, "lu": 2, "state": "" }
+        ]
+    });
+    let moments = json!([
+        { "id": "mo1", "authorName": "小絮", "authorAvatar": "", "content": "今天下雨了",
+          "images": ["data:image/png;base64,iVBORw0KGgo="], "createdAt": 1767240050u64 }
+    ]);
+    let models_yaml = "providers:\n  - name: OpenAI\n    baseUrl: https://api.example.com\n    apiKey: DROP_THIS_KEY\n    models:\n      - gpt-test\n    supportsCache: false\ndefault:\n  provider: OpenAI\n  model: gpt-test\n  temperature: 0.7\n  maxTokens: 4096\n";
+    write_zip_stored(&[
+        ("characters/char1/config.yaml".into(), serde_json::to_vec(&char_cfg).unwrap()),
+        ("messages/char1.json".into(), serde_json::to_vec(&raws).unwrap()),
+        ("memory/char1/session.json".into(), serde_json::to_vec(&session).unwrap()),
+        ("moments.json".into(), serde_json::to_vec(&moments).unwrap()),
+        ("global/models.yaml".into(), models_yaml.as_bytes().to_vec()),
+    ])
+}
+
+#[test]
+fn desktop_import_drops_keys_and_keeps_all_nmafc_layers() {
+    let zip = desktop_fixture_zip();
+    let preview = preview_desktop(&zip).unwrap();
+    assert_eq!(preview.character_count, 1);
+    assert_eq!(preview.message_count, 2);
+    assert_eq!(preview.memory_count, 3, "NMAFC 三层（CoreAnchor/ActiveContext/EphemeralState）全部收集");
+    assert_eq!(preview.dropped.api_keys, 2, "角色 Key + 服务商 Key 都进丢字段清单");
+
+    let dir = std::env::temp_dir().join("xuyu-test-desktop");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut db = Database::open_in_memory().unwrap();
+    db.migrate(&dir).unwrap();
+    let report = import_desktop(db.conn(), &dir, &zip, ImportMode::Overwrite, "test").unwrap();
+    assert!(report.snapshot_path.is_some());
+
+    // 记忆全字段不丢
+    let rows: Vec<(String, i64, f64, f64, String, i64)> = {
+        let mut stmt = db
+            .conn()
+            .prepare("SELECT content, layer, weight, importance, source_message_ids, use_count FROM memories ORDER BY layer")
+            .unwrap();
+        let mapped = stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, f64>(2)?,
+                    r.get::<_, f64>(3)?,
+                    r.get::<_, String>(4)?,
+                    r.get::<_, i64>(5)?,
+                ))
+            })
+            .unwrap();
+        mapped.map(|x| x.unwrap()).collect()
+    };
+    assert_eq!(rows.len(), 3, "NMAFC 记忆条数不丢");
+    assert_eq!(rows[0].1, 0, "CoreAnchor → layer 0");
+    assert_eq!(rows[1].1, 1, "ActiveContext → layer 1");
+    assert_eq!(rows[2].1, 2, "EphemeralState → layer 2");
+    assert!((rows[0].2 - 1.5).abs() < 1e-9, "weight 不丢");
+    assert!((rows[0].3 - 9.0).abs() < 1e-9, "importance 不丢");
+    assert_eq!(rows[0].4, "[1,2]", "src_ids 不丢");
+    assert_eq!(rows[0].5, 7, "use_count 不丢");
+
+    // Key 丢弃 + 消息/角色/动态/服务商都在
+    let key: String = db
+        .conn()
+        .query_row("SELECT key_ref FROM providers LIMIT 1", [], |r| r.get(0))
+        .unwrap_or_default();
+    assert!(key.is_empty(), "桌面 apiKey 互通导入时必须丢弃");
+    let msg_count: i64 = db
+        .conn()
+        .query_row("SELECT count(*) FROM messages", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(msg_count, 2);
+    let friend_count: i64 = db
+        .conn()
+        .query_row("SELECT count(*) FROM friends", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(friend_count, 1);
+    let moment_count: i64 = db
+        .conn()
+        .query_row("SELECT count(*) FROM moments", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(moment_count, 1);
+    // 动态图片 dataUrl → 文件引用
+    let images: String = db
+        .conn()
+        .query_row("SELECT images FROM moments LIMIT 1", [], |r| r.get(0))
+        .unwrap();
+    let refs: Vec<String> = serde_json::from_str(&images).unwrap();
+    assert_eq!(refs.len(), 1, "dataUrl 图片应落盘换文件引用");
+    assert!(!refs[0].starts_with("data:"), "不把 dataUrl 裸存进 images");
+    assert!(dir.join("moments").join(&refs[0]).is_file(), "图片文件已落盘");
+
+    // 往返：导出为桌面格式再解析，记忆仍 3 条（NMAFC 记忆不丢）
+    let out = export_desktop(db.conn(), &dir, "test").unwrap();
+    let bundle = parse_desktop_zip(&out).unwrap();
+    let total: usize = bundle.memories.values().map(|v| v.len()).sum();
+    assert_eq!(total, 3, "桌面互通往返后 NMAFC 记忆不丢");
+    assert!(bundle.characters[0].api_key.is_none(), "导出桌面格式不含 Key");
+}
+
+#[test]
+fn backup_zip_is_standard_and_manifest_lists_all_files() {
+    let dir = std::env::temp_dir().join("xuyu-test-zip");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut db = Database::open_in_memory().unwrap();
+    db.migrate(&dir).unwrap();
+    seed(db.conn());
+    let bytes = export_backup(db.conn(), &dir, &BackupSections::default(), "test").unwrap();
+    assert_eq!(&bytes[0..2], b"PK", "zip 魔数");
+    let entries = xuyu_engine::plugin::read_zip_entries(&bytes).unwrap();
+    let manifest: Value =
+        serde_json::from_slice(&entries.iter().find(|(n, _)| n == "manifest.json").unwrap().1)
+            .unwrap();
+    for (name, _) in &entries {
+        if name == "manifest.json" {
+            continue;
+        }
+        assert!(
+            manifest.get("files").unwrap().get(name).is_some(),
+            "manifest 必须列出 {name} 的校验和"
+        );
+    }
+    assert!(entries.iter().any(|(n, _)| n == "memories.json"));
+    assert!(entries.iter().any(|(n, _)| n == "providers.json"));
+}

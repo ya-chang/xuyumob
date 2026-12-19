@@ -265,6 +265,8 @@ pub fn data_wipe_all(state: State<'_, AppState>) -> Result<(), String> {
     let _ = std::fs::remove_dir_all(moments_dir(&state.data_dir));
     // 密钥库（FileVault 加密 Key 文件）一并清除
     let _ = std::fs::remove_dir_all(state.data_dir.join("keystore"));
+    // M4 审计⑥ 遗留⑤：已装插件目录一并清除（含主题/表情/提示词包）
+    let _ = std::fs::remove_dir_all(state.data_dir.join("plugins"));
     Ok(())
 }
 

@@ -146,6 +146,17 @@ fn check_entry_name(name: &str) -> Result<(), DbError> {
     Ok(())
 }
 
+/// M4 审计③：插件 id 统一白名单校验（install_root.join(id) 防路径穿越）。
+fn check_plugin_id(id: &str) -> Result<(), DbError> {
+    if id.is_empty()
+        || id.len() > 64
+        || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(err("插件 id 须为 1-64 位字母/数字/-/_（防路径穿越）"));
+    }
+    Ok(())
+}
+
 /// 主题包变量白名单校验：变量名必须落在五段前缀内；值禁止脚本/外链/规则注入。
 fn check_theme_variables(json_text: &str) -> Result<serde_json::Value, DbError> {
     let value: serde_json::Value =
@@ -190,15 +201,7 @@ pub fn validate_package(bytes: &[u8]) -> Result<(PluginManifest, Vec<(String, Ve
         .ok_or_else(|| err("插件包缺少 manifest.json"))?;
     let manifest: PluginManifest =
         serde_json::from_slice(&manifest_raw).map_err(|_| err("manifest.json 格式错误"))?;
-    if manifest.id.is_empty()
-        || manifest.id.len() > 64
-        || !manifest
-            .id
-            .chars()
-            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-    {
-        return Err(err("manifest.id 须为 1-64 位字母/数字/-/_"));
-    }
+    check_plugin_id(&manifest.id)?;
     if manifest.name.is_empty() || manifest.version.is_empty() {
         return Err(err("manifest 缺少 name / version"));
     }
@@ -256,26 +259,52 @@ pub fn validate_package(bytes: &[u8]) -> Result<(PluginManifest, Vec<(String, Ve
 }
 
 /// 解压落盘（install_root/<id>/）+ 写 plugins 表。
+/// M4 审计③：临时目录解压 → 校验后原子替换旧版；DB 事务失败整体回滚（文件恢复旧版）。
 pub fn install(
     conn: &rusqlite::Connection,
     install_root: &Path,
     bytes: &[u8],
 ) -> Result<PluginManifest, DbError> {
     let (manifest, entries) = validate_package(bytes)?;
+    check_plugin_id(&manifest.id)?;
     let dest = install_root.join(&manifest.id);
-    if dest.exists() {
-        std::fs::remove_dir_all(&dest).map_err(|e| err(format!("清理旧版本失败：{e}")))?;
-    }
-    std::fs::create_dir_all(&dest).map_err(|e| err(format!("创建安装目录失败：{e}")))?;
+    let tmp = install_root.join(format!(".tmp-{}", manifest.id));
+    let bak = install_root.join(format!(".bak-{}", manifest.id));
+    let _ = std::fs::remove_dir_all(&tmp);
+    let _ = std::fs::remove_dir_all(&bak);
+
+    // 1) 全部解压到临时目录（校验通过后才可能触达正式目录）
+    std::fs::create_dir_all(&tmp).map_err(|e| err(format!("创建临时安装目录失败：{e}")))?;
     for (name, data) in &entries {
-        let path = safe_join(&dest, name)?;
+        let path = safe_join(&tmp, name)?;
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent).map_err(|e| err(format!("创建子目录失败：{e}")))?;
         }
         std::fs::write(&path, data).map_err(|e| err(format!("写入插件文件失败：{e}")))?;
     }
+
+    // 2) 原子替换：旧版改名 .bak，临时目录改名正式；失败恢复旧版
+    if dest.exists() {
+        std::fs::rename(&dest, &bak).map_err(|e| err(format!("旧版本暂存失败：{e}")))?;
+    }
+    if let Err(e) = std::fs::rename(&tmp, &dest) {
+        if bak.exists() {
+            let _ = std::fs::rename(&bak, &dest);
+        }
+        let _ = std::fs::remove_dir_all(&tmp);
+        return Err(err(format!("安装目录替换失败：{e}")));
+    }
+
+    // 3) DB 事务写入；失败回滚文件（恢复旧版）
     let now = crate::time::now_ms();
-    conn.execute(
+    let rollback_files = || {
+        let _ = std::fs::remove_dir_all(&dest);
+        if bak.exists() {
+            let _ = std::fs::rename(&bak, &dest);
+        }
+    };
+    conn.execute("BEGIN IMMEDIATE", [])?;
+    let upsert = conn.execute(
         "INSERT INTO plugins (id, plugin_id, name, version, kind, enabled, install_path, manifest, installed_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7, ?8, ?8)
          ON CONFLICT(id) DO UPDATE SET name=?3, version=?4, kind=?5, install_path=?6,
@@ -290,7 +319,18 @@ pub fn install(
             serde_json::to_string(&manifest).unwrap_or_default(),
             now,
         ],
-    )?;
+    );
+    match upsert {
+        Ok(_) => {
+            conn.execute("COMMIT", [])?;
+            let _ = std::fs::remove_dir_all(&bak);
+        }
+        Err(e) => {
+            let _ = conn.execute("ROLLBACK", []);
+            rollback_files();
+            return Err(err(format!("插件登记失败，已回滚：{e}")));
+        }
+    }
     Ok(manifest)
 }
 
@@ -300,6 +340,7 @@ fn safe_join(base: &Path, name: &str) -> Result<PathBuf, DbError> {
 }
 
 pub fn uninstall(conn: &rusqlite::Connection, install_root: &Path, id: &str) -> Result<(), DbError> {
+    check_plugin_id(id)?;
     let dest = install_root.join(id);
     if dest.exists() {
         std::fs::remove_dir_all(&dest).map_err(|e| err(format!("删除插件目录失败：{e}")))?;
@@ -368,6 +409,7 @@ pub fn set_enabled(conn: &rusqlite::Connection, id: &str, enabled: bool) -> Resu
 
 /// 表情包图片水合为 data URL（P05 表情面板真实可用）。
 pub fn emoji_images(install_root: &Path, id: &str) -> Result<Vec<(String, String)>, DbError> {
+    check_plugin_id(id)?;
     let dir = install_root.join(id);
     let mut out = Vec::new();
     let rd = std::fs::read_dir(&dir).map_err(|e| err(format!("读取插件目录失败：{e}")))?;
@@ -405,6 +447,7 @@ pub fn emoji_images(install_root: &Path, id: &str) -> Result<Vec<(String, String
 
 /// 提示词包条目文本（*.txt/*.md 拼接；文件名作标题）。
 pub fn prompt_entries(install_root: &Path, id: &str) -> Result<Vec<(String, String)>, DbError> {
+    check_plugin_id(id)?;
     let dir = install_root.join(id);
     let mut out = Vec::new();
     let rd = std::fs::read_dir(&dir).map_err(|e| err(format!("读取插件目录失败：{e}")))?;
@@ -428,9 +471,50 @@ pub fn prompt_entries(install_root: &Path, id: &str) -> Result<Vec<(String, Stri
 
 /// 主题包变量（variables.json 原样返回；已通过白名单校验）。
 pub fn theme_variables(install_root: &Path, id: &str) -> Result<serde_json::Value, DbError> {
+    check_plugin_id(id)?;
     let path = install_root.join(id).join("variables.json");
     let text = std::fs::read_to_string(&path).map_err(|e| err(format!("读取主题变量失败：{e}")))?;
     check_theme_variables(&text)
+}
+
+/// M4 审计③：registry 条目 schema 校验（字段/类型/https/哈希格式），不合法视同该源失败。
+fn check_registry_items(items: &serde_json::Value) -> Result<(), DbError> {
+    let arr = items.as_array().ok_or_else(|| err("市场数据须为 JSON 数组"))?;
+    if arr.len() > 500 {
+        return Err(err("市场条目数超上限（500）"));
+    }
+    for (i, item) in arr.iter().enumerate() {
+        let o = item
+            .as_object()
+            .ok_or_else(|| err(format!("市场条目 #{i} 不是对象")))?;
+        let need = |k: &str| -> Result<String, DbError> {
+            o.get(k)
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .ok_or_else(|| err(format!("市场条目 #{i} 缺少字段 {k}")))
+        };
+        let id = need("id")?;
+        check_plugin_id(&id)?;
+        need("name")?;
+        let version = need("version")?;
+        if version.len() > 32 {
+            return Err(err(format!("市场条目 #{i} version 过长")));
+        }
+        match need("kind")?.as_str() {
+            "theme" | "prompt" | "emoji" => {}
+            other => return Err(err(format!("市场条目 #{i} kind 非法：{other}"))),
+        }
+        let url = need("downloadUrl")?;
+        if !url.starts_with("https://") {
+            return Err(err(format!("市场条目 #{i} 下载地址必须为 https")));
+        }
+        let sha = need("sha256")?;
+        if sha.len() != 64 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
+            return Err(err(format!("市场条目 #{i} sha256 格式非法")));
+        }
+    }
+    Ok(())
 }
 
 /// registry 三源降级（M3 P11）：仅允许 https，按序请求，首个 200 且 JSON 合法者胜出。
@@ -448,7 +532,10 @@ pub async fn fetch_registry(urls: &[String]) -> Result<(String, serde_json::Valu
         match client.get(url).send().await {
             Ok(resp) if resp.status().is_success() => {
                 match resp.json::<serde_json::Value>().await {
-                    Ok(items) => return Ok((url.clone(), items)),
+                    Ok(items) => match check_registry_items(&items) {
+                        Ok(()) => return Ok((url.clone(), items)),
+                        Err(e) => last_err = format!("{url}: 市场数据校验失败 {e}"),
+                    },
                     Err(e) => last_err = format!("{url}: 市场数据解析失败 {e}"),
                 }
             }

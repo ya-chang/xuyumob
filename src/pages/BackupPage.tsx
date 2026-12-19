@@ -1,0 +1,503 @@
+// P13 数据备份（M4，O1B O2A O3A O4B O5A O6A O7B）：
+// 数据概览卡 / 分项勾选导出（默认全勾）/ 导入先预览 → 冲突合并·覆盖 / 校验失败不动数据 /
+// 导入前自动快照可回滚 / 自动备份保留份数（本地不上传）/ 桌面互通说明与真实能力一致。
+// 硬规则：API Key 永不进备份（O4B，恢复后重填）；备份恢复零 Token；O7B 不做存储清理区。
+import { useEffect, useRef, useState } from "react";
+import type { ReactElement } from "react";
+import { Icon } from "../components/Icon";
+import { PageHeader } from "../components/ShellParts";
+import {
+  api,
+  backupApi,
+  desktopApi,
+  SETTING_KEYS,
+  type BackupExportResult,
+  type BackupImportReport,
+  type BackupPreviewView,
+  type BackupStats,
+  type SnapshotItem,
+} from "../lib/api";
+import { goBack, navigate, type TabKey } from "../lib/router";
+import "../styles/social.css";
+
+function fmtBytes(n: number): string {
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / 1024 / 1024).toFixed(2)} MB`;
+}
+
+function fmtTimeMs(ms: number): string {
+  if (!ms) return "从未";
+  return new Date(ms).toLocaleString();
+}
+
+export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElement {
+  const [stats, setStats] = useState<BackupStats | null>(null);
+  const [sections, setSections] = useState({
+    friends: true,
+    messages: true,
+    momentsImages: true,
+    plugins: true,
+  });
+  const [exported, setExported] = useState<BackupExportResult | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
+  const [busy, setBusy] = useState<string | null>(null);
+  const [preview, setPreview] = useState<{ b64: string; view: BackupPreviewView; fileName: string; desktop?: boolean } | null>(null);
+  const [conflict, setConflict] = useState(false);
+  const [report, setReport] = useState<BackupImportReport | null>(null);
+  const [autoEnabled, setAutoEnabled] = useState(false);
+  const [autoCopies, setAutoCopies] = useState("3");
+  const [autoInterval, setAutoInterval] = useState("7");
+  const [snapshots, setSnapshots] = useState<SnapshotItem[]>([]);
+  const [desktopOpen, setDesktopOpen] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const refresh = () => {
+    backupApi.stats().then(setStats).catch(() => setStats(null));
+    backupApi.snapshotList().then(setSnapshots).catch(() => setSnapshots([]));
+  };
+
+  useEffect(() => {
+    refresh();
+    void (async () => {
+      const g = async (k: string, d: string) => (await api.settingGet(k).catch(() => null)) ?? d;
+      setAutoEnabled((await g("backup.auto_enabled", "0")) === "1");
+      setAutoCopies(await g("backup.auto_copies", "3"));
+      setAutoInterval(await g("backup.auto_interval_days", "7"));
+    })();
+  }, []);
+
+  const setAuto = (key: string, value: string) => {
+    void api.settingSet(key, value).catch(() => undefined);
+    if (key === "backup.auto_enabled") setAutoEnabled(value === "1");
+    if (key === "backup.auto_copies") setAutoCopies(value);
+    if (key === "backup.auto_interval_days") setAutoInterval(value);
+    if (value === "1" || key !== "backup.auto_enabled") {
+      // 设置即触发一次时机判定（本地，不上传）
+      void backupApi
+        .autoRun(Number(key === "backup.auto_copies" ? value : autoCopies) || 3, Number(key === "backup.auto_interval_days" ? value : autoInterval) || 7)
+        .then((p) => {
+          if (p) {
+            setToast("已自动备份一份（本地保留）");
+            refresh();
+          }
+        })
+        .catch(() => undefined);
+    }
+  };
+
+  const doExport = async () => {
+    setBusy("export");
+    setExported(null);
+    try {
+      const res = await backupApi.exportZip({
+        friends: sections.friends,
+        messages: sections.messages,
+        momentsImages: sections.momentsImages,
+        plugins: sections.plugins,
+      });
+      setExported(res);
+      setToast("备份已导出（不含 API Key）");
+      refresh();
+    } catch (e) {
+      setToast(String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const shareExport = async () => {
+    if (!exported) return;
+    try {
+      const bin = Uint8Array.from(atob(exported.b64), (c) => c.charCodeAt(0));
+      const file = new File([bin], exported.fileName, { type: "application/zip" });
+      const nav = navigator as Navigator & {
+        canShare?: (d: { files: File[] }) => boolean;
+        share?: (d: { files: File[]; title?: string }) => Promise<void>;
+      };
+      if (nav.canShare?.({ files: [file] }) && nav.share) {
+        await nav.share({ files: [file], title: "絮语数据备份" });
+      } else {
+        setToast(`当前系统不支持应用内分享；备份已存：${exported.savedPath}`);
+      }
+    } catch (e) {
+      setToast(String(e));
+    }
+  };
+
+  const onPickFile = async (file: File) => {
+    setBusy("preview");
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(new Error("读取文件失败"));
+        reader.readAsDataURL(file);
+      });
+      const b64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
+      const view = await backupApi.preview(b64);
+      setPreview({ b64, view, fileName: file.name });
+    } catch (e) {
+      setToast(`备份校验未通过，现有数据未改动：${String(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  // T3A 桌面互通：读桌面数据包（zip）→ 转换层 → 预览 → 合并/覆盖导入（复用快照机制）
+  const onPickDesktopFile = async (file: File) => {
+    setBusy("desktop");
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(new Error("读取文件失败"));
+        reader.readAsDataURL(file);
+      });
+      const b64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
+      const view = await desktopApi.preview(b64);
+      setPreview({ b64, view, fileName: file.name, desktop: true });
+      setToast("已解析桌面数据包，导入前请核对预览（Key 不导入）");
+    } catch (e) {
+      setToast(`桌面数据包解析失败，现有数据未改动：${String(e)}`);
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const doDesktopExport = async () => {
+    setBusy("desktopExport");
+    try {
+      const res = await desktopApi.exportZip();
+      setExported(res);
+      setToast("已导出桌面版格式（models.yaml 不含 Key）");
+    } catch (e) {
+      setToast(String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  const doImport = async (mode: "merge" | "overwrite") => {
+    if (!preview) return;
+    setBusy("import");
+    try {
+      const rep = preview.desktop
+        ? await desktopApi.importZip(preview.b64, mode)
+        : await backupApi.importZip(preview.b64, mode);
+      setReport(rep);
+      setPreview(null);
+      setConflict(false);
+      setToast(`导入完成（${mode === "merge" ? "合并" : "覆盖"}）`);
+      refresh();
+    } catch (e) {
+      setToast(String(e));
+    } finally {
+      setBusy(null);
+    }
+  };
+
+  return (
+    <section className="secondary-page" data-testid="secondary-P13" data-page-id="P13">
+      <PageHeader title="数据备份" onBack={() => goBack(parentTab ?? "me")} testId="secondary-header-P13" />
+      <div className="page-scroll" data-testid="secondary-scroll-P13">
+        {/* 数据概览卡 */}
+        <div className="notice-card" data-testid="p13-overview">
+          <Icon name="database" size={16} />
+          <span>
+            朋友 {stats?.friendCount ?? "…"} · 消息 {stats?.messageCount ?? "…"} · 动态 {stats?.momentCount ?? "…"}
+            {" · "}总占用 {stats ? fmtBytes(stats.totalBytes) : "…"}
+            {" · "}上次备份：{stats ? fmtTimeMs(stats.lastBackupAt) : "…"}
+          </span>
+        </div>
+
+        {/* 导出备份（O1B 分项勾选，默认全勾） */}
+        <h3 className="section-title">导出备份</h3>
+        <div className="detail-actions detail-actions--switches" data-testid="p13-export-sections">
+          {(
+            [
+              ["friends", "朋友人设（朋友资料、人设、世界书）"],
+              ["messages", "聊天记忆（会话、消息、长期记忆、摘要）"],
+              ["momentsImages", "动态图片（动态配图文件）"],
+              ["plugins", "插件设置（已装插件与配置）"],
+            ] as const
+          ).map(([key, label]) => (
+            <label className="switch-row" key={key} data-testid={`p13-section-${key}`}>
+              <span>{label}</span>
+              <input
+                type="checkbox"
+                checked={sections[key]}
+                onChange={(e) => setSections((s) => ({ ...s, [key]: e.target.checked }))}
+              />
+            </label>
+          ))}
+        </div>
+        <p className="placeholder-note" data-testid="p13-nokey-note">
+          API Key 永不进备份（O4B）：服务商地址与模型配置会随备份导出，恢复后请在「模型服务」重填 Key。
+        </p>
+        <div className="form-actions">
+          <button
+            type="button"
+            className="primary-button"
+            data-testid="p13-export"
+            disabled={busy === "export"}
+            onClick={() => void doExport()}
+          >
+            {busy === "export" ? "导出中…" : "导出备份（本地生成，不经服务器）"}
+          </button>
+        </div>
+        {exported ? (
+          <div className="notice-card" data-testid="p13-export-result">
+            <Icon name="check" size={16} />
+            <span>
+              已生成 {exported.fileName}（{fmtBytes(exported.sizeBytes)}），保存于应用私有目录 exports/。
+            </span>
+            <button type="button" className="ghost-button ghost-button--sm" data-testid="p13-share" onClick={() => void shareExport()}>
+              系统分享 / 保存到文件
+            </button>
+          </div>
+        ) : null}
+
+        {/* 导入备份（O2A 先预览 + O3A 冲突二选一） */}
+        <h3 className="section-title">导入备份</h3>
+        <div className="form-actions">
+          <button type="button" className="ghost-button" data-testid="p13-import" onClick={() => fileRef.current?.click()}>
+            选择备份文件（先预览再导入）
+          </button>
+          <input
+            ref={fileRef}
+            type="file"
+            accept=".zip,application/zip"
+            hidden
+            data-testid="p13-import-input"
+            onChange={(e) => {
+              const f = e.target.files?.[0];
+              if (f) void onPickFile(f);
+              e.target.value = "";
+            }}
+          />
+        </div>
+        {report ? (
+          <div className="notice-card" data-testid="p13-import-report">
+            <Icon name="check" size={16} />
+            <span>
+              导入完成（{report.mode === "merge" ? "合并" : "覆盖"}）：{Object.entries(report.imported).map(([t, n]) => `${t} ${n}`).join("、")}
+              {report.migratedFrom != null ? `；已从旧格式 v${report.migratedFrom} 自动迁移` : ""}
+              ；快照已留存，可回滚。
+            </span>
+          </div>
+        ) : null}
+
+        {/* 自动备份（O5A） */}
+        <h3 className="section-title">自动备份</h3>
+        <div className="detail-actions detail-actions--switches">
+          <label className="switch-row" data-testid="p13-auto-enabled">
+            <span>开启自动备份（仅存本机，不上传）</span>
+            <input
+              type="checkbox"
+              checked={autoEnabled}
+              onChange={(e) => setAuto("backup.auto_enabled", e.target.checked ? "1" : "0")}
+            />
+          </label>
+        </div>
+        <div className="form-field">
+          <span className="form-label">保留份数</span>
+          <div className="segmented" data-testid="p13-auto-copies">
+            {["1", "3", "5"].map((v) => (
+              <button
+                key={v}
+                type="button"
+                className={`segmented__item ${autoCopies === v ? "is-active" : ""}`}
+                onClick={() => setAuto("backup.auto_copies", v)}
+              >
+                {v} 份
+              </button>
+            ))}
+          </div>
+        </div>
+        <div className="form-field">
+          <span className="form-label">备份间隔</span>
+          <div className="segmented" data-testid="p13-auto-interval">
+            {[
+              ["1", "每天"],
+              ["7", "每周"],
+              ["30", "每月"],
+            ].map(([v, label]) => (
+              <button
+                key={v}
+                type="button"
+                className={`segmented__item ${autoInterval === v ? "is-active" : ""}`}
+                onClick={() => setAuto("backup.auto_interval_days", v)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        {/* 快照与回滚（导入前自动快照） */}
+        <h3 className="section-title">快照与回滚</h3>
+        {snapshots.length === 0 ? (
+          <p className="placeholder-note" data-testid="p13-snapshots-empty">暂无快照（导入备份前会自动留一份）。</p>
+        ) : (
+          <div className="entry-list" data-testid="p13-snapshots">
+            {snapshots.map((s) => (
+              <div className="provider-row" key={s.name}>
+                <Icon name="history" size={20} />
+                <span className="provider-row__text">
+                  <span className="provider-row__name">快照 {fmtTimeMs(s.atMs)}</span>
+                  <span className="provider-row__meta">{fmtBytes(s.sizeBytes)} · 覆盖式恢复</span>
+                </span>
+                <button
+                  type="button"
+                  className="ghost-button ghost-button--sm"
+                  data-testid={`p13-rollback-${s.atMs}`}
+                  onClick={() => {
+                    if (!window.confirm("回滚将用该快照覆盖当前数据（回滚前也会自动再留快照），确定？")) return;
+                    void backupApi
+                      .rollback(s.name)
+                      .then((rep) => {
+                        setReport(rep);
+                        setToast("已回滚到该快照");
+                        refresh();
+                      })
+                      .catch((e) => setToast(String(e)));
+                  }}
+                >
+                  回滚
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+
+        {/* 桌面互通说明（O6A：文案与真实能力一致） */}
+        <h3 className="section-title">与桌面版互通</h3>
+        <div className="notice-card" data-testid="p13-desktop-note">
+          <Icon name="monitor" size={16} />
+          <span>
+            支持导入桌面版絮语的数据目录导出包（人物、记忆、聊天、动态、模型配置；Key 需重填），
+            也支持把手机数据导出为桌面版可读格式。映射与取舍见导出预览，导入前自动快照可回滚。
+          </span>
+          <button type="button" className="ghost-button ghost-button--sm" data-testid="p13-desktop-entry" onClick={() => setDesktopOpen((v) => !v)}>
+            {desktopOpen ? "收起" : "互通操作"}
+          </button>
+        </div>
+        {desktopOpen ? (
+          <div className="detail-actions" data-testid="p13-desktop-actions">
+            <label className="ghost-button" data-testid="p13-desktop-import">
+              导入桌面版数据（选桌面导出包）
+              <input
+                type="file"
+                accept=".zip,application/zip"
+                hidden
+                data-testid="p13-desktop-import-input"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void onPickDesktopFile(f);
+                  e.target.value = "";
+                }}
+              />
+            </label>
+            <button
+              type="button"
+              className="ghost-button"
+              data-testid="p13-desktop-export"
+              onClick={() => void doDesktopExport()}
+            >
+              导出为桌面版格式
+            </button>
+          </div>
+        ) : null}
+        <p className="placeholder-note" data-testid="p13-obl-note">
+          说明：按确认范围（O7B），本页不含存储占用/缓存清理功能。
+        </p>
+      </div>
+
+      {/* 导入预览（O2A：内容构成/来源版本/Key 重填明示） */}
+      {preview ? (
+        <div className="sheet-mask" data-testid="p13-preview-dialog" onClick={() => setPreview(null)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <h2 className="sheet__title">导入预览</h2>
+            <p className="field-note">
+              {preview.fileName} · 来自絮语 {preview.view.appVersion}（格式 v{preview.view.formatVersion}
+              {preview.view.needsMigration ? "，导入时自动迁移" : ""}）· {fmtTimeMs(preview.view.createdAt)}
+            </p>
+            <ul className="perm-list" data-testid="p13-preview-counts">
+              {Object.entries(preview.view.counts).map(([t, n]) => (
+                <li key={t}>
+                  <Icon name="check" size={14} /> {t}：{n} 条
+                </li>
+              ))}
+              {preview.view.imageFiles > 0 ? (
+                <li>
+                  <Icon name="check" size={14} /> 动态图片：{preview.view.imageFiles} 个
+                </li>
+              ) : null}
+              {preview.view.pluginFiles > 0 ? (
+                <li>
+                  <Icon name="check" size={14} /> 插件文件：{preview.view.pluginFiles} 个
+                </li>
+              ) : null}
+            </ul>
+            {preview.view.providersNeedKey > 0 ? (
+              <p className="form-error" data-testid="p13-preview-keynote">
+                备份不含 API Key（O4B）：导入后 {preview.view.providersNeedKey} 个服务商需重填 Key。
+              </p>
+            ) : null}
+            <p className="placeholder-note">导入前会自动为当前数据留快照，失败不动现有数据，可回滚。</p>
+            <div className="form-actions">
+              <button type="button" className="ghost-button" onClick={() => setPreview(null)}>
+                取消
+              </button>
+              <button type="button" className="primary-button" data-testid="p13-preview-next" onClick={() => setConflict(true)}>
+                继续导入
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {/* 冲突弹窗（O3A：合并 / 覆盖 二选一） */}
+      {conflict && preview ? (
+        <div className="sheet-mask" data-testid="p13-conflict-dialog" onClick={() => setConflict(false)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <h2 className="sheet__title">选择导入方式</h2>
+            <p>检测到现有数据，两种方式都先自动留快照：</p>
+            <div className="form-actions form-actions--column">
+              <button
+                type="button"
+                className="ghost-button"
+                data-testid="p13-import-merge"
+                disabled={busy === "import"}
+                onClick={() => void doImport("merge")}
+              >
+                合并：同名保留备份内容、新增追加（服务商 Key 保留本地）
+              </button>
+              <button
+                type="button"
+                className="danger-button"
+                data-testid="p13-import-overwrite"
+                disabled={busy === "import"}
+                onClick={() => void doImport("overwrite")}
+              >
+                覆盖：清空当前数据后完整恢复备份
+              </button>
+            </div>
+            <div className="form-actions">
+              <button type="button" className="ghost-button" onClick={() => setConflict(false)}>
+                取消
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {toast ? (
+        <div className="toast" role="status" data-testid="p13-toast" onClick={() => setToast(null)}>
+          {toast}
+        </div>
+      ) : null}
+    </section>
+  );
+}

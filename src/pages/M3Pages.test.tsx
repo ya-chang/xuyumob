@@ -40,6 +40,27 @@ vi.mock("../lib/api", () => {
     dataWipeAll: ok(undefined),
     friendList: ok([]),
   },
+  // M4 审计①/②/④：应用锁/通知/背景/版本注入的新 API
+  appApi: {
+    lockSetConfig: ok({ ok: true }),
+    lockAuth: ok({ ok: true }),
+    notifyPost: ok({ sent: false }),
+    notifyRequest: ok({ granted: false }),
+    notifyGranted: ok({ granted: true }),
+  },
+  appInfo: ok({
+    version: "1.0.0",
+    versionCode: 1000004,
+    dataFormatVersion: "3",
+    schemaVersion: 3,
+    platform: "android",
+    keystoreBackend: "mock",
+  }),
+  systemSetAppearance: ok(undefined),
+  themeBgSave: ok("bgfile:/tmp/bg.img"),
+  themeBgRemove: ok(undefined),
+  playNotifySound: ok(true),
+  inQuietHours: () => false,
   pluginApi: {
     list: ok([]),
     registryFetch: vi.fn(() => Promise.reject(new Error("网络不可达"))),
@@ -169,9 +190,13 @@ describe("P15 关于（M3 验收5）", () => {
     await waitFor(() => expect(screen.getByTestId("p15-latest")).toBeTruthy());
   });
 
-  it("诊断信息明示不含聊天/人设/Key", () => {
+  it("诊断信息明示不含聊天/人设/Key（M4：复制前先弹预览）", async () => {
     render(<AboutPage parentTab="me" />);
     expect(screen.getByTestId("p15-copy-diag").textContent).toContain("不含聊天/人设/Key");
-    expect(screen.getByTestId("p15-legal")).toBeTruthy();
+    // M4 审计②：先弹预览明示内容，再确认复制（S5B 开源区已删）
+    fireEvent.click(screen.getByTestId("p15-copy-diag"));
+    await waitFor(() => expect(screen.getByTestId("p15-diag-preview")).toBeTruthy());
+    expect(screen.getByTestId("p15-diag-preview").textContent).toContain("不含聊天记录、人设内容与 API Key");
+    expect(screen.getByTestId("p15-diag-confirm")).toBeTruthy();
   });
 });
