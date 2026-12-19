@@ -1066,3 +1066,10 @@
 .chat-emoji-pack__item img { width: 100%; height: 100%; object-fit: cover; border-radius: var(--radius-xs); }
 .msg-bubble--emoji { padding: 4px; background: transparent; }
 .msg-bubble--emoji img { max-width: 160px; max-height: 160px; border-radius: var(--radius-md); display: block; }
+
+/* M3 触控目标 ≥44dp 修正（硬规则）：P10/P11/P14 控件与小按钮统一达标 */
+.segmented__item { min-height: 44px; }
+.accent-swatch { width: 44px; height: 44px; }
+.search-bar__input { min-height: 44px; }
+.form-field input[type="range"] { height: 44px; }
+.ghost-button--sm, .primary-button--sm, .danger-button--sm { min-height: 44px; min-width: 44px; }

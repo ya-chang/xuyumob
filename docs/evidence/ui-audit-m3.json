@@ -1,0 +1,210 @@
+{
+  "generatedAt": "2026-12-19T10:02:30.991Z",
+  "note": "M3 构造 mock 数据驱动的 UI 审计截图（非业务实测数据）",
+  "pages": {
+    "p10-appearance-360": {
+      "hasHScroll": false,
+      "innerWidth": 360,
+      "docScrollWidth": 360,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "主题外观"
+      ],
+      "path": "/appearance"
+    },
+    "p11-plugins-360": {
+      "hasHScroll": false,
+      "innerWidth": 360,
+      "docScrollWidth": 360,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "插件中心"
+      ],
+      "path": "/plugins"
+    },
+    "p14-settings-360": {
+      "hasHScroll": false,
+      "innerWidth": 360,
+      "docScrollWidth": 360,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "设置"
+      ],
+      "path": "/settings"
+    },
+    "p15-about-360": {
+      "hasHScroll": false,
+      "innerWidth": 360,
+      "docScrollWidth": 360,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "关于絮语"
+      ],
+      "path": "/about"
+    },
+    "p10-appearance-390": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "主题外观"
+      ],
+      "path": "/appearance"
+    },
+    "p11-plugins-390": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "插件中心"
+      ],
+      "path": "/plugins"
+    },
+    "p14-settings-390": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "设置"
+      ],
+      "path": "/settings"
+    },
+    "p15-about-390": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "关于絮语"
+      ],
+      "path": "/about"
+    },
+    "p10-appearance-412": {
+      "hasHScroll": false,
+      "innerWidth": 412,
+      "docScrollWidth": 412,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "主题外观"
+      ],
+      "path": "/appearance"
+    },
+    "p11-plugins-412": {
+      "hasHScroll": false,
+      "innerWidth": 412,
+      "docScrollWidth": 412,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "插件中心"
+      ],
+      "path": "/plugins"
+    },
+    "p14-settings-412": {
+      "hasHScroll": false,
+      "innerWidth": 412,
+      "docScrollWidth": 412,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "设置"
+      ],
+      "path": "/settings"
+    },
+    "p15-about-412": {
+      "hasHScroll": false,
+      "innerWidth": 412,
+      "docScrollWidth": 412,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "关于絮语"
+      ],
+      "path": "/about"
+    },
+    "p10-appearance-390-dark": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "主题外观"
+      ],
+      "path": "/appearance"
+    },
+    "p11-plugins-390-dark": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "插件中心"
+      ],
+      "path": "/plugins"
+    },
+    "p14-settings-390-dark": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "设置"
+      ],
+      "path": "/settings"
+    },
+    "p15-about-390-dark": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "关于絮语"
+      ],
+      "path": "/about"
+    }
+  },
+  "flows": {
+    "p10Theme": {
+      "themeAfterDark": "dark",
+      "accentVar": "#e8833a",
+      "storedAccent": "#e8833a",
+      "resetAccent": "#2f6fed",
+      "dark": "system"
+    },
+    "p11Detail": {
+      "perms": true,
+      "install": true,
+      "tabs": [
+        "全部",
+        "主题",
+        "提示词",
+        "表情",
+        "已安装"
+      ]
+    },
+    "p14Wipe": {
+      "dialog": true,
+      "disabledBefore": true,
+      "disabledAfter": false
+    }
+  },
+  "consoleErrors": [],
+  "failures": [],
+  "passed": true
+}
