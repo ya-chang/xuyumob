@@ -5,6 +5,7 @@ import {
   api,
   chatApi,
   onChatEvent,
+  pluginApi,
   socialApi,
   SETTING_KEYS,
   type ChatFinishedEvent,
@@ -15,6 +16,7 @@ import {
 } from "../lib/api";
 import { goBack, navigate, useNav } from "../lib/router";
 import { takeChatAnchor } from "../lib/nav-hint";
+import { chatBgFor } from "../lib/theme";
 import { isAwake } from "../lib/presence";
 import "../styles/chat.css";
 
@@ -196,14 +198,23 @@ function MessageBubble({
             {thinkOpen ? <p className="msg-thinking__body">{bubble.thinking}</p> : null}
           </div>
         ) : null}
-        {bubble.chunks.map((chunk, ci) => (
+        {row.contentType === "emoji" ? (
           <div
-            className={`msg-bubble ${mine ? "msg-bubble--mine" : "msg-bubble--friend"}`}
-            key={ci}
+            className={`msg-bubble msg-bubble--emoji ${mine ? "msg-bubble--mine" : "msg-bubble--friend"}`}
+            data-testid={`emoji-${row.id}`}
           >
-            {renderRich(chunk)}
+            <img src={row.content} alt="[表情]" />
           </div>
-        ))}
+        ) : (
+          bubble.chunks.map((chunk, ci) => (
+            <div
+              className={`msg-bubble ${mine ? "msg-bubble--mine" : "msg-bubble--friend"}`}
+              key={ci}
+            >
+              {renderRich(chunk)}
+            </div>
+          ))
+        )}
         <div className="msg-meta">
           <span className="msg-time">{fmtTime(row.createdAt)}</span>
           {row.status === "stopped" ? (
@@ -281,6 +292,9 @@ export function ChatPage({
   const [input, setInput] = useState("");
   const [quote, setQuote] = useState<string | null>(null);
   const [panel, setPanel] = useState<"none" | "emoji" | "attach">("none");
+  // P11 插件：提示词包 chips（生效范围明示）与表情包分组（P05 真实可用）
+  const [packPrompts, setPackPrompts] = useState<Array<{ packName: string; scope: string; label: string; text: string }>>([]);
+  const [packEmojis, setPackEmojis] = useState<Array<{ packName: string; items: Array<[string, string]> }>>([]);
   const [menuFor, setMenuFor] = useState<ChatMessageRow | null>(null);
   const [moreMenu, setMoreMenu] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
@@ -362,6 +376,34 @@ export function ChatPage({
   useEffect(() => {
     void load().catch(() => showToast("加载失败，请重试"));
   }, [load, showToast]);
+
+  // P11：已装提示词包（全局 / 仅当前朋友，防人设串联）与表情包（P05 面板）。
+  useEffect(() => {
+    void (async () => {
+      try {
+        const packs = await pluginApi.list();
+        const prompts: typeof packPrompts = [];
+        for (const p of packs.filter((x) => x.kind === "prompt" && x.enabled)) {
+          const scopeOk = p.scope === "global" || p.scope === `friend:${friendId}`;
+          if (!scopeOk) continue;
+          const entries = await pluginApi.promptEntries(p.id).catch(() => [] as Array<[string, string]>);
+          for (const [label, text] of entries) {
+            prompts.push({ packName: p.name, scope: p.scope, label, text });
+          }
+        }
+        setPackPrompts(prompts);
+        const emojis: typeof packEmojis = [];
+        for (const p of packs.filter((x) => x.kind === "emoji" && x.enabled)) {
+          const items = await pluginApi.emojiImages(p.id).catch(() => [] as Array<[string, string]>);
+          if (items.length) emojis.push({ packName: p.name, items });
+        }
+        setPackEmojis(emojis);
+      } catch {
+        // 插件读取失败不阻塞聊天
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [friendId]);
 
   // ---- 流式事件（分条打字节奏：index/total 逐条呈现） ----
   useEffect(() => {
@@ -461,6 +503,7 @@ export function ChatPage({
         conversationId: "",
         role: "user",
         content: quoteText ? `「${quoteText}」\n${text}` : text,
+        contentType: "text",
         status: "done",
         replyGroupId: null,
         usageInput: null,
@@ -644,6 +687,12 @@ export function ChatPage({
 
       <div
         className="chat-scroll"
+        style={{
+          // P10 聊天背景（全局 + 每位朋友单独，单朋友优先）
+          backgroundImage: chatBgFor(friendId) ? `url(${chatBgFor(friendId)})` : undefined,
+          backgroundSize: "cover",
+          backgroundPosition: "center",
+        }}
         ref={scrollRef}
         onScroll={onScroll}
         data-testid="chat-scroll"
@@ -720,6 +769,26 @@ export function ChatPage({
         </div>
       ) : null}
 
+      {/* P11 提示词包 chips：点击插入输入框；范围明示（全局 / 仅本朋友） */}
+      {packPrompts.length > 0 ? (
+        <div className="prompt-chips" data-testid="chat-prompt-chips">
+          {packPrompts.map((c, i) => (
+            <button
+              type="button"
+              key={`${c.packName}-${c.label}-${i}`}
+              className="prompt-chips__item"
+              data-testid={`prompt-chip-${i}`}
+              title={`${c.packName} · ${c.scope === "global" ? "全局" : "仅本朋友"}（点击插入）`}
+              onClick={() => setInputPersist(input + c.text)}
+            >
+              <Icon name="zap" size={12} />
+              {c.label}
+              <span className="prompt-chips__scope">{c.scope === "global" ? "全局" : "本朋友"}</span>
+            </button>
+          ))}
+        </div>
+      ) : null}
+
       {/* 输入栏（审计⑩：附件按钮常驻 + 表情 + 朗读入口在消息菜单） */}
       <div className="chat-inputbar">
         <button
@@ -782,6 +851,33 @@ export function ChatPage({
             >
               {e}
             </button>
+          ))}
+          {/* P11 表情包（安装后在此真实可用）：点击直接发送为表情消息 */}
+          {packEmojis.map((pack) => (
+            <div className="chat-emoji-pack" key={pack.packName} data-testid={`emoji-pack-${pack.packName}`}>
+              <div className="chat-emoji-pack__title">{pack.packName}</div>
+              <div className="chat-emoji-pack__grid">
+                {pack.items.map(([name, dataUrl]) => (
+                  <button
+                    type="button"
+                    key={name}
+                    className="chat-emoji-pack__item"
+                    aria-label={`发送表情 ${name}`}
+                    onClick={async () => {
+                      try {
+                        await pluginApi.sendEmoji(friendId, dataUrl);
+                        await load();
+                        scrollToBottom(true);
+                      } catch (e) {
+                        showToast(String(e));
+                      }
+                    }}
+                  >
+                    <img src={dataUrl} alt={name} />
+                  </button>
+                ))}
+              </div>
+            </div>
           ))}
         </div>
       ) : null}

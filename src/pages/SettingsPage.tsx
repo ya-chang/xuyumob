@@ -1,0 +1,312 @@
+// P14 设置（M3，R1A–R7A 全 A）：分组列表 / 聊天细节 / 通知 / 语音 / 应用锁 / 语言 / 危险区。
+// 开关与 P05 聊天页同源（settings 表），即时生效；打开页面零 Token。
+import { useEffect, useState } from "react";
+import type { ReactElement } from "react";
+import { Icon } from "../components/Icon";
+import { PageHeader } from "../components/ShellParts";
+import { SETTING_KEYS, api } from "../lib/api";
+import { goBack, navigate, type TabKey } from "../lib/router";
+import "../styles/social.css";
+
+function fmtToggle(v: string | null, def: boolean): boolean {
+  if (v == null) return def;
+  return v === "1" || v === "true";
+}
+
+async function loadSetting(key: string, def: string): Promise<string> {
+  try {
+    return (await api.settingGet(key)) ?? def;
+  } catch {
+    return def;
+  }
+}
+
+export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElement {
+  const [values, setValues] = useState<Record<string, string>>({});
+  const [confirmWipe, setConfirmWipe] = useState(false);
+  const [wipeAck, setWipeAck] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+
+  useEffect(() => {
+    void (async () => {
+      const keys = Object.values(SETTING_KEYS);
+      const entries = await Promise.all(keys.map(async (k) => [k, await loadSetting(k, "")] as const));
+      setValues(Object.fromEntries(entries));
+    })();
+  }, []);
+
+  const set = (key: string, value: string) => {
+    setValues((v) => ({ ...v, [key]: value }));
+    void api.settingSet(key, value).catch(() => undefined);
+  };
+
+  const toggle = (key: string, def: boolean) => fmtToggle(values[key] ?? null, def);
+
+  return (
+    <section className="secondary-page" data-testid="secondary-P14" data-page-id="P14">
+      <PageHeader title="设置" onBack={() => goBack(parentTab ?? "me")} testId="secondary-header-P14" />
+      <div className="page-scroll" data-testid="secondary-scroll-P14">
+        {/* 入口行：与 P10/P12/P13 同源跳转，不重复实现 */}
+        <h3 className="section-title">通用</h3>
+        <div className="entry-list">
+          {[
+            ["/appearance", "palette", "主题外观", "深色 / 强调色 / 圆滑 / 字号 / 聊天背景"],
+            ["/model-service", "server", "模型服务", "服务商、模型与 Token 预算"],
+            ["/backup", "database", "数据备份", "导出与恢复（M4）"],
+          ].map(([path, icon, title, meta]) => (
+            <button key={path} type="button" className="provider-row" onClick={() => navigate(path)}>
+              <Icon name={icon as never} size={20} />
+              <span className="provider-row__text">
+                <span className="provider-row__name">{title}</span>
+                <span className="provider-row__meta">{meta}</span>
+              </span>
+              <Icon name="chevron-right" size={18} className="entry-row__chevron" />
+            </button>
+          ))}
+        </div>
+
+        <h3 className="section-title">聊天细节</h3>
+        <div className="detail-actions detail-actions--switches">
+          <label className="switch-row" data-testid="p14-show-thinking">
+            <span>显示思考过程（默认开、折叠一行；关闭只隐藏展示）</span>
+            <input
+              type="checkbox"
+              checked={toggle(SETTING_KEYS.showThinking, true)}
+              onChange={(e) => set(SETTING_KEYS.showThinking, e.target.checked ? "1" : "0")}
+            />
+          </label>
+          <label className="switch-row" data-testid="p14-show-usage">
+            <span>气泡下 Token 显示（真实 usage 口径）</span>
+            <input
+              type="checkbox"
+              checked={toggle(SETTING_KEYS.showTokenUsage, true)}
+              onChange={(e) => set(SETTING_KEYS.showTokenUsage, e.target.checked ? "1" : "0")}
+            />
+          </label>
+          <label className="switch-row" data-testid="p14-show-ctxbar">
+            <span>上下文条显示</span>
+            <input
+              type="checkbox"
+              checked={toggle(SETTING_KEYS.showContextBar, true)}
+              onChange={(e) => set(SETTING_KEYS.showContextBar, e.target.checked ? "1" : "0")}
+            />
+          </label>
+          <label className="switch-row" data-testid="p14-enter-send">
+            <span>回车发送（关闭则回车换行）</span>
+            <input
+              type="checkbox"
+              checked={toggle(SETTING_KEYS.enterSend, true)}
+              onChange={(e) => set(SETTING_KEYS.enterSend, e.target.checked ? "1" : "0")}
+            />
+          </label>
+        </div>
+        <div className="form-field">
+          <span className="form-label">分条回复节奏（打字节奏）</span>
+          <div className="segmented" data-testid="p14-split-pace">
+            {(
+              [
+                ["fast", "快"],
+                ["normal", "中"],
+                ["slow", "慢"],
+              ] as const
+            ).map(([v, label]) => (
+              <button
+                key={v}
+                type="button"
+                className={`segmented__item ${(values[SETTING_KEYS.splitPace] || "normal") === v ? "is-active" : ""}`}
+                onClick={() => set(SETTING_KEYS.splitPace, v)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <h3 className="section-title">通知</h3>
+        <div className="detail-actions detail-actions--switches">
+          <label className="switch-row" data-testid="p14-notify">
+            <span>新消息提示音（App 内播放；系统通知栏推送受系统权限约束）</span>
+            <input
+              type="checkbox"
+              checked={toggle(SETTING_KEYS.notifyEnabled, true)}
+              onChange={(e) => set(SETTING_KEYS.notifyEnabled, e.target.checked ? "1" : "0")}
+            />
+          </label>
+          <label className="switch-row" data-testid="p14-notify-sound">
+            <span>提示音</span>
+            <input
+              type="checkbox"
+              checked={toggle(SETTING_KEYS.notifySound, true)}
+              onChange={(e) => set(SETTING_KEYS.notifySound, e.target.checked ? "1" : "0")}
+            />
+          </label>
+        </div>
+        <button
+          type="button"
+          className="ghost-button"
+          data-testid="p14-notify-preview"
+          onClick={() => {
+            const audio = new Audio("notify.mp3");
+            void audio.play().catch(() => setToast("提示音文件缺失或系统静音"));
+          }}
+        >
+          试听提示音
+        </button>
+        <div className="form-field">
+          <span className="form-label">免打扰时段（到点不响提示音；与 P01/P06 单朋友「免打扰」独立：那边只压该朋友未读角标）</span>
+          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+            <input
+              className="text-input"
+              type="time"
+              value={values[SETTING_KEYS.notifyQuietStart] || "22:00"}
+              data-testid="p14-quiet-start"
+              onChange={(e) => set(SETTING_KEYS.notifyQuietStart, e.target.value)}
+            />
+            <span>至</span>
+            <input
+              className="text-input"
+              type="time"
+              value={values[SETTING_KEYS.notifyQuietEnd] || "08:00"}
+              data-testid="p14-quiet-end"
+              onChange={(e) => set(SETTING_KEYS.notifyQuietEnd, e.target.value)}
+            />
+          </div>
+        </div>
+
+        <h3 className="section-title">语音</h3>
+        <label className="form-field">
+          <span className="form-label">朗读语速（长按气泡「朗读」使用系统 TTS）</span>
+          <input
+            type="range"
+            min={50}
+            max={200}
+            step={10}
+            value={Number(values[SETTING_KEYS.ttsRate] || 100)}
+            data-testid="p14-tts-rate"
+            onChange={(e) => set(SETTING_KEYS.ttsRate, String(Number(e.target.value) / 100))}
+          />
+          <span className="form-label">{Number(values[SETTING_KEYS.ttsRate] || 1) * 100}%</span>
+        </label>
+        <p className="placeholder-note" data-testid="p14-tts-note">
+          音色跟随系统 TTS；语音输入暂无系统插件支持，未提供入口（不做假按钮）。
+        </p>
+
+        <h3 className="section-title">应用锁</h3>
+        <div className="detail-actions detail-actions--switches">
+          <label className="switch-row" data-testid="p14-lock">
+            <span>应用锁（使用系统指纹 / PIN 验证，不自设密码）</span>
+            <input
+              type="checkbox"
+              checked={toggle(SETTING_KEYS.lockEnabled, false)}
+              onChange={(e) => set(SETTING_KEYS.lockEnabled, e.target.checked ? "1" : "0")}
+            />
+          </label>
+        </div>
+        <div className="form-field">
+          <span className="form-label">锁定时机</span>
+          <div className="segmented" data-testid="p14-lock-timing">
+            {(
+              [
+                ["cold", "仅冷启动"],
+                ["background", "切后台即锁"],
+              ] as const
+            ).map(([v, label]) => (
+              <button
+                key={v}
+                type="button"
+                className={`segmented__item ${(values[SETTING_KEYS.lockTiming] || "cold") === v ? "is-active" : ""}`}
+                onClick={() => set(SETTING_KEYS.lockTiming, v)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+        </div>
+
+        <h3 className="section-title">语言</h3>
+        <div className="form-field">
+          <span className="form-label">界面语言</span>
+          <div className="segmented" data-testid="p14-language">
+            {(
+              [
+                ["system", "跟随系统"],
+                ["zh-CN", "简体中文"],
+              ] as const
+            ).map(([v, label]) => (
+              <button
+                key={v}
+                type="button"
+                className={`segmented__item ${(values[SETTING_KEYS.language] || "system") === v ? "is-active" : ""}`}
+                onClick={() => set(SETTING_KEYS.language, v)}
+              >
+                {label}
+              </button>
+            ))}
+          </div>
+          <p className="placeholder-note">首版仅简体中文完整；其他语言缺翻译时回退中文（已标注）。</p>
+        </div>
+
+        <h3 className="section-title">危险区</h3>
+        <div className="notice-card notice-card--warn" data-testid="p14-danger">
+          <Icon name="circle-alert" size={16} />
+          <span>
+            清空全部数据：删除朋友与人设、聊天记录、动态与图片、统计与全部设置（含模型服务配置与密钥）。
+            不可恢复；建议先用「数据备份」导出（M4）。
+          </span>
+          <button
+            type="button"
+            className="danger-button danger-button--sm"
+            data-testid="p14-wipe"
+            onClick={() => setConfirmWipe(true)}
+          >
+            清空全部数据
+          </button>
+        </div>
+      </div>
+
+      {toast ? (
+        <div className="toast" role="status" data-testid="p14-toast">
+          {toast}
+        </div>
+      ) : null}
+
+      {confirmWipe ? (
+        <div className="sheet-mask" data-testid="p14-wipe-dialog" onClick={() => setConfirmWipe(false)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <h2 className="sheet__title">清空全部数据？</h2>
+            <p className="form-error">
+              将删除全部朋友、聊天记录、动态图片、统计与设置，且不可恢复。请确认已备份重要数据。
+            </p>
+            <label className="switch-row">
+              <span>我已了解清空范围，且此操作不可恢复</span>
+              <input type="checkbox" checked={wipeAck} onChange={(e) => setWipeAck(e.target.checked)} />
+            </label>
+            <div className="form-actions">
+              <button type="button" className="ghost-button" onClick={() => setConfirmWipe(false)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="danger-button"
+                disabled={!wipeAck}
+                data-testid="p14-wipe-confirm"
+                onClick={async () => {
+                  try {
+                    await api.dataWipeAll();
+                    setConfirmWipe(false);
+                    setWipeAck(false);
+                    setToast("已清空全部数据，应用回到首次使用状态");
+                  } catch (e) {
+                    setToast(String(e));
+                  }
+                }}
+              >
+                确认清空
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </section>
+  );
+}

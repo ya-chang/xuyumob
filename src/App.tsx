@@ -2,12 +2,18 @@ import { useEffect } from "react";
 import { TabBar } from "./components/TabBar";
 import { useKeyboardWatcher } from "./hooks/useKeyboardWatcher";
 import { TABS, useNav } from "./lib/router";
+import { applyTheme, loadTheme } from "./lib/theme";
 import { SecondaryPage } from "./pages/SecondaryPage";
 import { TAB_CONTENT } from "./pages/TabPages";
 
 export default function App() {
   useKeyboardWatcher();
   const { route, activeTab } = useNav();
+
+  useEffect(() => {
+    // P10：冷启动恢复主题（设计变量即时生效、持久化不丢）
+    applyTheme(loadTheme());
+  }, []);
 
   useEffect(() => {
     // 冷启动口径：首帧绘制完成后打点，供真机测量脚本读取。

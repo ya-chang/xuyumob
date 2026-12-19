@@ -1,0 +1,177 @@
+// M3 P10/P11/P14/P15 关键回归（M3 出口）：
+// ① P10 外观参数即时生效 + 持久化 + 恢复默认一键还原；
+// ② P11 市场失败显示缓存与重试、不白屏；
+// ③ P14 清空全部数据二次确认（勾选前不可确认）；
+// ④ P15 手动检查更新：打开页面不自动请求（S1B/S5B）。
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { AboutPage } from "./AboutPage";
+import { AppearancePage } from "./AppearancePage";
+import { PluginCenterPage } from "./PluginCenterPage";
+import { SettingsPage } from "./SettingsPage";
+import { DEFAULT_THEME, loadTheme, saveTheme } from "../lib/theme";
+import { initRouter, resetRouterForTests } from "../lib/router";
+
+vi.mock("../lib/api", () => {
+  const ok = (value: unknown) => vi.fn(() => Promise.resolve(value));
+  return ({
+  SETTING_KEYS: {
+    showThinking: "chat.show_thinking",
+    showTokenUsage: "chat.show_token_usage",
+    showContextBar: "chat.show_context_bar",
+    enterSend: "chat.enter_send",
+    splitPace: "chat.split_pace",
+    notifyEnabled: "notify.enabled",
+    notifyQuietStart: "notify.quiet_start",
+    notifyQuietEnd: "notify.quiet_end",
+    notifySound: "notify.sound",
+    ttsRate: "tts.rate",
+    lockEnabled: "lock.enabled",
+    lockTiming: "lock.timing",
+    language: "app.language",
+    maxOutputTokens: "t.max",
+    dailyWarnTokens: "t.warn",
+    compressPct: "t.pct",
+    summaryMode: "t.sum",
+  },
+  api: {
+    settingGet: ok(null),
+    settingSet: ok(undefined),
+    dataWipeAll: ok(undefined),
+    friendList: ok([]),
+  },
+  pluginApi: {
+    list: ok([]),
+    registryFetch: vi.fn(() => Promise.reject(new Error("网络不可达"))),
+    installB64: ok(undefined),
+    uninstall: ok(undefined),
+    setEnabled: ok(undefined),
+    emojiImages: ok([]),
+    promptEntries: ok([]),
+    themeVariables: ok({}),
+    download: ok(""),
+    sendEmoji: ok(""),
+  },
+  });
+});
+
+import { api, pluginApi } from "../lib/api";
+
+beforeEach(() => {
+  localStorage.clear();
+  resetRouterForTests();
+  initRouter();
+  vi.restoreAllMocks();
+});
+
+describe("P10 主题外观（M3 验收2）", () => {
+  it("强调色即时写变量并持久化；恢复默认一键还原", () => {
+    render(<AppearancePage parentTab="me" />);
+    // 选一个非默认强调色
+    const swatches = document.querySelectorAll(".accent-swatch");
+    expect(swatches.length).toBeGreaterThan(1);
+    fireEvent.click(swatches[1] as HTMLElement);
+    const stored = loadTheme();
+    expect(stored.accent).not.toBe(DEFAULT_THEME.accent);
+    expect(document.documentElement.style.getPropertyValue("--color-accent")).toBe(stored.accent);
+    // 恢复默认
+    fireEvent.click(screen.getByTestId("p10-reset"));
+    const after = loadTheme();
+    expect(after.accent).toBe(DEFAULT_THEME.accent);
+    expect(after.smooth).toBe(DEFAULT_THEME.smooth);
+    expect(after.fontScale).toBe(DEFAULT_THEME.fontScale);
+  });
+
+  it("深色三档写 data-theme，圆滑/字号写对应变量（不写死圆角）", () => {
+    render(<AppearancePage parentTab="me" />);
+    const darkBtn = screen.getByTestId("p10-dark-dark");
+    fireEvent.click(darkBtn);
+    expect(document.documentElement.dataset.theme).toBe("dark");
+    const stored = loadTheme();
+    expect(stored.dark).toBe("dark");
+    // 持久化重启不丢：重新读取
+    saveTheme(stored);
+    expect(loadTheme().dark).toBe("dark");
+  });
+});
+
+describe("P11 插件中心（M3 验收3）", () => {
+  it("市场失败显示缓存列表与重试，不白屏", async () => {
+    localStorage.setItem(
+      "xuyu.plugins.registryCache",
+      JSON.stringify({
+        at: Date.now(),
+        sourceUrl: "https://xuyu.lxi.be/plugins/registry.json",
+        items: [
+          {
+            id: "demo-theme",
+            name: "演示主题",
+            version: "1.0.0",
+            kind: "theme",
+            author: "官方",
+            description: "示例主题包",
+            permissions: [],
+            size: 1024,
+            downloadUrl: "https://xuyu.lxi.be/plugins/demo.xuyu-plugin",
+            sha256: "ab",
+          },
+        ],
+      }),
+    );
+    render(<PluginCenterPage parentTab="me" />);
+    await waitFor(() => {
+      expect(screen.getByTestId("p11-market-error")).toBeTruthy();
+      expect(screen.getByTestId("p11-item-demo-theme")).toBeTruthy();
+      expect(screen.getByTestId("p11-market-retry")).toBeTruthy();
+    });
+    expect(pluginApi.registryFetch).toHaveBeenCalled();
+    // 详情先看权限再装：点行进详情，安装按钮在详情内
+    fireEvent.click(screen.getByTestId("p11-item-demo-theme"));
+    expect(screen.getByTestId("p11-detail-perms")).toBeTruthy();
+    expect(screen.getByTestId("p11-detail-install")).toBeTruthy();
+  });
+});
+
+describe("P14 设置（M3 验收4）", () => {
+  it("清空全部数据需二次确认勾选后才可执行", async () => {
+    render(<SettingsPage parentTab="me" />);
+    fireEvent.click(screen.getByTestId("p14-wipe"));
+    const confirm = screen.getByTestId("p14-wipe-confirm") as HTMLButtonElement;
+    expect(confirm.disabled).toBe(true);
+    fireEvent.click(screen.getByRole("checkbox", { name: /不可恢复/ }));
+    expect(confirm.disabled).toBe(false);
+    fireEvent.click(confirm);
+    await waitFor(() => expect(api.dataWipeAll).toHaveBeenCalled());
+  });
+
+  it("固定开关与 P05 同源写 settings 表", () => {
+    render(<SettingsPage parentTab="me" />);
+    const toggle = screen.getByTestId("p14-show-usage").querySelector("input") as HTMLInputElement;
+    fireEvent.click(toggle);
+    expect(api.settingSet).toHaveBeenCalledWith("chat.show_token_usage", expect.any(String));
+  });
+});
+
+describe("P15 关于（M3 验收5）", () => {
+  it("打开页面不自动请求更新（S1B）；仅手动按钮触发", async () => {
+    const fetchSpy = vi.fn(() =>
+      Promise.resolve({
+        ok: true,
+        json: () => Promise.resolve({ version: "0.9.0", versionCode: 1, apkUrl: "https://xuyu.lxi.be/u.apk", sha256: "ab" }),
+      }),
+    );
+    vi.stubGlobal("fetch", fetchSpy);
+    render(<AboutPage parentTab="me" />);
+    await new Promise((r) => setTimeout(r, 30));
+    expect(fetchSpy).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByTestId("p15-check-update"));
+    await waitFor(() => expect(fetchSpy).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByTestId("p15-latest")).toBeTruthy());
+  });
+
+  it("诊断信息明示不含聊天/人设/Key", () => {
+    render(<AboutPage parentTab="me" />);
+    expect(screen.getByTestId("p15-copy-diag").textContent).toContain("不含聊天/人设/Key");
+    expect(screen.getByTestId("p15-legal")).toBeTruthy();
+  });
+});
