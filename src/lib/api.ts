@@ -350,6 +350,7 @@ export const api = {
     invoke<number>("friend_set_group", { friendId, groupName }),
   dataWipeAll: () => invoke<void>("data_wipe_all"),
   charaParse: (fileBase64: string) => invoke<CharaCard>("chara_parse", { fileBase64 }),
+  charaExport: (friendId: string) => invoke<string>("chara_export", { friendId }),
 };
 
 // ---------------------------------------------------------------------------

@@ -389,3 +389,109 @@ pub fn chara_parse(file_base64: String) -> Result<CharaCard, String> {
         .map_err(|e| format!("文件读取失败：{e}"))?;
     parse_chara_bytes(&bytes).map_err(|e| e.message())
 }
+
+/// 角色卡 V2 导出（M4）：朋友 → 标准 chara_card_v2 JSON。
+/// 硬规则：默认不含 API Key、不含聊天记录；世界书/开场白/示例对话/标签全保留。
+#[tauri::command]
+pub fn chara_export(state: State<'_, AppState>, friend_id: String) -> Result<String, String> {
+    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let conn = db.conn();
+    let (name, remark, tags_json, persona_json, avatar_path): (String, String, String, String, String) = conn
+        .query_row(
+            "SELECT name, remark, tags, persona, avatar_path FROM friends WHERE id = ?1 AND deleted_at IS NULL",
+            [&friend_id],
+            |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4).unwrap_or_default(),
+                ))
+            },
+        )
+        .map_err(|e| format!("朋友不存在：{e}"))?;
+    let persona: serde_json::Value = serde_json::from_str(&persona_json).unwrap_or_default();
+    let tags: Vec<String> = serde_json::from_str(&tags_json).unwrap_or_default();
+    let get = |keys: &[&str]| -> String {
+        for key in keys {
+            if let Some(v) = persona.get(*key).and_then(|v| v.as_str()) {
+                if !v.is_empty() {
+                    return v.to_string();
+                }
+            }
+        }
+        String::new()
+    };
+
+    // 世界书：friends 的 lorebook_entries 全量（title/keywords/content/constant/priority/enabled）
+    let mut worldbook = Vec::new();
+    if let Ok(mut stmt) = conn.prepare(
+        "SELECT title, keywords, content, is_constant, priority, enabled FROM lorebook_entries
+         WHERE friend_id = ?1 AND deleted_at IS NULL ORDER BY order_index, priority",
+    ) {
+        if let Ok(rows) = stmt.query_map([&friend_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, i64>(3)?,
+                r.get::<_, i64>(4)?,
+                r.get::<_, i64>(5)?,
+            ))
+        }) {
+            for row in rows.flatten() {
+                worldbook.push(xuyu_engine::chara::WorldbookEntry {
+                    title: row.0,
+                    keywords: serde_json::from_str(&row.1).unwrap_or_default(),
+                    content: row.2,
+                    enabled: row.5 != 0,
+                    constant: row.3 != 0,
+                    priority: row.4,
+                });
+            }
+        }
+    }
+
+    // 头像：data URL 直接带出；文件引用读字节转 data URL（≤3MB 防卡死）
+    let avatar = if avatar_path.starts_with("data:image/") {
+        Some(avatar_path)
+    } else if !avatar_path.is_empty() {
+        std::fs::read(state.data_dir.join(&avatar_path))
+            .ok()
+            .filter(|bytes| bytes.len() <= 3 * 1024 * 1024)
+            .map(|bytes| {
+                use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+                format!("data:image/png;base64,{}", B64.encode(bytes))
+            })
+    } else {
+        None
+    };
+
+    let card = xuyu_engine::chara::CharaCard {
+        name: if name.is_empty() { remark } else { name },
+        description: get(&["description", "desc"]),
+        personality: get(&["personality"]),
+        scenario: get(&["scenario"]),
+        first_mes: get(&["first_mes", "firstMes", "greeting", "opening"]),
+        mes_example: get(&["mes_example", "exampleDialogue", "example_dialogue"]),
+        system_prompt: get(&["system_prompt", "systemPrompt", "prompt"]),
+        tags,
+        worldbook,
+        source_kind: "export".to_string(),
+        avatar,
+        alternate_greetings: persona
+            .get("alternate_greetings")
+            .or_else(|| persona.get("alternateGreetings"))
+            .and_then(|v| serde_json::from_value(v.clone()).ok())
+            .unwrap_or_default(),
+        creator: persona.get("creator").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+        character_version: persona
+            .get("character_version")
+            .or_else(|| persona.get("characterVersion"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string(),
+    };
+    Ok(xuyu_engine::chara::to_chara_v2_json(&card))
+}

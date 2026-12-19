@@ -5,6 +5,7 @@ use serde_json::{json, Value};
 use xuyu_engine::backup::{
     export_backup, import_backup, preview_backup, write_zip_stored, BackupSections, ImportMode,
 };
+use xuyu_engine::chara::{parse_chara_json, to_chara_v2_json};
 use xuyu_engine::db::Database;
 use xuyu_engine::desktop::{export_desktop, import_desktop, parse_desktop_zip, preview_desktop};
 
@@ -278,4 +279,49 @@ fn backup_zip_is_standard_and_manifest_lists_all_files() {
     }
     assert!(entries.iter().any(|(n, _)| n == "memories.json"));
     assert!(entries.iter().any(|(n, _)| n == "providers.json"));
+}
+
+#[test]
+fn chara_v2_roundtrip_keeps_worldbook_greetings_and_rejects_bad_card() {
+    // 标准 chara_card_v2 包装卡（世界书/开场白/示例对话/标签）
+    let v2 = json!({
+        "spec": "chara_card_v2", "spec_version": "2.0",
+        "data": {
+            "name": "小絮", "description": "描述", "personality": "性格", "scenario": "场景",
+            "first_mes": "开场白", "mes_example": "{{user}}: 你好\n{{char}}: 呀",
+            "system_prompt": "系统提示", "tags": ["治愈", "朋友"],
+            "creator": "作者", "character_version": "1.2",
+            "alternate_greetings": ["开场白二", "开场白三"],
+            "character_book": { "entries": [
+                { "key": ["雨"], "name": "雨天", "content": "她喜欢雨天",
+                  "insertion_order": 2, "enabled": true, "extensions": { "position": "constant" } },
+                { "key": ["旅行"], "name": "旅行", "content": "她爱旅行",
+                  "insertion_order": 1, "enabled": false }
+            ]}
+        }
+    });
+    let card = parse_chara_json(&v2.to_string()).expect("标准 V2 卡应可解析");
+    assert_eq!(card.name, "小絮");
+    assert_eq!(card.worldbook.len(), 2, "世界书条目全收");
+    let rain = card.worldbook.iter().find(|e| e.title == "雨天").unwrap();
+    assert!(rain.constant, "extensions.position=constant → 常驻条目");
+    assert_eq!(rain.keywords, vec!["雨".to_string()]);
+    assert_eq!(rain.priority, 2, "insertion_order 往返无损");
+    let trip = card.worldbook.iter().find(|e| e.title == "旅行").unwrap();
+    assert!(!trip.enabled, "enabled=false 往返无损");
+    assert_eq!(card.alternate_greetings, vec!["开场白二".to_string(), "开场白三".to_string()]);
+    assert_eq!(card.first_mes, "开场白");
+    assert_eq!(card.mes_example, "{{user}}: 你好\n{{char}}: 呀");
+    assert_eq!(card.tags, vec!["治愈".to_string(), "朋友".to_string()]);
+
+    // 导出 → 再解析：往返无损
+    let out = to_chara_v2_json(&card);
+    let card2 = parse_chara_json(&out).expect("导出卡应可解析");
+    assert_eq!(card, card2, "角色卡 V2 往返无损");
+    assert!(!out.contains("apiKey"), "导出卡默认不含 API Key");
+
+    // 坏卡拒绝
+    assert!(parse_chara_json("{\"description\":\"没有名字\"}").is_err(), "缺 name 拒绝");
+    assert!(parse_chara_json("not json at all").is_err(), "非 JSON 拒绝");
+    assert!(parse_chara_json("{}").is_err(), "空卡拒绝");
 }

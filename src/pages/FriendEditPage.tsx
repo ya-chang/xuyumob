@@ -70,11 +70,35 @@ async function pickImageDataUrl(file: File, maxSide: number): Promise<string> {
 
 interface FriendEditPageProps {
   parentTab: TabKey;
-  friendId: string;
-}
+  friendId: string;}
 
 export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
   const isNew = friendId === "new";
+  const [exportMsg, setExportMsg] = useState("");
+
+  // M4 角色卡 V2 导出：分享/保存（不含 Key 与聊天）
+  const doExportCard = async () => {
+    try {
+      const json = await api.charaExport(friendId);
+      const blob = new Blob([json], { type: "application/json" });
+      const file = new File([blob], "xuyu-character.card.json", { type: "application/json" });
+      const nav = navigator as Navigator & {
+        canShare?: (d: { files: File[] }) => boolean;
+        share?: (d: { files: File[]; title?: string }) => Promise<void>;
+      };
+      if (nav.canShare?.({ files: [file] }) && nav.share) {
+        await nav.share({ files: [file], title: "絮语角色卡" });
+        setExportMsg("已调起系统分享（V2 JSON）");
+      } else if (navigator.clipboard) {
+        await navigator.clipboard.writeText(json);
+        setExportMsg("系统分享不可用，已复制 V2 JSON 到剪贴板");
+      } else {
+        setExportMsg("导出成功，但当前环境不支持分享/复制");
+      }
+    } catch (e) {
+      setExportMsg(`导出失败：${String(e)}`);
+    }
+  };
   const [loaded, setLoaded] = useState(isNew);
   const [loadError, setLoadError] = useState(false);
   const [draft, setDraft] = useState<FriendInput>(emptyFriendDraft);
@@ -511,6 +535,22 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
         {tab === "advanced" ? (
           <div data-testid="p07-advanced">
             <p className="hint-line">高级区用酒馆术语：角色卡 / 世界书。以下均为手动配置，无 AI 润色/扩写入口。</p>
+
+            {!isNew ? (
+              <div className="form-actions" data-testid="p07-chara-export-row">
+                <button
+                  type="button"
+                  className="ghost-button"
+                  data-testid="p07-chara-export"
+                  onClick={() => void doExportCard()}
+                >
+                  导出角色卡（V2 JSON，不含 Key 与聊天）
+                </button>
+                {exportMsg ? (
+                  <span className="hint-line" data-testid="p07-chara-export-msg">{exportMsg}</span>
+                ) : null}
+              </div>
+            ) : null}
 
             <button
               type="button"

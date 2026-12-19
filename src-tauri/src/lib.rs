@@ -71,6 +71,7 @@ pub fn run() {
             friend_bridge::friend_delete,
             friend_bridge::friend_set_group,
             friend_bridge::chara_parse,
+            friend_bridge::chara_export,
             chat_bridge::chat_init,
             chat_bridge::chat_messages,
             chat_bridge::chat_delete_message,

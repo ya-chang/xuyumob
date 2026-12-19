@@ -6,7 +6,7 @@ use std::io::Read;
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use flate2::read::ZlibDecoder;
 use serde::{Deserialize, Serialize};
-use serde_json::Value;
+use serde_json::{json, Value};
 
 /// 世界书条目（导入白名单结构）。
 #[derive(Debug, Clone, Serialize, Deserialize, Default, PartialEq)]
@@ -17,6 +17,9 @@ pub struct WorldbookEntry {
     pub content: String,
     pub enabled: bool,
     pub constant: bool,
+    /// V2 insertion_order（往返无损）
+    #[serde(default)]
+    pub priority: i64,
 }
 
 /// 角色卡规范化结果（V2 字段 → 絮语朋友草稿的中间表示）。
@@ -36,6 +39,13 @@ pub struct CharaCard {
     pub source_kind: String,
     /// 头像（data URL）：JSON 卡取 avatar 字段，PNG 卡取整图；预览确认后由前端压缩导入。
     pub avatar: Option<String>,
+    /// V2 完整版（M4）：开场白候选 / 作者 / 版本，导入导出往返无损。
+    #[serde(default)]
+    pub alternate_greetings: Vec<String>,
+    #[serde(default)]
+    pub creator: String,
+    #[serde(default)]
+    pub character_version: String,
 }
 
 #[derive(Debug, Clone, PartialEq)]
@@ -72,12 +82,16 @@ fn parse_worldbook(root: &Value) -> Vec<WorldbookEntry> {
     let entries = root
         .get("character_book")
         .and_then(|cb| cb.get("entries"))
-        .and_then(Value::as_array);
+        .and_then(Value::as_array)
+        .or_else(|| root.get("worldbook").and_then(Value::as_array));
     let mut out = Vec::new();
     if let Some(entries) = entries {
         for (i, e) in entries.iter().enumerate() {
+            // V2 规范字段是 key（数组），旧卡/自定义卡兼容 keys / keywords
             let keys: Vec<String> = e
-                .get("keys")
+                .get("key")
+                .or_else(|| e.get("keys"))
+                .or_else(|| e.get("keywords"))
                 .and_then(Value::as_array)
                 .map(|arr| {
                     arr.iter()
@@ -86,6 +100,16 @@ fn parse_worldbook(root: &Value) -> Vec<WorldbookEntry> {
                         .collect()
                 })
                 .unwrap_or_default();
+            let constant = e
+                .get("constant")
+                .and_then(Value::as_bool)
+                .unwrap_or_else(|| {
+                    e.get("extensions")
+                        .and_then(|x| x.get("position"))
+                        .and_then(Value::as_str)
+                        .map(|p| p == "constant")
+                        .unwrap_or(false)
+                });
             out.push(WorldbookEntry {
                 title: e
                     .get("name")
@@ -97,10 +121,12 @@ fn parse_worldbook(root: &Value) -> Vec<WorldbookEntry> {
                 content: json_str(e, "content"),
                 // V2 里 enabled 缺省视为启用
                 enabled: e.get("enabled").and_then(Value::as_bool).unwrap_or(true),
-                constant: e
-                    .get("constant")
-                    .and_then(Value::as_bool)
-                    .unwrap_or(false),
+                constant,
+                priority: e
+                    .get("insertion_order")
+                    .or_else(|| e.get("priority"))
+                    .and_then(Value::as_i64)
+                    .unwrap_or(i as i64),
             });
         }
     }
@@ -108,15 +134,32 @@ fn parse_worldbook(root: &Value) -> Vec<WorldbookEntry> {
 }
 
 /// 解析 V2 JSON 文本（白名单字段；extensions 等一律丢弃，防泄漏 API 信息）。
+/// 兼容标准 V2 包装 {spec:"chara_card_v2", data:{…}} 与平铺 JSON / PNG 内嵌卡。
 pub fn parse_chara_json(text: &str) -> Result<CharaCard, CharaError> {
     let root: Value =
         serde_json::from_str(text).map_err(|e| CharaError::Json(e.to_string()))?;
-    let name = json_str(&root, "name").trim().to_string();
+    // 标准 V2：字段在 data 下；平铺卡直接用 root
+    let data = root
+        .get("data")
+        .filter(|d| d.is_object() && (d.get("name").is_some() || root.get("spec").is_some()))
+        .cloned()
+        .unwrap_or(root);
+    let name = json_str(&data, "name").trim().to_string();
     if name.is_empty() {
         return Err(CharaError::MissingName);
     }
-    let tags = root
+    let tags = data
         .get("tags")
+        .and_then(Value::as_array)
+        .map(|arr| {
+            arr.iter()
+                .filter_map(Value::as_str)
+                .map(str::to_string)
+                .collect()
+        })
+        .unwrap_or_default();
+    let alternate_greetings = data
+        .get("alternate_greetings")
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
@@ -127,22 +170,73 @@ pub fn parse_chara_json(text: &str) -> Result<CharaCard, CharaError> {
         .unwrap_or_default();
     Ok(CharaCard {
         name,
-        description: json_str(&root, "description"),
-        personality: json_str(&root, "personality"),
-        scenario: json_str(&root, "scenario"),
-        first_mes: json_str(&root, "first_mes"),
-        mes_example: json_str(&root, "mes_example"),
-        system_prompt: json_str(&root, "system_prompt"),
+        description: json_str(&data, "description"),
+        personality: json_str(&data, "personality"),
+        scenario: json_str(&data, "scenario"),
+        first_mes: json_str(&data, "first_mes"),
+        mes_example: json_str(&data, "mes_example"),
+        system_prompt: json_str(&data, "system_prompt"),
         tags,
-        worldbook: parse_worldbook(&root),
+        worldbook: parse_worldbook(&data),
         source_kind: "json".to_string(),
         // 头像白名单：只接受内嵌 data URL 图片，外部 URL/路径一律丢弃。
-        avatar: root
+        avatar: data
             .get("avatar")
             .and_then(Value::as_str)
             .filter(|s| s.starts_with("data:image/"))
             .map(str::to_string),
+        alternate_greetings,
+        creator: json_str(&data, "creator"),
+        character_version: json_str(&data, "character_version"),
     })
+}
+
+/// 导出为标准角色卡 V2 JSON（spec/data 包装）。
+/// 硬规则（M4）：导出默认不含 API Key、不含聊天记录；世界书/开场白/示例对话/标签全保留。
+pub fn to_chara_v2_json(card: &CharaCard) -> String {
+    let entries: Vec<Value> = card
+        .worldbook
+        .iter()
+        .map(|e| {
+            json!({
+                "key": e.keywords,
+                "name": e.title,
+                "content": e.content,
+                "insertion_order": e.priority,
+                "enabled": e.enabled,
+                "extensions": { "position": if e.constant { "constant" } else { "before_char" } },
+                "comment": e.title,
+            })
+        })
+        .collect();
+    let data = json!({
+        "name": card.name,
+        "description": card.description,
+        "personality": card.personality,
+        "scenario": card.scenario,
+        "first_mes": card.first_mes,
+        "mes_example": card.mes_example,
+        "system_prompt": card.system_prompt,
+        "tags": card.tags,
+        "creator": card.creator,
+        "character_version": card.character_version,
+        "alternate_greetings": card.alternate_greetings,
+        "character_book": {
+            "name": format!("{} 的世界书", card.name),
+            "description": "",
+            "scan_depth": 4,
+            "token_budget": 600,
+            "recursive_scanning": false,
+            "entries": entries,
+        },
+        "extensions": {},
+    });
+    let root = json!({
+        "spec": "chara_card_v2",
+        "spec_version": "2.0",
+        "data": data,
+    });
+    serde_json::to_string_pretty(&root).unwrap_or_else(|_| "{}".to_string())
 }
 
 /// 从 PNG 里取 chara 数据块：tEXt / iTXt，keyword = chara（大小写不敏感）。
