@@ -930,3 +930,42 @@
   background: rgba(255, 255, 255, 0.18);
   color: #fff;
 }
+
+/* —— 触控目标 ≥44px 兜底（M2 UI 审计） —— */
+[data-testid="messages-search-input"],
+[data-testid="moment-location"],
+[data-testid="me-edit-save"],
+[data-testid="moment-publish-btn"],
+[data-testid="p06-bind"],
+[data-testid^="moment-identity-"],
+[data-testid^="contact-group-toggle"],
+.search-box__cancel,
+.identity-chip,
+.ghost-button--sm {
+  min-height: 44px !important;
+  min-width: 44px !important;
+  box-sizing: border-box;
+}
+
+/* —— P06 人设简介完整查看（M2-B） —— */
+.persona-full {
+  background: var(--surface-2, #fff);
+  border-radius: var(--radius-card, 12px);
+  padding: 12px 16px;
+  margin: -4px 16px 8px;
+}
+.persona-full__row {
+  display: flex;
+  gap: 12px;
+  padding: 6px 0;
+  font-size: 13px;
+}
+.persona-full__label {
+  flex: 0 0 60px;
+  color: var(--text-secondary, #8a8a8e);
+}
+.persona-full__value {
+  flex: 1;
+  color: var(--text-primary, #1c1c1e);
+  word-break: break-word;
+}

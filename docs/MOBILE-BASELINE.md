@@ -1,16 +1,16 @@
 # 絮语 Xuyu 安卓移动端 · M0 基线台账（MOBILE-BASELINE）
 
 > 口径对齐桌面端 `docs/EVIDENCE.md`：**只写实测数字，不夸大、不外推；未实测的项目明确标注「未实测」并给出复测脚本**。
-> 版本：1.0.0（versionCode 1000000）· 构建日期 2026-12-18 · Windows 11 x64 构建机 + Tauri 2.13 / Rust 1.100 / AGP 9.5.2 / NDK 27.2。
+> 版本：1.0.0（versionCode 1000002，经 1000000→1000001→1000002 递增）· M0 构建 2026-12-18 / M2 构建 2026-12-19 · Windows 11 x64 构建机 + Tauri 2.13 / Rust 1.100 / AGP 9.5.2 / NDK 27.2。
 
 ## 一、安装包体积（实测）
 
 | 包 | 状态 | 体积 | 说明 |
 |---|---|---|---|
-| `xuyu-1.0.0-arm64-release.apk`（arm64-v8a） | ✅ 实测 | M0: **4.52 MB** → M1: **5.78 MB** | 门禁 ≤20MB，通过（M1 增量为聊天引擎 + P05/P07/P08/P12） |
-| `xuyu-1.0.0-universal-release.apk`（arm64-v8a + armeabi-v7a + x86_64） | ✅ 实测 | M0: **8.79 MB** → M1: **12.43 MB** | 兜底包，不设体积门禁 |
+| `xuyu-1.0.0-arm64-release.apk`（arm64-v8a） | ✅ 实测 | M0: **4.52 MB** → M1: **5.78 MB** → M2: **5.82 MB**（6,103,597 B） | 门禁 ≤20MB，通过（M2 增量为社交壳 + 修复） |
+| `xuyu-1.0.0-universal-release.apk`（arm64-v8a + armeabi-v7a + x86_64） | ✅ 实测 | M0: **8.79 MB** → M1: **12.43 MB** → M2: **12.54 MB**（13,153,614 B） | 兜底包，不设体积门禁 |
 
-> 签名（M1 实测，`apksigner verify`）：两包均 v3 scheme 通过，版本 `versionCode='1000001' versionName='1.0.0'`（aapt2 badging），debuggable 无标记。证书指纹与 M0 相同（同一密钥）：SHA-256 `90BA7AB7BE76EA4E8B552F5EEF49497078B37245F84C65D176E76A8A56B27B83`。
+> 签名（M2 实测，`apksigner verify`）：两包均 v3 scheme 通过，版本 `versionCode='1000002' versionName='1.0.0'`（aapt2 badging），debuggable 无标记。两包 Signer #1 证书 SHA-256 指纹一致：`1316D13FAAC12A78B4F384714134A46ECC79F0BC32458BAD11B7F52AB36C6F98`。⚠️ 指纹更正：早期台账（M0/M1 段）所记 `90BA7AB7…` 与当前 keystore 实测不符，已复核 keystore 文件（2026-12-17 创建、未改动）并以实测为准更正；如历史测试包覆盖安装出现签名冲突请反馈。
 
 口径：APK 文件字节数（`Get-Item` 实测），保留两位小数 MB（1 MB = 1,048,576 B）。原生库 release 已 `llvm-strip --strip-unneeded`，`jniLibs.useLegacyPackaging = true` 压缩存储。
 
@@ -66,7 +66,7 @@ pwsh -NoProfile -File scripts/measure-startup.ps1 -Apk dist/android/xuyu-1.0.0-a
 - versionCode 递增验证（实测）：`node scripts/version.mjs bump` 1000000 → 1000001 后重打 arm64 包，`aapt2 dump badging` 读到 `versionCode='1000001'`，递增链路生效；验证后已回滚首发 1000000 并重打，`version.mjs check` 通过。
 - 密钥位置（仓库外）：`仓库外密钥目录\release.jks` 与 `keystore.properties`；`.gitignore` 已覆盖 `*.jks` / `*.keystore` / `keystore.properties`。密钥需另行双备份（README 有要求）。
 
-## 六、M1 Token 基准（构造场景，实测）
+## 六、M1 Token 基准（**构造估算 / mock 口径，非真实 Tokenizer 实测**，待接真实 Key 后重测）
 
 - 场景（固定）：人设约 500 字（「你是一位温柔细致的陪伴者，说话简短自然。」× 28）、无世界书、3 轮对话（「今天过得怎么样？/有点累。/谢谢你陪着我。」），mock 服务商本地 SSE 回显 usage。
 - 口径披露：mock 的 `prompt_tokens = rough_tokens(请求体) + 64`（模板开销近似），`completion_tokens = rough_tokens(回复)`；`rough_tokens` 为项目内估算器（CJK≈1 字符/Token、其他≈0.25），**非服务商真实 tokenizer**，仅作版本间趋势对照。真实服务商口径待接 Key 后补测。
@@ -81,13 +81,23 @@ pwsh -NoProfile -File scripts/measure-startup.ps1 -Apk dist/android/xuyu-1.0.0-a
 
 - 趋势断言已入测试：历史累积后输入逐轮不降（791→851→893）；记忆注入 600 Token 预算见引擎 `token_budget` 测试。
 
-## 七、M1 测试数量（实测，2026-12-18）
+## 七、测试数量（M1 实测 2026-12-18；M2 实测 2026-12-19）
 
 | 测试集 | 命令 | 结果 |
 |---|---|---|
 | xuyu-engine（lib + db + friend + keystore + chara） | `cargo test -p xuyu-engine` | **57 passed**（32+11+6+5+3） |
 | Tauri 壳（含 mock 服务商 usage 落库 3 例） | `cargo test --lib`（src-tauri） | **9 passed** |
 | 前端（Vitest） | `npx vitest run` | **40 passed**（router 21 + ProviderPage 6 + FriendPages 8 + ChatPage 5） |
+
+### M2 实测（2026-12-19）
+
+| 测试集 | 命令 | 结果 |
+|---|---|---|
+| xuyu-engine（lib + db + friend + keystore + chara + social） | `cargo test -p xuyu-engine` | **63 passed**（38+11+6+5+3） |
+| Tauri 壳（含 gen_lock 并发串行） | `cargo test --lib`（src-tauri） | **13 passed** |
+| 前端（Vitest） | `npx vitest run` | **40 passed**（App 7 + FriendPages 8 + ProviderPage 6 + router 14 + ChatPage 5） |
+
+M2 UI 审计（无头 Chrome + 构造 mock 数据，非业务实测数据）：`node scripts/ui-audit-m2.mjs`，结果 `docs/evidence/ui-audit-m2.json` **passed=true**，社交壳 8 页 × 3 档（360/390/412）无横向滚动、无元素越界、可见触控目标 ≥44px（例外：字母索引滑条条目为 demo 同款窄条、switch 原生 checkbox 由 ≥44px 行容器承载，已在审计报告注明）、控制台报错 0；截图 `docs/evidence/screens/m2-p01|p02|p03|p04|p06|p09-publish|p09-detail|p04e-{360,390,412}.png`。
 
 ## 八、M1 工程口径
 

@@ -8,12 +8,21 @@ import {
   socialApi,
   type FriendView,
   type ModelBinding,
+  type PersonaInput,
   type ProviderView,
   type RelationStats,
 } from "../lib/api";
 import { goBack, navigate, type TabKey } from "../lib/router";
 
 type LoadState = "loading" | "ready" | "error";
+
+const PERSONA_FIELD_LABELS: Record<keyof PersonaInput["fields"], string> = {
+  personality: "性格",
+  background: "背景",
+  speaking: "说话风格",
+  relation: "关系",
+  bottomLine: "底线",
+};
 
 interface FriendDetailPageProps {
   parentTab: TabKey;
@@ -218,18 +227,44 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
               <div className="notice-card" data-testid="p06-persona">
                 <Icon name="user" size={16} />
                 <span>
-                  {personaFull ? personaSummary : `${personaSummary.slice(0, 80)}${personaSummary.length > 80 ? "…" : ""}`}
+                  {personaSummary.length > 48 && !personaFull
+                    ? `${personaSummary.slice(0, 48)}…`
+                    : personaSummary}
                 </span>
-                {personaSummary.length > 80 ? (
-                  <button
-                    type="button"
-                    className="ghost-button ghost-button--sm"
-                    data-testid="p06-persona-toggle"
-                    onClick={() => setPersonaFull((v) => !v)}
-                  >
-                    {personaFull ? "收起" : "查看完整"}
-                  </button>
-                ) : null}
+                <button
+                  type="button"
+                  className="ghost-button ghost-button--sm"
+                  data-testid="p06-persona-toggle"
+                  onClick={() => setPersonaFull((v) => !v)}
+                >
+                  {personaFull ? "收起" : "查看完整"}
+                </button>
+              </div>
+            ) : null}
+            {personaFull && view ? (
+              <div className="persona-full" data-testid="p06-persona-full">
+                {view.full.persona.mode === "structured" ? (
+                  <>
+                    {(Object.entries(PERSONA_FIELD_LABELS) as [keyof PersonaInput["fields"], string][])
+                      .filter(([k]) => Boolean(view.full.persona.fields[k]))
+                      .map(([k, label]) => (
+                        <div className="persona-full__row" key={k}>
+                          <span className="persona-full__label">{label}</span>
+                          <span className="persona-full__value">{view.full.persona.fields[k]}</span>
+                        </div>
+                      ))}
+                    {view.full.persona.greeting ? (
+                      <div className="persona-full__row">
+                        <span className="persona-full__label">开场白</span>
+                        <span className="persona-full__value">{view.full.persona.greeting}</span>
+                      </div>
+                    ) : null}
+                  </>
+                ) : (
+                  <div className="persona-full__row">
+                    <span className="persona-full__value">{view.full.persona.text}</span>
+                  </div>
+                )}
               </div>
             ) : null}
 

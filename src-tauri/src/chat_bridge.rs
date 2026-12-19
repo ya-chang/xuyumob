@@ -32,6 +32,21 @@ const DEFAULT_MAX_OUTPUT_TOKENS: u64 = 1024;
 const HISTORY_LIMIT: u32 = 15;
 const TRIGGER_HISTORY: usize = 5;
 
+/// 作息（schedule JSON {"start":"HH:mm","end":"HH:mm"}）解析；缺省 08:00/22:00。
+fn schedule_start(schedule_json: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(schedule_json)
+        .ok()
+        .and_then(|v| v.get("start").and_then(|s| s.as_str()).map(String::from))
+        .unwrap_or_else(|| "08:00".to_string())
+}
+
+fn schedule_end(schedule_json: &str) -> String {
+    serde_json::from_str::<serde_json::Value>(schedule_json)
+        .ok()
+        .and_then(|v| v.get("end").and_then(|s| s.as_str()).map(String::from))
+        .unwrap_or_else(|| "22:00".to_string())
+}
+
 // ---------------------------------------------------------------------------
 // 会话准备：绑定/Key/设置/人设/世界书
 // ---------------------------------------------------------------------------
@@ -319,6 +334,11 @@ pub struct ChatUsageView {
 pub struct ChatInitView {
     pub friend_id: String,
     pub name: String,
+    /// 头像 data URL（P05 顶栏）
+    pub avatar: Option<String>,
+    /// 作息（清醒时段，P05 顶栏状态点）
+    pub wake_start: String,
+    pub wake_end: String,
     pub bound: bool,
     pub model: Option<String>,
     pub context_window: Option<i64>,
@@ -377,6 +397,9 @@ pub fn chat_init(state: State<'_, AppState>, friend_id: String) -> Result<ChatIn
     Ok(ChatInitView {
         friend_id,
         name: friend.name,
+        avatar: friend.avatar_path.clone(),
+        wake_start: schedule_start(&friend.schedule),
+        wake_end: schedule_end(&friend.schedule),
         bound: binding.is_some(),
         model,
         context_window,
@@ -577,11 +600,16 @@ fn start_generation(
         // M2 审计⑥：LLM 摘要调用回执（用量计入汇总；未返回用量也要记账明示）。
         let mut summary_called = false;
         let mut summary_usage: Option<xuyu_engine::engine::router::TokenUsage> = None;
+        // 思考过程累积（M2 审计⑩：落库供回看）。
+        let mut reasoning_acc = String::new();
 
         while let Some(event) = rx.recv().await {
             if let Some(summary_call) = event.summary_call {
                 summary_called = true;
                 summary_usage = summary_call.usage;
+            }
+            if let Some(reasoning) = event.reasoning.as_deref() {
+                reasoning_acc.push_str(reasoning);
             }
             // 维护本地累积（停止时留下的部分）
             if !event.content.is_empty() && event.replace != Some(true) {
@@ -642,6 +670,18 @@ fn start_generation(
             error_kind.as_deref(),
             error_detail.as_deref(),
         );
+
+        // M2 审计⑩：思考过程落库回看——写入组末行 meta.thinking。
+        if !reasoning_acc.is_empty() {
+            if let Some(last) = rows_written.last() {
+                let last_id = last.id.clone();
+                let db_guard = db.lock().expect("db mutex poisoned");
+                let _ = db_guard.conn().execute(
+                    "UPDATE messages SET meta = json_set(COALESCE(meta, '{}'), '$.thinking', ?2) WHERE id = ?1",
+                    rusqlite::params![last_id, reasoning_acc],
+                );
+            }
+        }
 
         // P01 会话摘要与未读：回复写行后更新会话列表摘要；完成的回复未读 +1
         // （打开会话即由前端 mark_read 清零）。

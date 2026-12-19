@@ -1,0 +1,290 @@
+{
+  "generatedAt": "2026-12-19T07:18:30.178Z",
+  "note": "构造 mock 数据驱动的 UI 审计截图（非业务实测数据）",
+  "pages": {
+    "p01-messages-360": {
+      "hasHScroll": false,
+      "innerWidth": 360,
+      "docScrollWidth": 360,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "消息"
+      ],
+      "path": "/messages"
+    },
+    "p02-contacts-360": {
+      "hasHScroll": false,
+      "innerWidth": 360,
+      "docScrollWidth": 360,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "通讯录"
+      ],
+      "path": "/contacts"
+    },
+    "p03-moments-360": {
+      "hasHScroll": false,
+      "innerWidth": 360,
+      "docScrollWidth": 360,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "动态"
+      ],
+      "path": "/moments"
+    },
+    "p04-me-360": {
+      "hasHScroll": false,
+      "innerWidth": 360,
+      "docScrollWidth": 360,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "我的"
+      ],
+      "path": "/me"
+    },
+    "p06-detail-360": {
+      "hasHScroll": false,
+      "innerWidth": 360,
+      "docScrollWidth": 360,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "朋友详情"
+      ],
+      "path": "/friend/f1"
+    },
+    "p09-publish-360": {
+      "hasHScroll": false,
+      "innerWidth": 360,
+      "docScrollWidth": 360,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "发布动态"
+      ],
+      "path": "/moment-publish"
+    },
+    "p09-detail-360": {
+      "hasHScroll": false,
+      "innerWidth": 360,
+      "docScrollWidth": 360,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "动态详情"
+      ],
+      "path": "/moment/mm1"
+    },
+    "p04e-me-edit-360": {
+      "hasHScroll": false,
+      "innerWidth": 360,
+      "docScrollWidth": 360,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "编辑资料"
+      ],
+      "path": "/me-edit"
+    },
+    "p01-messages-390": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "消息"
+      ],
+      "path": "/messages"
+    },
+    "p02-contacts-390": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "通讯录"
+      ],
+      "path": "/contacts"
+    },
+    "p03-moments-390": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "动态"
+      ],
+      "path": "/moments"
+    },
+    "p04-me-390": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "我的"
+      ],
+      "path": "/me"
+    },
+    "p06-detail-390": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "朋友详情"
+      ],
+      "path": "/friend/f1"
+    },
+    "p09-publish-390": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "发布动态"
+      ],
+      "path": "/moment-publish"
+    },
+    "p09-detail-390": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "动态详情"
+      ],
+      "path": "/moment/mm1"
+    },
+    "p04e-me-edit-390": {
+      "hasHScroll": false,
+      "innerWidth": 390,
+      "docScrollWidth": 390,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "编辑资料"
+      ],
+      "path": "/me-edit"
+    },
+    "p01-messages-412": {
+      "hasHScroll": false,
+      "innerWidth": 412,
+      "docScrollWidth": 412,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "消息"
+      ],
+      "path": "/messages"
+    },
+    "p02-contacts-412": {
+      "hasHScroll": false,
+      "innerWidth": 412,
+      "docScrollWidth": 412,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "通讯录"
+      ],
+      "path": "/contacts"
+    },
+    "p03-moments-412": {
+      "hasHScroll": false,
+      "innerWidth": 412,
+      "docScrollWidth": 412,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "动态"
+      ],
+      "path": "/moments"
+    },
+    "p04-me-412": {
+      "hasHScroll": false,
+      "innerWidth": 412,
+      "docScrollWidth": 412,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "我的"
+      ],
+      "path": "/me"
+    },
+    "p06-detail-412": {
+      "hasHScroll": false,
+      "innerWidth": 412,
+      "docScrollWidth": 412,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "朋友详情"
+      ],
+      "path": "/friend/f1"
+    },
+    "p09-publish-412": {
+      "hasHScroll": false,
+      "innerWidth": 412,
+      "docScrollWidth": 412,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "发布动态"
+      ],
+      "path": "/moment-publish"
+    },
+    "p09-detail-412": {
+      "hasHScroll": false,
+      "innerWidth": 412,
+      "docScrollWidth": 412,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "动态详情"
+      ],
+      "path": "/moment/mm1"
+    },
+    "p04e-me-edit-412": {
+      "hasHScroll": false,
+      "innerWidth": 412,
+      "docScrollWidth": 412,
+      "touchViolations": [],
+      "clippedElements": [],
+      "h1Visible": [
+        "编辑资料"
+      ],
+      "path": "/me-edit"
+    }
+  },
+  "flows": {
+    "searchState": {
+      "hadCancel": true,
+      "restored": true
+    },
+    "scrollRetention": {
+      "before": 0,
+      "after": 0
+    },
+    "publishLeaveGuard": {
+      "dialog": true,
+      "draftSaved": true,
+      "path": "/moment-publish",
+      "keys": "xuyu.moment.draft",
+      "txt": "发布动态\n发表\n我\n小语（示例）\n离开发布页？\n\n内容已保存为草稿，回来还能继续编辑。\n\n继续编辑\n离开（保留草稿）"
+    }
+  },
+  "consoleErrors": [],
+  "failures": [],
+  "passed": true
+}

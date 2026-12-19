@@ -749,14 +749,26 @@ impl ChatEngine {
         // 9. 人味处理（错别字/emoji/去重）+ 最终分条内容（replace 信号）。
         let humanized = humanizer::process(&full_content, message_type);
         let content_changed = humanized.content != full_content;
-        emit_with_usage(
-            &tx,
-            &id,
-            if content_changed { &humanized.content } else { "" },
-            true,
-            Some(content_changed),
-            usage,
-        );
+        // M2 审计⑩：分条回复打字节奏——按 index/total 逐条呈现（与壳层落库同用
+        // humanizer::split_message，口径一致）；每条独立 replace，usage 挂在最后一条。
+        let chunks: Vec<String> = humanizer::split_message(&humanized.content);
+        if chunks.is_empty() {
+            emit_with_usage(&tx, &id, "", true, Some(true), usage);
+        } else {
+            let total = chunks.len();
+            for (i, chunk) in chunks.iter().enumerate() {
+                let is_last = i + 1 == total;
+                emit_with_usage(
+                    &tx,
+                    &id,
+                    chunk,
+                    is_last,
+                    Some(true),
+                    if is_last { usage.clone() } else { None },
+                );
+            }
+        }
+        let _ = content_changed;
 
         // V4：LLM 摘要可选路径（local 为默认，不加额外调用）。
         if params.summary_mode == "llm" {
