@@ -54,7 +54,7 @@ fn endpoint(request: &ChatRequest) -> Result<(String, String), String> {
 }
 
 fn request_body(request: &ChatRequest, stream: bool) -> Value {
-    json!({
+    let mut body = json!({
         "model": request.model,
         "messages": request.messages,
         "temperature": request.sampling.temperature,
@@ -63,7 +63,19 @@ fn request_body(request: &ChatRequest, stream: bool) -> Value {
         "frequency_penalty": request.sampling.frequency_penalty,
         "presence_penalty": request.sampling.presence_penalty,
         "stream": stream
-    })
+    });
+    if stream {
+        // M2 审计③：流式必须显式请求 usage，否则大多数服务商流里不回传用量。
+        body["stream_options"] = json!({ "include_usage": true });
+    }
+    body
+}
+
+/// 不带 stream_options 的降级请求体（个别中转/Ollama 网关不认该参数）。
+fn request_body_no_stream_options(request: &ChatRequest, stream: bool) -> Value {
+    let mut body = request_body(request, stream);
+    body.as_object_mut().map(|map| map.remove("stream_options"));
+    body
 }
 
 fn client() -> Result<Client, String> {
@@ -158,7 +170,10 @@ fn parse_sse_line(line: &str) -> (Option<String>, Option<String>, bool, Option<T
 
 /// 流式调用：每解析出一个增量就通过 tx 推送（正文与思考过程分开），
 /// 返回完整正文与 token 用量。
-/// 用量只在服务商于流里回传 usage 时才有值；没有时由前端按字符估算。
+/// 用量只认服务商在流里真实回传的 usage（M2 审计③：请求带 stream_options.include_usage，
+/// 不认该参数的服务商以 4xx 拒绝时自动降级重试一次）；服务商不返回时为 None，
+/// 由 UI 明示「服务商未返回用量」，不做任何本地估算（T5B）。
+/// 降级重试不重复计费：第一次请求在参数校验阶段被拒，未产生模型输出，不构成计费调用。
 pub async fn chat_stream(
     request: &ChatRequest,
     tx: UnboundedSender<ModelDelta>,
@@ -166,22 +181,36 @@ pub async fn chat_stream(
     let (url, api_key) = endpoint(request)?;
     // 本地中转站（custom）常免密，只填 baseUrl 不填 key；此时不发 Authorization，
     // 避免个别严格网关对 "Bearer " 空头直接拒绝。这里与 provider_models/probe 保持一致。
-    let mut builder = client()?
-        .post(url)
-        .header("Content-Type", "application/json");
-    if !api_key.is_empty() {
-        builder = builder.header("Authorization", format!("Bearer {}", api_key));
-    }
-    let response = builder
-        .json(&request_body(request, true))
-        .send()
+    let send_once = |body: Value| {
+        let mut builder = client()?
+            .post(url.clone())
+            .header("Content-Type", "application/json");
+        if !api_key.is_empty() {
+            builder = builder.header("Authorization", format!("Bearer {}", api_key.clone()));
+        }
+        Ok::<_, String>(builder.json(&body).send())
+    };
+
+    let mut response = send_once(request_body(request, true))?
         .await
         .map_err(|error| format!("API 调用失败: {}", error))?;
 
     if !response.status().is_success() {
         let status = response.status();
         let text = response.text().await.unwrap_or_default();
-        return Err(format!("API 调用失败: {} {}", status, text));
+        // 降级重试一次：不认 stream_options 的服务商会 4xx 拒绝整个请求。
+        if status.is_client_error() {
+            response = send_once(request_body_no_stream_options(request, true))?
+                .await
+                .map_err(|error| format!("API 调用失败: {}", error))?;
+            if !response.status().is_success() {
+                let status = response.status();
+                let text = response.text().await.unwrap_or_default();
+                return Err(format!("API 调用失败: {} {}", status, text));
+            }
+        } else {
+            return Err(format!("API 调用失败: {} {}", status, text));
+        }
     }
 
     let mut stream = response.bytes_stream();
@@ -243,7 +272,8 @@ pub async fn chat_stream(
 }
 
 /// 非流式调用：失败/空正文一律返回 Err（不再用随机兜底回复掩盖故障）。
-pub async fn chat(request: &ChatRequest) -> Result<String, String> {
+/// 返回 (正文, 真实用量)；用量取响应体 usage，服务商未返回时为 None（不估算）。
+pub async fn chat(request: &ChatRequest) -> Result<(String, Option<TokenUsage>), String> {
     let (url, api_key) = endpoint(request)?;
     let mut builder = client()?
         .post(url)
@@ -266,6 +296,7 @@ pub async fn chat(request: &ChatRequest) -> Result<String, String> {
         .json()
         .await
         .map_err(|error| format!("响应解析失败: {}", error))?;
+    let usage = parse_usage(&body);
     let content = body
         .get("choices")
         .and_then(Value::as_array)
@@ -278,11 +309,85 @@ pub async fn chat(request: &ChatRequest) -> Result<String, String> {
     if content.is_empty() {
         return Err("模型返回为空（可能触发内容审核、额度不足，或该模型不支持当前接口）".to_string());
     }
-    Ok(content)
+    Ok((content, usage))
 }
 
 #[cfg(test)]
 mod tests {
+    // ---- M2 审计③：stream_options.include_usage + 不认参数时降级重试（回归） ----
+
+    fn sample_request() -> ChatRequest {
+        ChatRequest {
+            messages: vec![json!({ "role": "user", "content": "hi" })],
+            provider: "mock".to_string(),
+            model: "mock-model".to_string(),
+            temperature: 0.7,
+            max_tokens: 128,
+            api_key: Some("k".to_string()),
+            base_url: Some("http://127.0.0.1:9".to_string()),
+            sampling: SamplingParams {
+                temperature: 0.7,
+                top_p: 0.9,
+                frequency_penalty: 0.0,
+                presence_penalty: 0.0,
+            },
+        }
+    }
+
+    #[test]
+    fn stream_body_includes_include_usage() {
+        let request = sample_request();
+        let body = request_body(&request, true);
+        assert_eq!(body["stream_options"]["include_usage"], json!(true));
+        assert!(
+            request_body_no_stream_options(&request, true)
+                .get("stream_options")
+                .is_none()
+        );
+        // 非流式不需要 stream_options。
+        assert!(request_body(&request, false).get("stream_options").is_none());
+    }
+
+    #[tokio::test]
+    async fn stream_retries_without_stream_options_when_server_rejects() {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (txb, mut rxb) = tokio::sync::mpsc::unbounded_channel::<String>();
+        tokio::spawn(async move {
+            for i in 0..2 {
+                let (mut socket, _) = listener.accept().await.unwrap();
+                let mut request = vec![0u8; 16384];
+                let n = socket.read(&mut request).await.unwrap();
+                let _ = txb.send(String::from_utf8_lossy(&request[..n]).to_string());
+                if i == 0 {
+                    // 不认 stream_options 的服务商：400 拒绝整个请求。
+                    let _ = socket
+                        .write_all(b"HTTP/1.1 400 Bad Request\r\nConnection: close\r\nContent-Length: 0\r\n\r\n")
+                        .await;
+                } else {
+                    let body =
+                        "data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\ndata: [DONE]\n\n";
+                    let response = format!(
+                        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                        body.len(),
+                        body
+                    );
+                    let _ = socket.write_all(response.as_bytes()).await;
+                }
+            }
+        });
+
+        let mut request = sample_request();
+        request.base_url = Some(format!("http://{address}"));
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<ModelDelta>();
+        let result = chat_stream(&request, tx).await;
+        assert!(result.is_ok(), "降级重试后应成功: {:?}", result.err());
+        let first = rxb.recv().await.unwrap();
+        let second = rxb.recv().await.unwrap();
+        assert!(first.contains("stream_options"), "首个请求应带 stream_options");
+        assert!(!second.contains("stream_options"), "降级请求不应带 stream_options");
+    }
+
     use super::*;
     use crate::engine::sampling::SamplingParams;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};

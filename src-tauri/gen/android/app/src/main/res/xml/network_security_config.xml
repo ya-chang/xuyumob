@@ -1,7 +1,17 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- M0：全域关闭明文流量（cleartext）；局域网 Ollama 例外属于 M1，不在 M0 开启 -->
+<!--
+  M2 审计②：放行明文流量（cleartext），范围 = 全部明文连接。
+  理由：局域网 Ollama（http://192.168.x.x:11434 等）必须走 http，而 Android 的
+  network-security-config domain 只支持域名/通配符、不支持 IP 段，无法只放行私网地址，
+  故系统层全放开，安全兜底收紧到 Rust 层（等效收紧方案）：
+  - Rust providers::check_base_url 强制「非私网地址必须 https」；
+    私网 http 仅在用户于模型服务页显式勾选 allowPrivateHttp 时放行。
+  - 该检查覆盖 provider_probe / provider_models / provider_test 与聊天发送路径
+    （chat_send/chat_retry 前置复检），公网 http 配置（含存量/导入）不会带 Key 明文发出。
+  - 前端 WebView 不直连模型 API（只经 Rust 命令桥），无公网明文请求面。
+-->
 <network-security-config>
-    <base-config cleartextTrafficPermitted="false">
+    <base-config cleartextTrafficPermitted="true">
         <trust-anchors>
             <certificates src="system" />
         </trust-anchors>

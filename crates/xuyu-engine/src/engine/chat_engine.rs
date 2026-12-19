@@ -24,6 +24,13 @@ use crate::engine::{
 
 const DEFAULT_PERSONA: &str = "你是一个温柔体贴的恋人，说话自然亲切，像真人聊天一样。可以用表情、语气词、叠字。回复不要太长，像真人打字一样。【重要】绝对不要重复自己说过的话，每句话只说一遍。不要出现两段一模一样的内容，也不要换几个字再说一遍同样的意思。如果你发现自己要重复前面说过的话，请换一个新话题或新角度。";
 
+/// LLM 摘要调用回执（M2 审计⑥）：usage 为服务商真实返回用量；None = 服务商未返回（不估算）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SummaryCall {
+    pub usage: Option<router::TokenUsage>,
+}
+
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct StreamEvent {
@@ -42,6 +49,9 @@ pub struct StreamEvent {
     /// 思考结束、正文第一个字符到达的信号（空内容事件，打字节奏层直接透传）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub first_token: Option<bool>,
+    /// V4 LLM 摘要调用回执（与主回复分离，壳层据此把摘要用量计入 usage 汇总）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub summary_call: Option<SummaryCall>,
 }
 
 #[derive(Debug, Clone)]
@@ -185,6 +195,7 @@ fn emit_with_usage(
         usage,
         reasoning: None,
         first_token: None,
+        summary_call: None,
     });
 }
 
@@ -200,6 +211,7 @@ fn emit_reasoning(tx: &UnboundedSender<StreamEvent>, id: &str, text: &str) {
         usage: None,
         reasoning: Some(text.to_string()),
         first_token: None,
+        summary_call: None,
     });
 }
 
@@ -215,6 +227,7 @@ fn emit_first_token(tx: &UnboundedSender<StreamEvent>, id: &str) {
         usage: None,
         reasoning: None,
         first_token: Some(true),
+        summary_call: None,
     });
 }
 
@@ -274,6 +287,9 @@ fn emotion_sampling_overrides(state: &EmotionalState) -> Option<sampling::Sampli
 pub const LOREBOOK_CONST_MAX: usize = 8;
 pub const LOREBOOK_CONST_TOKEN_CAP: usize = 300;
 pub const LOREBOOK_ENTRY_CHAR_CAP: usize = 200;
+/// M2 审计⑤：触发型条目与常驻同级上限（数量 + Token），防关键词命中爆炸突破预算。
+pub const LOREBOOK_TRIGGER_MAX: usize = 8;
+pub const LOREBOOK_TRIGGER_TOKEN_CAP: usize = 300;
 
 #[derive(Debug, Clone)]
 pub struct LorebookEntryLite {
@@ -310,8 +326,20 @@ pub fn build_lorebook_context(entries: &[LorebookEntryLite], trigger_text: &str)
         })
         .collect();
     triggered.sort_by(|a, b| b.priority.cmp(&a.priority));
+    let mut trigger_tokens = 0usize;
+    let mut trigger_count = 0usize;
     for entry in triggered {
-        lines.push(truncate_chars(&entry.content, LOREBOOK_ENTRY_CHAR_CAP));
+        if trigger_count >= LOREBOOK_TRIGGER_MAX {
+            break;
+        }
+        let line = truncate_chars(&entry.content, LOREBOOK_ENTRY_CHAR_CAP);
+        let cost = est_tokens(&line);
+        if trigger_tokens + cost > LOREBOOK_TRIGGER_TOKEN_CAP {
+            break;
+        }
+        trigger_tokens += cost;
+        trigger_count += 1;
+        lines.push(line);
     }
     lines.join("\n")
 }
@@ -320,8 +348,22 @@ fn truncate_chars(text: &str, cap: usize) -> String {
     text.chars().take(cap).collect()
 }
 
+/// 粗略 token 估算（M2 审计⑤修正口径）：中文约 1 字 1 token，非 CJK 约 4 字符 1 token，
+/// 与 memory::est_tokens、前端 roughTokens 同口径；原 chars/2 对中文低估一半。
 fn est_tokens(text: &str) -> usize {
-    let n = text.chars().count() / 2;
+    let mut cjk = 0usize;
+    let mut other = 0usize;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            continue;
+        }
+        if (ch as u32) >= 0x2e80 {
+            cjk += 1;
+        } else {
+            other += 1;
+        }
+    }
+    let n = cjk + (other + 3) / 4;
     if n == 0 {
         1
     } else {
@@ -473,7 +515,12 @@ impl ChatEngine {
 
     /// V4：LLM 摘要（chat.summary_mode=llm 时每约 SUMMARY_UPDATE_INTERVAL 轮一次）。
     /// 额外调用一次非流式 chat，摘要条目 method=llm，消耗计入 summaries.token_count。
-    async fn maybe_llm_summary(&self, params: &SendParams, request_base: &router::ChatRequest) {
+    async fn maybe_llm_summary(
+        &self,
+        params: &SendParams,
+        request_base: &router::ChatRequest,
+        tx: &UnboundedSender<StreamEvent>,
+    ) {
         let turn = self
             .memory
             .mutate_session(&params.friend_id, |sess| crate::engine::memory::current_turn(sess));
@@ -507,25 +554,41 @@ impl ChatEngine {
             frequency_penalty: 0.0,
             presence_penalty: 0.0,
         };
-        if let Ok(summary) = router::chat(&request).await {
+        // 摘要失败不影响主回复；用量无论是否拿到都要回执（壳层据此落库/明示）。
+        let mut summary_usage: Option<router::TokenUsage> = None;
+        if let Ok((summary, usage)) = router::chat(&request).await {
+            summary_usage = usage;
             let text = summary.trim();
-            if text.is_empty() {
-                return;
+            if !text.is_empty() {
+                let id = params.friend_id.clone();
+                let text = truncate_chars(text, 120);
+                // M2 审计⑥：真实 usage 计入摘要条目；服务商未返回则 tokens=None（落库 NULL，不估算冒充）。
+                let tokens = summary_usage.as_ref().map(|u| u.total_tokens as i64);
+                self.memory.mutate_session(&id, move |sess| {
+                    let cur = crate::engine::memory::current_turn(sess);
+                    let from = sess.raw.first().map(|m| m.id).unwrap_or(0);
+                    let to = sess.raw.last().map(|m| m.id).unwrap_or(0);
+                    let src_ids: Vec<i64> = sess.raw.iter().map(|m| m.id).collect();
+                    let seq = sess.sum.len() + 1;
+                    let mut entry = Entry::new_summary(&text, from, to, src_ids, seq, cur);
+                    entry.method = "llm".to_string();
+                    entry.tokens = tokens;
+                    sess.sum.push(entry);
+                });
             }
-            let id = params.friend_id.clone();
-            let text = truncate_chars(text, 120);
-            self.memory.mutate_session(&id, move |sess| {
-                let cur = crate::engine::memory::current_turn(sess);
-                let from = sess.raw.first().map(|m| m.id).unwrap_or(0);
-                let to = sess.raw.last().map(|m| m.id).unwrap_or(0);
-                let src_ids: Vec<i64> = sess.raw.iter().map(|m| m.id).collect();
-                let seq = sess.sum.len() + 1;
-                let mut entry = Entry::new_summary(&text, from, to, src_ids, seq, cur);
-                entry.method = "llm".to_string();
-                sess.sum.push(entry);
-            });
-            // 摘要调用的 token 消耗由存储层按内容估算记入 summaries.token_count。
         }
+        let _ = tx.send(StreamEvent {
+            chunk_id: params.message_id.clone(),
+            content: String::new(),
+            index: 0,
+            total: 0,
+            is_last: false,
+            replace: None,
+            usage: None,
+            reasoning: None,
+            first_token: None,
+            summary_call: Some(SummaryCall { usage: summary_usage }),
+        });
     }
 
     pub async fn send_stream(
@@ -550,6 +613,7 @@ impl ChatEngine {
                     usage: None,
                     reasoning: None,
                     first_token: None,
+                    summary_call: None,
                 });
             }
             return Ok(response);
@@ -574,6 +638,7 @@ impl ChatEngine {
                         usage: None,
                         reasoning: None,
                         first_token: None,
+                        summary_call: None,
                     });
                 }
                 return Ok(template);
@@ -695,7 +760,7 @@ impl ChatEngine {
 
         // V4：LLM 摘要可选路径（local 为默认，不加额外调用）。
         if params.summary_mode == "llm" {
-            self.maybe_llm_summary(&params, &request).await;
+            self.maybe_llm_summary(&params, &request, &tx).await;
         }
 
         Ok(humanized.content)
@@ -704,6 +769,28 @@ impl ChatEngine {
 
 #[cfg(test)]
 mod tests {
+    // ---- M2 审计⑤：触发型世界书数量/Token 上限 + 估算口径（回归） ----
+
+    #[test]
+    fn lorebook_trigger_entries_capped() {
+        let entries: Vec<LorebookEntryLite> = (0..20)
+            .map(|i| LorebookEntryLite {
+                constant: false,
+                priority: i,
+                keywords: vec!["钥匙".to_string()],
+                content: format!("触发条目{}内容，关键词钥匙，补充补充补充补充。", i),
+            })
+            .collect();
+        let ctx = build_lorebook_context(&entries, "钥匙出现了");
+        assert!(ctx.lines().count() <= LOREBOOK_TRIGGER_MAX);
+        assert!(est_tokens(&ctx) <= LOREBOOK_TRIGGER_TOKEN_CAP);
+    }
+
+    #[test]
+    fn est_tokens_cjk_not_half() {
+        assert_eq!(est_tokens("你好世界"), 4);
+    }
+
     use super::*;
     use crate::engine::memory::InMemoryStore;
 

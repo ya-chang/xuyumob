@@ -134,6 +134,10 @@ pub struct Entry {
     /// V4 摘要来源（local/llm）；mem 条目留空。桌面无此字段，缺失按 local。
     #[serde(default)]
     pub method: String,
+    /// 摘要真实 token 用量（LLM 摘要 = API usage；服务商未返回 / 本地抽取摘要 = None）。
+    /// M2 审计⑥：不得用估算值冒充，None 落库为 NULL 并由 UI 明示。
+    #[serde(default)]
+    pub tokens: Option<i64>,
 }
 
 pub fn layer_name(tau: u8) -> &'static str {
@@ -169,6 +173,7 @@ impl Entry {
             lu: now(),
             state: String::new(),
             method: String::new(),
+            tokens: None,
         }
     }
 
@@ -197,6 +202,7 @@ impl Entry {
             lu: now(),
             state: "done".to_string(),
             method: "local".to_string(),
+            tokens: None,
         }
     }
 }
@@ -281,8 +287,23 @@ fn truncate_smart(text: &str, cap: usize) -> String {
     cut.into_iter().collect()
 }
 
+/// 粗略 token 估算（M2 审计⑤修正口径）：中文约 1 字 1 token，非 CJK 约 4 字符 1 token。
+/// 原 chars/2 口径对中文低估一半，会破坏 600 Token 注入上限的硬约束。仅用于本地注入预算裁剪。
 fn est_tokens(text: &str) -> usize {
-    let n = text.chars().count() / 2;
+    let mut cjk = 0usize;
+    let mut other = 0usize;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            continue;
+        }
+        // 与前端 roughTokens 同口径：码位 ≥ 0x2e80（CJK 及全角符号）按 1 字 1 token。
+        if (ch as u32) >= 0x2e80 {
+            cjk += 1;
+        } else {
+            other += 1;
+        }
+    }
+    let n = cjk + (other + 3) / 4;
     if n == 0 {
         1
     } else {
@@ -1253,18 +1274,34 @@ fn local_recall_heuristic(message: &str) -> bool {
     has_question && message.chars().count() >= 12
 }
 
-/// 检索命中条目全部保留（永不裁），但单条内容按 RELEVANT_CHAR_CAP 截断，
-/// 避免个别超长消息吃掉全部预算；摘要逐条按标点截断，最近对话逐条淘汰。
+/// 检索命中条目按优先级保留（单条内容按 RELEVANT_CHAR_CAP 截断），但整体受
+/// TOKEN_BUDGET 硬上限约束（M2 审计⑤：「永不裁」不得突破预算）——命中超预算时
+/// 先截短最后一条到剩余预算，仍放不下则舍弃其后条目；摘要与最近对话随后按剩余预算逐条淘汰。
 pub fn fit_budget(
     relevant: Vec<String>,
     summaries: Vec<String>,
     recent: Vec<String>,
 ) -> (Vec<String>, Vec<String>, Vec<String>) {
-    let relevant: Vec<String> = relevant
-        .into_iter()
-        .map(|line| truncate_smart(&line, RELEVANT_CHAR_CAP))
-        .collect();
-    let mut used: usize = relevant.iter().map(|line| est_tokens(line)).sum();
+    let mut kept_relevant: Vec<String> = Vec::new();
+    let mut used: usize = 0;
+    for line in relevant {
+        let truncated = truncate_smart(&line, RELEVANT_CHAR_CAP);
+        let cost = est_tokens(&truncated);
+        if used + cost <= TOKEN_BUDGET {
+            used += cost;
+            kept_relevant.push(truncated);
+            continue;
+        }
+        // 超预算：把该条截短到剩余预算可容纳的字符数（中文 1 字 1 token），
+        // 剩余不足 1 字则舍弃该条与后续命中。
+        let remain = TOKEN_BUDGET - used;
+        if remain >= 2 {
+            let shortened: String = truncated.chars().take(remain).collect();
+            used = TOKEN_BUDGET;
+            kept_relevant.push(shortened);
+        }
+        break;
+    }
     let mut kept_summaries = Vec::new();
     for line in summaries {
         let truncated = truncate_smart(&line, SUMMARY_CHAR_CAP);
@@ -1286,7 +1323,7 @@ pub fn fit_budget(
             break;
         }
     }
-    (relevant, kept_summaries, kept_recent)
+    (kept_relevant, kept_summaries, kept_recent)
 }
 
 // ---------------------------------------------------------------------------
@@ -1507,6 +1544,32 @@ impl Memory {
 
 #[cfg(test)]
 mod tests {
+    // ---- M2 审计⑤：600 Token 注入硬上限 + 中文估算口径（回归） ----
+
+    #[test]
+    fn fit_budget_hard_cap_under_600_with_many_hits() {
+        let relevant: Vec<String> = (0..30)
+            .map(|i| format!("命中条目{}：这是一段很长的中文记忆内容，用于测试预算裁剪是否生效。", i))
+            .collect();
+        let kept = fit_budget(relevant, vec!["摘要一".to_string()], vec!["最近一条".to_string()]);
+        let total: usize = kept
+            .0
+            .iter()
+            .chain(kept.1.iter())
+            .chain(kept.2.iter())
+            .map(|line| est_tokens(line))
+            .sum();
+        assert!(total <= TOKEN_BUDGET, "注入总量 {total} 突破 600 硬上限");
+    }
+
+    #[test]
+    fn est_tokens_counts_cjk_one_token_per_char() {
+        // 中文约 1 字 1 token，不得按字符/2 低估（原口径会算成 2）。
+        assert_eq!(est_tokens("你好世界"), 4);
+        assert!(est_tokens(&"汉".repeat(120)) >= 120);
+        assert_eq!(est_tokens("abcd"), 1);
+    }
+
     use super::*;
 
     fn mem() -> Memory {

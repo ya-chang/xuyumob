@@ -38,6 +38,9 @@ pub struct AppState {
     pub engine: Arc<ChatEngine>,
     /// 朋友 ID → 生成中任务
     pub jobs: Arc<Mutex<HashMap<String, ChatJob>>>,
+    /// 全局生成锁（M2 审计④）：Memory/Emotion 的「当前角色」是共享状态，
+    /// 两位朋友同时生成会把记录/情感串到对方头上；整条生成管线持锁串行执行。
+    pub gen_lock: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl AppState {
@@ -132,6 +135,7 @@ pub fn init_state(data_dir: &Path) -> Result<AppState, String> {
         db,
         engine,
         jobs: Arc::new(Mutex::new(HashMap::new())),
+        gen_lock: Arc::new(tokio::sync::Mutex::new(())),
     };
     state.log(
         "INFO",

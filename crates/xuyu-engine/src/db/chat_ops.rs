@@ -118,6 +118,7 @@ fn row_to_chat(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatMessageRow> {
 }
 
 /// 列出聊天消息（强制 friend 隔离；按时间正序，倒序分页由调用方翻转）。
+/// meta.kind=summary 是 LLM 摘要调用的用量记账行（M2 审计⑥），不进聊天列表。
 pub fn list_chat_messages(
     conn: &Connection,
     friend_id: &str,
@@ -128,6 +129,7 @@ pub fn list_chat_messages(
     let mut stmt = conn.prepare(&format!(
         "SELECT {CHAT_COLS} FROM messages
          WHERE friend_id = ?1 AND deleted_at IS NULL
+           AND meta NOT LIKE '%\"kind\":\"summary\"%'
            AND (?2 IS NULL OR created_at < ?2)
          ORDER BY created_at DESC, rowid DESC
          LIMIT ?3"
@@ -165,7 +167,9 @@ pub struct UsageSummary {
     pub turns: i64,
 }
 
-/// usage 汇总（本对话累计 / 近 N 天）：只统计真实落库的 usage（usage_source='api'）。
+/// usage 汇总（本对话累计 / 近 N 天）：只统计真实落库的 usage（usage_source='api'），
+/// 含 role='summary' 的 LLM 摘要调用行（M2 审计⑥：摘要用量计入月汇总）；
+/// turns 只数真实回复（role='assistant'）。
 pub fn usage_summary(
     conn: &Connection,
     friend_id: &str,
@@ -173,7 +177,8 @@ pub fn usage_summary(
 ) -> Result<UsageSummary> {
     let row = conn.query_row(
         "SELECT COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
-                COALESCE(SUM(total_tokens), 0), COUNT(*)
+                COALESCE(SUM(total_tokens), 0),
+                COALESCE(SUM(CASE WHEN role = 'assistant' THEN 1 ELSE 0 END), 0)
          FROM messages
          WHERE friend_id = ?1 AND deleted_at IS NULL AND total_tokens IS NOT NULL
            AND usage_source = 'api'

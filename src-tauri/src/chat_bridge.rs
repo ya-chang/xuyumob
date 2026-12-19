@@ -153,6 +153,19 @@ fn prepare(
         .filter(|m| !m.trim().is_empty())
         .ok_or_else(|| "尚未选择模型，请先在资料页选择".to_string())?;
 
+    // M2 审计②：聊天发送路径复检 base_url——存量/导入的公网 http 配置不得带 Key 明文发出；
+    // 私网 http 仅在用户显式勾选 allowPrivateHttp 时放行（局域网 Ollama）。
+    let allow_private_http = serde_json::from_str::<serde_json::Value>(&provider.meta)
+        .ok()
+        .and_then(|v| v.get("allowPrivateHttp").and_then(|b| b.as_bool()))
+        .unwrap_or(false);
+    xuyu_engine::providers::check_base_url(&provider.base_url, allow_private_http).map_err(|e| {
+        format!(
+            "服务商地址不安全：{}（请到「模型服务」改用 https，或确认局域网例外）",
+            e
+        )
+    })?;
+
     let persona = parse_persona(&friend.persona);
 
     // 历史（最近 15 条，走消息数组层；不含即将写入的本条）
@@ -518,7 +531,11 @@ fn start_generation(
     let engine = state.engine.clone();
     let params = prepared.params;
     let result_slot_inner = result_slot.clone();
+    // M2 审计④：全局生成锁——引擎的 Memory/Emotion「当前角色」是共享状态，
+    // 两个朋友同时生成会串话；持锁把生成管线串行化（记忆/情感互不串联）。
+    let gen_lock = state.gen_lock.clone();
     let inner = tauri::async_runtime::spawn(async move {
+        let _gen_guard = gen_lock.lock().await;
         let result = engine.send_stream(params, tx).await;
         *result_slot_inner.lock().expect("result slot poisoned") = Some(result);
     });
@@ -545,8 +562,15 @@ fn start_generation(
         let mut accumulated = String::new();
         let mut final_text: Option<String> = None;
         let mut usage: Option<xuyu_engine::engine::router::TokenUsage> = None;
+        // M2 审计⑥：LLM 摘要调用回执（用量计入汇总；未返回用量也要记账明示）。
+        let mut summary_called = false;
+        let mut summary_usage: Option<xuyu_engine::engine::router::TokenUsage> = None;
 
         while let Some(event) = rx.recv().await {
+            if let Some(summary_call) = event.summary_call {
+                summary_called = true;
+                summary_usage = summary_call.usage;
+            }
             // 维护本地累积（停止时留下的部分）
             if !event.content.is_empty() && event.replace != Some(true) {
                 accumulated.push_str(&event.content);
@@ -606,6 +630,39 @@ fn start_generation(
             error_kind.as_deref(),
             error_detail.as_deref(),
         );
+
+        // M2 审计⑥：LLM 摘要调用记账行（role='system' + meta.kind=summary，不进聊天列表、
+        // 只进用量汇总；messages 表 role CHECK 只允许 user/assistant/system）。
+        if summary_called {
+            let sid = new_id();
+            let (u_in, u_out, u_total, u_src) = match &summary_usage {
+                Some(u) => (
+                    Some(u.prompt_tokens as i64),
+                    Some(u.completion_tokens as i64),
+                    Some(u.total_tokens as i64),
+                    Some("api"),
+                ),
+                None => (None, None, None, None),
+            };
+            let row = NewChatMessage {
+                id: &sid,
+                friend_id: &friend2,
+                conversation_id: &conversation_id,
+                role: "system",
+                content: "LLM 摘要调用",
+                status: "done",
+                reply_group_id: None,
+                usage_input: u_in,
+                usage_output: u_out,
+                usage_total: u_total,
+                usage_source: u_src,
+                model: Some(&model_name),
+                meta: Some("{\"kind\":\"summary\"}"),
+                created_at: now_ms(),
+            };
+            let db_guard = db.lock().expect("db mutex poisoned");
+            let _ = insert_chat_message(db_guard.conn(), &row);
+        }
 
         let payload = json!({
             "friendId": friend2,
@@ -705,6 +762,289 @@ fn write_reply_rows(
 
 #[cfg(test)]
 mod tests {
+    // ---- M2 审计②：聊天发送路径复检 base_url（回归）----
+    #[test]
+    fn prepare_rejects_public_http_base_url() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let state = seed_with_persona(
+            temp.path(),
+            "http://api.openai.com/v1",
+            r#"{"mode":"structured","fields":{"description":"测试人设"}}"#,
+        );
+        let err = prepare(&state, FRIEND, "你好", None, true)
+            .err()
+            .expect("公网 http 必须拒绝，防止 Key 明文发出");
+        assert!(err.contains("不安全") || err.contains("https"), "错误文案应说明原因: {err}");
+    }
+
+    #[test]
+    fn prepare_rejects_private_http_without_opt_in() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let state = seed_with_persona(
+            temp.path(),
+            "http://192.168.1.5:11434/v1",
+            r#"{"mode":"structured","fields":{"description":"测试人设"}}"#,
+        );
+        // seed 默认已勾选 allowPrivateHttp；把 meta 改回未勾选验证拦截。
+        {
+            let db = state.db.lock().expect("db");
+            let conn = db.conn();
+            let mut provider = xuyu_engine::db::ops::get_provider(conn, PROVIDER)
+                .expect("get provider")
+                .expect("provider exists");
+            provider.meta = "{}".to_string();
+            xuyu_engine::db::ops::update_provider(conn, &provider).expect("update meta");
+        }
+        let err = prepare(&state, FRIEND, "你好", None, true)
+            .err()
+            .expect("私网 http 未勾选必须拒绝");
+        assert!(err.contains("局域网") || err.contains("明文"), "错误文案应说明原因: {err}");
+    }
+
+    // ---- M2 审计④：并发生成不串话（全局生成锁，回归）----
+    #[test]
+    fn concurrent_generations_do_not_cross_memory() {
+        use xuyu_engine::engine::chat_engine::stream_channel;
+
+        const FRIEND_A: &str = "friend-a";
+        const FRIEND_B: &str = "friend-b";
+
+        let temp = tempfile::tempdir().expect("tempdir");
+        let rt = tokio::runtime::Runtime::new().expect("tokio rt");
+
+        // 两位朋友各配一个 mock 服务商（不同回复文本），交错生成。
+        let state = {
+            let listener_a = rt
+                .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+                .expect("bind a");
+            let listener_b = rt
+                .block_on(tokio::net::TcpListener::bind("127.0.0.1:0"))
+                .expect("bind b");
+            let addr_a = listener_a.local_addr().expect("addr a");
+            let addr_b = listener_b.local_addr().expect("addr b");
+            for (listener, reply) in [(listener_a, "这是A的回复内容"), (listener_b, "这是B的回复内容")] {
+                rt.spawn(async move {
+                    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+                    loop {
+                        let Ok((mut socket, _)) = listener.accept().await else {
+                            break;
+                        };
+                        let mut request = vec![0u8; 16384];
+                        let _ = socket.read(&mut request).await;
+                        let body = format!(
+                            "data: {{\"choices\":[{{\"delta\":{{\"content\":\"{reply}\"}}}}]}}\n\ndata: [DONE]\n\n"
+                        );
+                        let response = format!(
+                            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: {}\r\n\r\n{}",
+                            body.len(),
+                            body
+                        );
+                        let _ = socket.write_all(response.as_bytes()).await;
+                    }
+                });
+            }
+
+            let state = seed_with_persona(
+                temp.path(),
+                &format!("http://{addr_a}/v1"),
+                r#"{"mode":"structured","fields":{"description":"A的人设"}}"#,
+            );
+            {
+                let db = state.db.lock().expect("db");
+                let conn = db.conn();
+                let now = now_ms();
+                insert_provider(
+                    conn,
+                    &Provider {
+                        id: "prov-2".to_string(),
+                        name: "Mock 服务商 B".to_string(),
+                        preset_id: None,
+                        base_url: format!("http://{addr_b}/v1"),
+                        key_ref: None,
+                        model: Some("mock-model".to_string()),
+                        context_window: Some(128000),
+                        enabled: true,
+                        sort_order: 1,
+                        meta: "{\"allowPrivateHttp\": true}".to_string(),
+                        created_at: now,
+                        updated_at: now,
+                    },
+                )
+                .expect("insert provider b");
+                for (fid, provider_id, persona_text) in [
+                    (FRIEND_A, PROVIDER, "A的人设"),
+                    (FRIEND_B, "prov-2", "B的人设"),
+                ] {
+                    insert_friend_full(
+                        conn,
+                        &FriendFull {
+                            id: fid.to_string(),
+                            name: format!("朋友{fid}"),
+                            remark: None,
+                            avatar_path: None,
+                            cover_path: None,
+                            signature: None,
+                            gender: None,
+                            age: None,
+                            birthday: None,
+                            region: None,
+                            tags: "[]".to_string(),
+                            group_name: None,
+                            persona: format!(
+                                r#"{{"mode":"structured","fields":{{"description":"{persona_text}"}}}}"#
+                            ),
+                            schedule: "{}".to_string(),
+                            model_binding: Some(
+                                serde_json::json!({ "providerId": provider_id, "model": "mock-model", "contextWindow": 128000 })
+                                    .to_string(),
+                            ),
+                            is_pinned: false,
+                            is_muted: false,
+                            sort_order: 0,
+                            created_at: now,
+                            updated_at: now,
+                        },
+                    )
+                    .expect("insert friend");
+                }
+            }
+            state
+        };
+
+        rt.block_on(async {
+            let mut params_for = |friend_id: &str, base_url: &str, content: &str, message_id: &str| {
+                xuyu_engine::engine::chat_engine::SendParams {
+                    content: content.to_string(),
+                    friend_id: friend_id.to_string(),
+                    message_id: message_id.to_string(),
+                    history: vec![],
+                    persona: Some("人设约束".to_string()),
+                    system_prompt_override: None,
+                    lorebook_context: None,
+                    provider: Some("mock".to_string()),
+                    model: Some("mock-model".to_string()),
+                    api_key: None,
+                    base_url: Some(base_url.to_string()),
+                    quote_content: None,
+                    user_name: None,
+                    max_tokens: 256,
+                    summary_mode: "local".to_string(),
+                    sampling_overrides: None,
+                }
+            };
+            let base_of = |pid: &str| -> String {
+                let db = state.db.lock().expect("db");
+                let row = xuyu_engine::db::ops::get_provider(db.conn(), pid)
+                    .expect("get provider")
+                    .expect("provider exists");
+                row.base_url
+            };
+            let listener_a_url = base_of(PROVIDER);
+            let listener_b_url = base_of("prov-2");
+
+            let params_a = params_for(FRIEND_A, &listener_a_url, "我是A的消息", "m-a");
+            let params_b = params_for(FRIEND_B, &listener_b_url, "我是B的消息", "m-b");
+
+            // 交错起跑：两路生成同时排队（gen_lock 串行执行），断言记忆/情感互不串联。
+            let (lock_a, engine_a) = (state.gen_lock.clone(), state.engine.clone());
+            let task_a = tokio::spawn(async move {
+                let _guard = lock_a.lock().await;
+                let (tx, _rx) = stream_channel();
+                engine_a.send_stream(params_a, tx).await
+            });
+            let (lock_b, engine_b) = (state.gen_lock.clone(), state.engine.clone());
+            let task_b = tokio::spawn(async move {
+                let _guard = lock_b.lock().await;
+                let (tx, _rx) = stream_channel();
+                engine_b.send_stream(params_b, tx).await
+            });
+            task_a.await.expect("join a").expect("gen a ok");
+            task_b.await.expect("join b").expect("gen b ok");
+        });
+
+        let (raw_a, raw_b) = {
+            let memory = &state.engine.memory;
+            let a: Vec<String> =
+                memory.mutate_session(FRIEND_A, |s| s.raw.iter().map(|m| m.c.clone()).collect());
+            let b: Vec<String> =
+                memory.mutate_session(FRIEND_B, |s| s.raw.iter().map(|m| m.c.clone()).collect());
+            (a, b)
+        };
+        assert!(raw_a.iter().any(|t| t.contains("A")), "A 记忆应有自己的消息: {raw_a:?}");
+        assert!(
+            raw_a.iter().all(|t| !t.contains('B') && !t.contains("B的")),
+            "A 的记忆混入了 B 的内容: {raw_a:?}"
+        );
+        assert!(raw_b.iter().any(|t| t.contains("B")), "B 记忆应有自己的消息: {raw_b:?}");
+        assert!(
+            raw_b.iter().all(|t| !t.contains('A') && !t.contains("A的")),
+            "B 的记忆混入了 A 的内容: {raw_b:?}"
+        );
+    }
+
+    // ---- M2 审计⑥：LLM 摘要用量计入汇总（回归）----
+    #[test]
+    fn summary_usage_counts_into_usage_summary() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let state = seed(temp.path(), "http://127.0.0.1:9");
+        let db = state.db.lock().expect("db");
+        let conn = db.conn();
+        let conversation_id = ensure_conversation(conn, FRIEND).expect("conversation");
+        // 主回复一轮（真实 usage 150）。
+        insert_chat_message(
+            conn,
+            &NewChatMessage {
+                id: "msg-1",
+                friend_id: FRIEND,
+                conversation_id: &conversation_id,
+                role: "assistant",
+                content: "回复",
+                status: "done",
+                reply_group_id: Some("g1"),
+                usage_input: Some(100),
+                usage_output: Some(50),
+                usage_total: Some(150),
+                usage_source: Some("api"),
+                model: Some("mock-model"),
+                meta: None,
+                created_at: now_ms(),
+            },
+        )
+        .expect("insert msg");
+        // 摘要记账行（role='summary'，不进聊天列表）。
+        insert_chat_message(
+            conn,
+            &NewChatMessage {
+                id: "msg-sum",
+                friend_id: FRIEND,
+                conversation_id: &conversation_id,
+                role: "system",
+                content: "LLM 摘要调用",
+                status: "done",
+                reply_group_id: None,
+                usage_input: Some(80),
+                usage_output: Some(20),
+                usage_total: Some(100),
+                usage_source: Some("api"),
+                model: Some("mock-model"),
+                meta: Some("{\"kind\":\"summary\"}"),
+                created_at: now_ms(),
+            },
+        )
+        .expect("insert summary row");
+
+        let summary = usage_summary(conn, FRIEND, None).expect("summary");
+        assert_eq!(summary.total_tokens, 250, "摘要用量必须计入月汇总");
+        assert_eq!(summary.input_tokens, 180);
+        assert_eq!(summary.turns, 1, "摘要调用不计入回复轮数");
+
+        let history = list_chat_messages(conn, FRIEND, 10, None).expect("history");
+        assert!(
+            history.iter().all(|r| !r.meta.as_deref().unwrap_or("").contains("summary")),
+            "摘要记账行不得出现在聊天列表"
+        );
+    }
+
     use super::*;
     use crate::state::init_state;
     use xuyu_engine::db::ops::{
@@ -737,7 +1077,8 @@ mod tests {
                     context_window: Some(128000),
                     enabled: true,
                     sort_order: 0,
-                    meta: "{}".to_string(),
+                    // 测试 mock 服务商跑在 127.0.0.1（私网），按审计②口径显式勾选局域网明文。
+                    meta: "{\"allowPrivateHttp\": true}".to_string(),
                     created_at: now,
                     updated_at: now,
                 },

@@ -23,10 +23,27 @@ impl SqliteMemoryStore {
         Self { db }
     }
 
+    /// 粗略 token 估算（M2 审计⑤修正口径）：中文约 1 字 1 token，非 CJK 约 4 字符 1 token。
+    /// 原 chars/2 对中文低估一半。仅用于无真实 usage 的摘要行参考值。
     fn est_tokens(text: &str) -> i64 {
-        let n = text.chars().count() / 2;
-        let n = if n == 0 { 1 } else { n };
-        n as i64
+        let mut cjk = 0i64;
+        let mut other = 0i64;
+        for ch in text.chars() {
+            if ch.is_whitespace() {
+                continue;
+            }
+            if (ch as u32) >= 0x2e80 {
+                cjk += 1;
+            } else {
+                other += 1;
+            }
+        }
+        let n = cjk + (other + 3) / 4;
+        if n == 0 {
+            1
+        } else {
+            n
+        }
     }
 
     fn load_session_inner(&self, friend_id: &str) -> Result<SessionMemory> {
@@ -84,6 +101,7 @@ impl SqliteMemoryStore {
                 lu: last_used,
                 state: String::new(),
                 method: String::new(),
+                tokens: None,
             });
         }
 
@@ -98,7 +116,7 @@ impl SqliteMemoryStore {
                 row.get::<_, String>(1)?,
                 row.get::<_, i64>(2)?,
                 row.get::<_, i64>(3)?,
-                row.get::<_, i64>(4)?,
+                row.get::<_, Option<i64>>(4)?,
                 row.get::<_, i64>(5)?,
                 row.get::<_, String>(6)?,
                 row.get::<_, f64>(7)?,
@@ -112,7 +130,7 @@ impl SqliteMemoryStore {
             ))
         })?;
         for row in rows {
-            let (content, method, from, to, _token_count, seq, src_json, weight, use_count, layer, last_turn, importance, last_used, state, created_at) = row?;
+            let (content, method, from, to, token_count, seq, src_json, weight, use_count, layer, last_turn, importance, last_used, state, created_at) = row?;
             let tau = layer as u8;
             sess.sum.push(Entry {
                 c: content,
@@ -131,6 +149,7 @@ impl SqliteMemoryStore {
                 lu: last_used,
                 state,
                 method,
+                tokens: token_count,
             });
         }
 
@@ -177,7 +196,13 @@ impl SqliteMemoryStore {
                         if entry.method.is_empty() { "local" } else { entry.method.as_str() },
                         entry.from,
                         entry.to,
-                        Self::est_tokens(&entry.c),
+                        // M2 审计⑥：llm 摘要只认真实 usage（未返回 → NULL 落库不估算）；
+                        // 本地抽取摘要无 API 调用，保留粗略估算作为参考值。
+                        if entry.method == "llm" {
+                            entry.tokens
+                        } else {
+                            entry.tokens.or(Some(Self::est_tokens(&entry.c)))
+                        },
                         entry.ts,
                         now,
                         entry.seq as i64,
