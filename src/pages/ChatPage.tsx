@@ -286,6 +286,8 @@ export function ChatPage({
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [usageOpen, setUsageOpen] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  // 审计⑫：未绑模型引导跳转绑定页（非仅 toast）
+  const [bindGuide, setBindGuide] = useState(false);
   const [showThinkingOn, setShowThinkingOn] = useState(true);
   const [compressing, setCompressing] = useState(false);
   const [compressResult, setCompressResult] = useState<CompressResult | null>(null);
@@ -432,7 +434,8 @@ export function ChatPage({
   // ---- 发送（审计①：未绑模型三处守卫） ----
   const guardBound = (): boolean => {
     if (init && !init.bound) {
-      showToast("尚未绑定模型，请到资料页绑定后重试");
+      // 审计⑫：非仅 toast，弹引导并可直达绑定页（P06 朋友详情）
+      setBindGuide(true);
       return false;
     }
     return true;
@@ -977,6 +980,30 @@ export function ChatPage({
         </div>
       ) : null}
 
+      {bindGuide ? (
+        <div className="sheet-mask" data-testid="chat-bind-guide" onClick={() => setBindGuide(false)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <h2 className="sheet__title">尚未绑定模型</h2>
+            <p className="form-error">这位朋友还没有绑定模型服务，绑定后才能发送消息。</p>
+            <div className="form-actions">
+              <button type="button" className="ghost-button" onClick={() => setBindGuide(false)}>
+                稍后
+              </button>
+              <button
+                type="button"
+                className="primary-button"
+                data-testid="chat-bind-guide-go"
+                onClick={() => {
+                  setBindGuide(false);
+                  navigate(`/friend/${friendId}`);
+                }}
+              >
+                去绑定
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
       {toast ? (
         <div className="toast" role="status" data-testid="chat-toast">
           {toast}

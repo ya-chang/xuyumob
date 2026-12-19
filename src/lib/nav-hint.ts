@@ -5,6 +5,8 @@ export const navHint: {
   chatAnchor?: string;
   /** P01/P02「导入角色卡」入口：NewFriendPage 挂载时直接展开导入面板 */
   friendPageTab?: "import";
+  /** P06「聊天背景」行：进入 P10 时定位到该朋友的单独聊天背景设置 */
+  appearanceFriend?: string;
 } = {};
 
 export function takeChatAnchor(): string | undefined {

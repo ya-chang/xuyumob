@@ -572,5 +572,5 @@
 /* M3 审计⑪：动态 Tab 新动态红点 */
 .tabbar__dot {
   position: absolute; top: 2px; right: -2px; width: 8px; height: 8px;
-  border-radius: 50%; background: #e5484d; border: 1.5px solid var(--bg, #fff);
+  border-radius: 50%; background: var(--color-danger); border: 1.5px solid var(--color-bg);
 }

@@ -27,6 +27,8 @@ interface Draft {
   apiKey: string;
   clearKey: boolean;
   allowPrivateHttp: boolean;
+  /** 「已保存」徽标以真实 keyStatus 为准（M3 审计⑫），非 draft 局部状态 */
+  keyExists: boolean;
 }
 
 function emptyDraft(): Draft {
@@ -40,6 +42,7 @@ function emptyDraft(): Draft {
     apiKey: "",
     clearKey: false,
     allowPrivateHttp: false,
+    keyExists: false,
   };
 }
 
@@ -66,6 +69,7 @@ function draftFromProvider(p: ProviderView): Draft {
     apiKey: "",
     clearKey: false,
     allowPrivateHttp: p.allowPrivateHttp,
+    keyExists: p.keyStatus.exists,
   };
 }
 
@@ -154,6 +158,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
     setDraftPicking(false);
     setProbe(null);
     setSaveError(null);
+    setKeyVisible(false); // 审计⑫：Key 显隐状态不跨 draft 残留
   };
 
   const startEdit = (p: ProviderView) => {
@@ -161,6 +166,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
     setSaveError(null);
     setDraftPicking(false);
     setDraft(draftFromProvider(p));
+    setKeyVisible(false); // 审计⑫：Key 显隐状态不跨 draft 残留
   };
 
   const runProbe = async () => {
@@ -210,6 +216,12 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
   const save = async () => {
     if (!draft) return;
     setSaveError(null);
+    // 审计⑫：删后不复活——保存前校验编辑对象仍存在，写回已删对象被拒绝。
+    if (draft.id && !providers.some((p) => p.id === draft.id)) {
+      setSaveError("该服务商已被删除，未保存修改");
+      setDraft(null);
+      return;
+    }
     const name = draft.name.trim();
     if (!name) {
       setSaveError("请填写服务商名称");
@@ -257,6 +269,8 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
     } catch {
       /* 重复删除忽略 */
     }
+    // 审计⑫：删除后关闭该对象的编辑器，防止旧草稿保存「复活」已删服务商
+    setDraft((d) => (d && d.id === deleting.id ? null : d));
     setDeleting(null);
     setDeleteTargets(null);
     await reload();
@@ -518,7 +532,8 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
                 {draft.id ? (
                   <>
                     <span className="key-masked-badge" data-testid="p12-key-masked">
-                      {draft.clearKey ? "将清除" : "已保存 ••••"}
+                      {/* 审计⑫：徽标以真实 keyStatus 为准 */}
+                      {draft.clearKey ? "将清除" : draft.keyExists ? "已保存 ••••" : "未设置 Key"}
                     </span>
                     <button
                       type="button"

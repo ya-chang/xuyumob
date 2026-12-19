@@ -13,6 +13,8 @@ import {
   type RelationStats,
 } from "../lib/api";
 import { goBack, navigate, type TabKey } from "../lib/router";
+import { navHint } from "../lib/nav-hint";
+import { isAwake } from "../lib/presence";
 
 type LoadState = "loading" | "ready" | "error";
 
@@ -150,7 +152,16 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
 
   return (
     <section className="secondary-page" data-testid="secondary-P06" data-page-id="P06">
-      <PageHeader title="朋友详情" onBack={() => goBack(parentTab)} testId="secondary-header-P06" />
+      <PageHeader
+        title="朋友详情"
+        onBack={() => goBack(parentTab)}
+        testId="secondary-header-P06"
+        right={
+          <button type="button" className="icon-button" aria-label="更多" data-testid="p06-more" onClick={() => setMenuOpen(true)}>
+            <Icon name="more-horizontal" size={22} />
+          </button>
+        }
+      />
       <div className="page-scroll" data-testid="secondary-scroll-P06">
         {state === "loading" ? (
           <div className="skeleton-list" data-testid="p06-loading">
@@ -187,6 +198,15 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                   </span>
                 )}
                 <h2 className="detail-cover__name" data-testid="p06-name">{view.full.name}</h2>
+                {/* E1A 头部作息状态（M3 审计⑫）：清醒/休息由人设作息推导，非真人在线 */}
+                <p className="detail-cover__status" data-testid="p06-status">
+                  <span
+                    className={`status-dot ${
+                      isAwake({ wakeStart: view.full.schedule.start, wakeEnd: view.full.schedule.end }) ? "status-dot--ok" : ""
+                    }`}
+                  />
+                  {isAwake({ wakeStart: view.full.schedule.start, wakeEnd: view.full.schedule.end }) ? "清醒" : "休息"}
+                </p>
                 <p className="detail-cover__sign" data-testid="p06-signature">
                   {view.full.signature || "（还没有签名）"}
                 </p>
@@ -294,6 +314,19 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                   }}
                 />
               </label>
+              {/* 聊天背景行（M3 审计⑫）：与 P10 主题外观联动（全局 + 每位朋友单独） */}
+              <button
+                type="button"
+                className="switch-row switch-row--link"
+                data-testid="p06-chat-bg"
+                onClick={() => {
+                  navHint.appearanceFriend = friendId;
+                  navigate("/appearance");
+                }}
+              >
+                <span>聊天背景</span>
+                <Icon name="chevron-right" size={18} className="entry-row__chevron" />
+              </button>
             </div>
 
             {/* 专属模型（M2-B） */}

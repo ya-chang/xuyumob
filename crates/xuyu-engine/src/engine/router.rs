@@ -198,8 +198,13 @@ pub async fn chat_stream(
     if !response.status().is_success() {
         let status = response.status();
         let text = response.text().await.unwrap_or_default();
-        // 降级重试一次：不认 stream_options 的服务商会 4xx 拒绝整个请求。
-        if status.is_client_error() {
+        // 降级重试一次（M3 审计⑫收窄）：只对参数类 400（如不认 stream_options）降级；
+        // 401 鉴权 / 429 限流 / 上下文过长一律不重试，避免放大错误与重复请求。
+        let lower = text.to_ascii_lowercase();
+        let context_too_long = lower.contains("context_length")
+            || lower.contains("context length")
+            || lower.contains("too many tokens");
+        if status.as_u16() == 400 && !context_too_long {
             response = send_once(request_body_no_stream_options(request, true))?
                 .await
                 .map_err(|error| format!("API 调用失败: {}", error))?;

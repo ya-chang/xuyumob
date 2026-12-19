@@ -1278,15 +1278,15 @@ const ME_ENTRIES: ReadonlyArray<{
   pageId: string;
   title: string;
   icon: "palette" | "puzzle" | "server" | "database" | "settings" | "info" | "image" | "user";
+  /** 里程碑标注：未实现的占位页标注所属里程碑（M3 审计⑫）；本轮实现的不标注 */
+  badge?: string;
 }> = [
   { path: "/appearance", pageId: "P10", title: "主题外观", icon: "palette" },
   { path: "/plugins", pageId: "P11", title: "插件中心", icon: "puzzle" },
   { path: "/model-service", pageId: "P12", title: "模型服务", icon: "server" },
-  { path: "/backup", pageId: "P13", title: "数据备份", icon: "database" },
+  { path: "/backup", pageId: "P13", title: "数据备份", icon: "database", badge: "M4" },
   { path: "/settings", pageId: "P14", title: "设置", icon: "settings" },
   { path: "/about", pageId: "P15", title: "关于", icon: "info" },
-  { path: "/moment-list/me", pageId: "P03M", title: "我的动态", icon: "image" },
-  { path: "/me-edit", pageId: "P04E", title: "编辑资料", icon: "user" },
 ];
 
 function MeTab() {
@@ -1361,6 +1361,21 @@ function MeTab() {
           )}
         </section>
 
+        {/* J2B：我的动态只有入口行，无缩略图（M3 审计⑫） */}
+        <button
+          type="button"
+          className="provider-row"
+          data-testid="me-moments-entry"
+          onClick={() => navigate("/moment-list/me")}
+        >
+          <Icon name="image" size={20} />
+          <span className="provider-row__text">
+            <span className="provider-row__name">我的动态</span>
+            <span className="provider-row__meta">看我发布的全部动态</span>
+          </span>
+          <Icon name="chevron-right" size={18} className="entry-row__chevron" />
+        </button>
+
         <div className="entry-grid" data-testid="me-entry-grid">
           {ME_ENTRIES.map((e) => (
             <button
@@ -1372,6 +1387,7 @@ function MeTab() {
             >
               <Icon name={e.icon} size={22} />
               <span>{e.title}</span>
+              {e.badge ? <em className="entry-grid__badge">{e.badge}</em> : null}
             </button>
           ))}
         </div>

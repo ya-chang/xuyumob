@@ -535,8 +535,10 @@ pub struct CompressResult {
 
 /// V3A-1 立即压缩：触发 NMAFC 梦境整理（区间合并/语义合并/晋升/清理），
 /// 减少注入的摘要与记忆条目；不删任何消息原文。
+/// M3 审计⑫：与生成同持全局生成锁，避免与流式生成并发触碰共享 Memory 状态。
 #[tauri::command]
-pub fn chat_compress(state: State<'_, AppState>, friend_id: String) -> Result<CompressResult, String> {
+pub async fn chat_compress(state: State<'_, AppState>, friend_id: String) -> Result<CompressResult, String> {
+    let _gen_guard = state.gen_lock.lock().await;
     let report = state.engine.memory.dream_report(&friend_id);
     Ok(CompressResult {
         merged: report.merged,

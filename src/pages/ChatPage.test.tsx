@@ -90,13 +90,14 @@ describe("ChatPage", () => {
     vi.clearAllMocks();
   });
 
-  it("上下文条展示估算 Token 与窗口（审计⑩：口径标注）", async () => {
+  it("上下文条：首轮显示「发送后显示」，窗口口径标注（审计⑦：真实 usage 口径）", async () => {
     render(<ChatPage parentTab="messages" friendId="f1" />);
     await waitFor(() => expect(screen.getByTestId("chat-context-bar")).toBeTruthy());
     const bar = screen.getByTestId("chat-context-bar");
     expect(bar.textContent).toContain("上下文");
-    expect(bar.textContent).toContain("128000");
-    expect(bar.textContent).toContain("粗略估算");
+    // 审计⑦：占用=上一轮真实 usage 输入 Token，首轮无数据明示「发送后显示」，不做本地估算
+    expect(bar.textContent).toContain("发送后显示");
+    expect(bar.textContent).not.toContain("粗略估算");
   });
 
   it("发送走 chat_send，停止按钮在生成中出现", async () => {

@@ -1,9 +1,9 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { PageHeader } from "../components/ShellParts";
 import { socialApi, type MeProfile } from "../lib/api";
 import { compressImage } from "../lib/image";
-import { goBack } from "../lib/router";
+import { forceLeave, goBack, setLeaveGuard, type LeaveIntent } from "../lib/router";
 import { Avatar } from "./TabPages";
 import "../styles/social.css";
 
@@ -12,15 +12,34 @@ export function MeEditPage(): ReactElement {
   const [profile, setProfile] = useState<MeProfile>({ name: "我", avatar: null, signature: "" });
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
+  // M3 审计⑫：未保存返回三选一守卫（保存并退出 / 不保存退出 / 继续编辑）
+  const baseline = useRef<MeProfile | null>(null);
+  const [confirmLeave, setConfirmLeave] = useState<LeaveIntent | null>(null);
+  const dirty =
+    baseline.current != null &&
+    (profile.name !== baseline.current.name ||
+      profile.avatar !== baseline.current.avatar ||
+      profile.signature !== baseline.current.signature);
 
   useEffect(() => {
     void socialApi
       .meProfileGet()
       .then((p) => {
-        if (p) setProfile(p);
+        const next = p ?? { name: "我", avatar: null, signature: "" };
+        baseline.current = next;
+        setProfile(next);
       })
       .catch(() => undefined);
   }, []);
+
+  useEffect(() => {
+    setLeaveGuard((intent) => {
+      if (!dirty) return true;
+      setConfirmLeave(intent);
+      return false;
+    });
+    return () => setLeaveGuard(null);
+  }, [dirty]);
 
   const pickAvatar = async (file: File | null) => {
     if (!file) return;
@@ -28,19 +47,19 @@ export function MeEditPage(): ReactElement {
     if (full) setProfile((p) => ({ ...p, avatar: full }));
   };
 
-  const save = async () => {
-    if (saving) return;
+  const save = async (): Promise<boolean> => {
+    if (saving) return false;
     if (!profile.name.trim()) {
       setToast("名字不能为空");
-      return;
+      return false;
     }
     setSaving(true);
     try {
       await socialApi.meProfileSet({ ...profile, name: profile.name.trim() });
-      setToast("已保存");
-      setTimeout(() => goBack("me"), 400);
+      return true;
     } catch (e) {
       setToast(String(e));
+      return false;
     } finally {
       setSaving(false);
     }
@@ -57,7 +76,12 @@ export function MeEditPage(): ReactElement {
             type="button"
             className="send-button"
             disabled={saving}
-            onClick={() => void save()}
+            onClick={async () => {
+              if (await save()) {
+                setToast("已保存");
+                setTimeout(() => forceLeave({ kind: "back" }), 400);
+              }
+            }}
             data-testid="me-edit-save"
           >
             {saving ? "保存中…" : "保存"}
@@ -106,6 +130,51 @@ export function MeEditPage(): ReactElement {
       {toast ? (
         <div className="toast" role="status" data-testid="me-edit-toast">
           {toast}
+        </div>
+      ) : null}
+
+      {confirmLeave ? (
+        // 审计⑫：未保存返回三选一（保存并退出 / 不保存退出 / 继续编辑）
+        <div className="sheet-mask" data-testid="me-edit-leave-dialog" onClick={() => setConfirmLeave(null)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <h2 className="sheet__title">资料还没保存</h2>
+            <div className="leave-actions">
+              <button
+                type="button"
+                className="ghost-button"
+                onClick={() => setConfirmLeave(null)}
+              >
+                继续编辑
+              </button>
+              <button
+                type="button"
+                className="danger-button"
+                data-testid="me-edit-leave-discard"
+                onClick={() => {
+                  const intent = confirmLeave;
+                  setConfirmLeave(null);
+                  forceLeave(intent);
+                }}
+              >
+                不保存退出
+              </button>
+              <button
+                type="button"
+                className="primary-button"
+                data-testid="me-edit-leave-save"
+                onClick={async () => {
+                  const intent = confirmLeave;
+                  if (await save()) {
+                    setConfirmLeave(null);
+                    setToast("已保存");
+                    forceLeave(intent);
+                  }
+                }}
+              >
+                保存并退出
+              </button>
+            </div>
+          </div>
         </div>
       ) : null}
     </section>
