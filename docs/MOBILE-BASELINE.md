@@ -1,7 +1,7 @@
 # 絮语 Xuyu 安卓移动端 · M0 基线台账（MOBILE-BASELINE）
 
 > 口径对齐桌面端 `docs/EVIDENCE.md`：**只写实测数字，不夸大、不外推；未实测的项目明确标注「未实测」并给出复测脚本**。
-> 版本：1.0.0（versionCode 1000002，经 1000000→1000001→1000002 递增）· M0 构建 2026-12-18 / M2 构建 2026-12-19 · Windows 11 x64 构建机 + Tauri 2.13 / Rust 1.100 / AGP 9.5.2 / NDK 27.2。
+> 版本：1.0.0（versionCode 1000003，经 1000000→1000001→1000002→1000003 递增）· M0 构建 2026-12-18 / M2 构建 2026-12-19 / M3 构建 2026-12-19 · Windows 11 x64 构建机 + Tauri 2.13 / Rust 1.100 / AGP 9.5.2 / NDK 27.2。
 
 ## 一、安装包体积（实测）
 
@@ -104,3 +104,32 @@ M2 UI 审计（无头 Chrome + 构造 mock 数据，非业务实测数据）：`
 - versionName 1.0.0（首发版本），versionCode 1000001（`version.mjs bump` 递增一次），`version.mjs check` 同步通过。
 - 真机项（冷启动/内存/真机布局/键盘 IME）沿用「未实测」口径：当前构建机无设备连接（`adb devices` 为空），复测脚本 `scripts/measure-startup.ps1`；布局三档为无头 Chrome 实测（`docs/evidence/screens/m1-p05|p07|p12-{360,390,412}.png`）。
 - 桌面端 moli-min 全程只读，零改动。
+
+## 九、M3 实测（2026-12-19，versionCode 1000003）
+
+### 9.1 安装包（实测，`dist/android/build-m3-final.log` + aapt2/apksigner）
+
+| 包 | 体积 | 签名 | 前端资源 |
+|---|---|---|---|
+| `xuyu-1.0.0-arm64-release.apk` | **5.98 MB**（门禁 ≤20MB 通过） | v3 scheme ✓，指纹 `1316d13f…36c6f98` | `assets/index.html ✓, js/css 3 个 ✓` |
+| `xuyu-1.0.0-universal-release.apk` | **12.79 MB** | v3 scheme ✓，同指纹 | 同上 ✓ |
+
+- `aapt2 dump badging`：`versionCode='1000003' versionName='1.0.0'`，无 `application-debuggable`；权限仅 INTERNET + DYNAMIC_RECEIVER（M3 未新增权限）。
+- **P0 白屏修复出包验证**：APK 内嵌前端资源（构建日志 51/80 行两包校验通过），不再引用 devUrl；断网/无 dev server 可加载（真机打开复核未实测，步骤同第二节）。
+- 签名指纹定案（M3 审计②）：真值 `1316D13F…36C6F98`（keystore 与两代 APK 实测一致）；历史台账 `90BA7AB7…` 为誊抄误记，已统一更正；覆盖升级影响=无。tmp 误提交文件含密码字段，已换 keystore storepass（新密码仅存仓库外 keystore.properties）。
+
+### 9.2 测试（M3 实测 2026-12-19）
+
+| 测试集 | 命令 | 结果 |
+|---|---|---|
+| xuyu-engine（lib+db+friend+keystore+chara+social+plugin） | `cargo test -p xuyu-engine` | **75 passed**（38+5+11+3+6+5+7；新增 plugin_tests 5 例：包校验/zip-slip/主题变量白名单/提示词 scope/坏包回滚） |
+| Tauri 壳（state/keystore/social bridge） | `cargo test -p xuyumob --lib` | **14 passed**（注：Windows 宿主 cdylib 链接触发 PE 导出符号上限，测试用 --lib 目标；Android ELF 不受影响） |
+| 前端（Vitest） | `npm test` | **50 passed**（App 7 + FriendPages 8 + ProviderPage 6 + router 14 + ChatPage 7 + FriendDetailPage 1 + M3Pages 7） |
+
+### 9.3 M3 UI 审计（无头 Chrome + 构造 mock，非业务实测数据）
+
+`node scripts/ui-audit-m3.mjs` → `docs/evidence/ui-audit-m3.json` **passed=true**：P10/P11/P14/P15 × 360/390/412 三档 + 390 深色档（16 张截图 `docs/evidence/screens/m3-*.png`），无横向滚动、无元素越界、触控目标全部 ≥44px（M3 新控件初版违规已修正）、每页 h1=1、控制台报错 0；交互流断言通过：P10 深色切换/强调色持久化/恢复默认、P11 详情先看权限+安装入口在详情内、P14 清空勾选前禁确认。深色对比度 4.5:1 未做工具化逐对测量（截图人工检视），列 M4。
+
+### 9.4 真机补测口径（沿用「未实测」，`adb devices` 为空）
+
+覆盖升级 1000002→1000003、冷启动 3 次中位（`scripts/measure-startup.ps1`）、内存、系统返回/侧滑、IME、完整闭环（绑模型多轮聊天+发带图动态+装主题包/表情包）——步骤见上文第二节与脚本；应用锁指纹待 M4 接通后测。Token 基准继续标注构造估算口径（无真实 Key）。
