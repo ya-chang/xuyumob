@@ -1,9 +1,88 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import App from "./App";
+import { api } from "./lib/api";
 import { SECONDARY_ROUTES, initRouter, resetRouterForTests } from "./lib/router";
+
+// jsdom 无 Tauri 运行时：统一 mock 业务 API，避免组件 useEffect 里的真实 invoke 造成未处理拒绝。
+vi.mock("./lib/api", () => {
+  const ok = (value: unknown) => vi.fn(() => Promise.resolve(value));
+  return {
+    onChatEvent: () => Promise.resolve(() => undefined),
+    roughTokens: (s: string) => Math.ceil(s.length / 2),
+    SETTING_KEYS: {
+      maxOutputTokens: "chat.max_output_tokens",
+      dailyWarnTokens: "budget.daily_warn_tokens",
+      compressPct: "memory.compress_pct",
+      summaryMode: "memory.summary_mode",
+    },
+    DEFAULT_BUDGET: {
+      maxOutputTokens: "1024",
+      dailyWarnTokens: "200000",
+      compressPct: "70",
+      summaryMode: "auto",
+    },
+    api: {
+      friendList: ok([]),
+      friendGet: ok(null),
+      friendDelete: ok(undefined),
+      providerList: ok([]),
+      providerTest: ok({ ok: true, models: [] }),
+      friendBindModel: ok(undefined),
+      settingSet: ok(undefined),
+      settingGet: ok(null),
+    },
+    socialApi: {
+      conversationList: ok([]),
+      conversationSetFlags: ok(undefined),
+      conversationMarkRead: ok(undefined),
+      conversationSetDraft: ok(undefined),
+      conversationClear: ok(undefined),
+      searchAll: ok({ friends: [], messages: [] }),
+      messageFriend: ok(null),
+      momentList: ok([]),
+      momentGet: ok(null),
+      momentSave: ok(undefined),
+      momentDelete: ok(undefined),
+      momentCount: ok(0),
+      relationStats: ok(null),
+      globalStats: ok(null),
+      meProfileGet: ok(null),
+      meProfileSet: ok(undefined),
+    },
+    chatApi: {
+      init: ok({
+        friendId: "f1",
+        name: "小雨",
+        avatar: null,
+        wakeStart: "23:00",
+        wakeEnd: "07:00",
+        bound: true,
+        model: "mock-model",
+        contextWindow: 128000,
+        maxOutputTokens: 1024,
+        summaryMode: "local",
+        showTokenUsage: true,
+        showThinking: false,
+        greeting: null,
+        generating: false,
+        usage: {
+          session: { inputTokens: 0, outputTokens: 0, totalTokens: 0, turns: 0 },
+          last7Days: { inputTokens: 0, outputTokens: 0, totalTokens: 0, turns: 0 },
+          last30Days: { inputTokens: 0, outputTokens: 0, totalTokens: 0, turns: 0 },
+        },
+      }),
+      messages: ok([]),
+      send: ok(undefined),
+      stop: ok(undefined),
+      retry: ok(undefined),
+      compress: ok({ merged: 0, pruned: 0, promoted: 0, summariesBefore: 0, summariesAfter: 0 }),
+      deleteMessage: ok(true),
+    },
+  };
+});
 
 function boot(locationPath = "/"): void {
   resetRouterForTests();
@@ -58,11 +137,13 @@ describe("移动壳骨架（M0）", () => {
     expect(panels.filter((p) => p.getAttribute("aria-hidden") !== "true")).toHaveLength(1);
   });
 
-  it("所有二级页占位可进入：无底栏、标题唯一、页内返回回到原 Tab", async () => {
+  it("M3/M4 占位二级页可进入：无底栏、标题唯一、页内返回回到原 Tab", async () => {
     boot();
     fireEvent.click(screen.getByTestId("tab-me"));
     for (const route of SECONDARY_ROUTES) {
       if (route.parentTab !== "me") continue;
+      // P12 是 M1 真实现（ProviderPage 保留 secondary-P12 根 testid）；其余占位页逐个走查。
+      if (!["P10", "P11", "P12", "P13", "P14", "P15"].includes(route.pageId)) continue;
       const entry = screen.getByTestId(`entry-${route.pageId.toLowerCase()}`);
       fireEvent.click(entry);
       expect(screen.getByTestId(`secondary-${route.pageId}`)).toBeInTheDocument();
@@ -76,17 +157,30 @@ describe("移动壳骨架（M0）", () => {
     }
   });
 
-  it("一级页入口进入 P05 聊天页并保留输入栏", () => {
+  it("一级页入口进入 P05 聊天页并保留输入栏", async () => {
+    vi.mocked(api.friendList).mockResolvedValue([
+      {
+        id: "f1",
+        name: "小雨",
+        avatar: null,
+        signature: null,
+        groupName: null,
+        wakeStart: "07:00",
+        wakeEnd: "23:00",
+        modelBound: true,
+      },
+    ]);
     boot();
-    fireEvent.click(screen.getByTestId("entry-chat"));
-    expect(screen.getByTestId("chat-page")).toBeInTheDocument();
-    expect(screen.getByTestId("chat-input")).toBeInTheDocument();
+    fireEvent.click(screen.getByTestId("tab-contacts"));
+    fireEvent.click(await screen.findByTestId("contacts-friend-f1"));
+    expect(await screen.findByTestId("page-chat")).toBeInTheDocument();
+    expect(await screen.findByTestId("chat-input")).toBeInTheDocument();
     expect(screen.queryByTestId("tabbar")).not.toBeInTheDocument();
   });
 
   it("聚焦输入框时键盘状态打开（底栏据此隐藏），失焦后恢复", async () => {
     boot();
-    const input = screen.getByTestId("keyboard-probe-input");
+    const input = screen.getByTestId("messages-search-input");
     fireEvent.focusIn(input);
     expect(document.documentElement.dataset.keyboard).toBe("open");
     fireEvent.focusOut(input);

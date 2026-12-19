@@ -1,503 +1,900 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { ReactElement, ReactNode } from "react";
 import { Icon } from "../components/Icon";
 import {
   chatApi,
   onChatEvent,
+  socialApi,
+  roughTokens,
   type ChatFinishedEvent,
   type ChatInitView,
   type ChatMessageRow,
   type ChatStreamEvent,
+  type CompressResult,
 } from "../lib/api";
-import { goBack, navigate, type TabKey } from "../lib/router";
+import { goBack, navigate, useNav } from "../lib/router";
+import { isAwake } from "../lib/presence";
 import "../styles/chat.css";
 
-interface ChatPageProps {
-  parentTab: TabKey;
-  friendId: string;
+// ---------------------------------------------------------------------------
+// 小工具
+// ---------------------------------------------------------------------------
+
+const EMOTIONS = [
+  "😀", "😄", "😁", "😊", "🥰", "😍", "😘", "😜", "🤔", "😅",
+  "😭", "😢", "😡", "😱", "🥳", "😴", "🤗", "🤭", "🫠", "😇",
+  "❤️", "💔", "👍", "👎", "✨", "🔥", "🎉", "🌹", "🌙", "☕",
+];
+
+function fmtTime(ms: number): string {
+  const d = new Date(ms);
+  const now = new Date();
+  const sameDay = d.toDateString() === now.toDateString();
+  const hh = String(d.getHours()).padStart(2, "0");
+  const mm = String(d.getMinutes()).padStart(2, "0");
+  if (sameDay) return `${hh}:${mm}`;
+  return `${d.getMonth() + 1}月${d.getDate()}日 ${hh}:${mm}`;
 }
 
-interface TransientMessage {
-  id: string;
-  role: string;
-  content: string;
-  status: string;
-  replyGroupId: string | null;
-  usageInput: number | null;
-  usageOutput: number | null;
-  usageTotal: number | null;
-  usageSource: string | null;
-  model: string | null;
-  meta: string | null;
-  createdAt: number;
-  reasoning?: string;
-  streaming?: boolean;
+/** 轻量富文本：``` 代码块 / 行内 `code` / **粗体** / 换行（审计⑩ Markdown 轻支持）。 */
+function renderRich(text: string): ReactNode[] {
+  const nodes: ReactNode[] = [];
+  const segments = text.split(/```/);
+  segments.forEach((seg, i) => {
+    if (i % 2 === 1) {
+      nodes.push(
+        <pre className="msg-code" key={`code-${i}`}>
+          <code>{seg.replace(/^\w*\n/, "")}</code>
+        </pre>,
+      );
+      return;
+    }
+    seg.split("\n").forEach((line, j) => {
+      const parts: ReactNode[] = [];
+      let rest = line;
+      let key = 0;
+      while (rest.length > 0) {
+        const m = rest.match(/\*\*([^*]+)\*\*|`([^`]+)`/);
+        if (!m || m.index == null) {
+          parts.push(rest);
+          break;
+        }
+        if (m.index > 0) parts.push(rest.slice(0, m.index));
+        if (m[1] != null) parts.push(<strong key={key++}>{m[1]}</strong>);
+        else parts.push(<code className="msg-inline-code" key={key++}>{m[2]}</code>);
+        rest = rest.slice(m.index + m[0].length);
+      }
+      nodes.push(
+        <span className="msg-line" key={`t-${i}-${j}`}>
+          {parts}
+          {j < seg.split("\n").length - 1 ? <br /> : null}
+        </span>,
+      );
+    });
+  });
+  return nodes;
 }
 
-function toTransient(row: ChatMessageRow): TransientMessage {
-  return { ...row };
-}
-
-function errorText(kind: string | null | undefined): string {
-  switch (kind) {
-    case "auth":
-      return "认证失败：请到「模型服务」检查 Key";
-    case "rateLimited":
-      return "触发限流：请稍后重试";
-    case "timeout":
-      return "请求超时：请检查网络后重试";
-    case "contextTooLong":
-      return "上下文过长：请点「立即压缩」或删减较早消息";
-    case "address":
-      return "无法连接服务商：请检查网络或 baseUrl";
-    default:
-      return "生成失败";
-  }
-}
-
-function isResting(schedule: { start?: string; end?: string } | null): boolean {
+function speak(text: string): boolean {
   try {
-    const parsed = schedule ?? {};
-    const start = parsed.start;
-    const end = parsed.end;
-    if (!start || !end) return false;
-    const now = new Date();
-    const minutes = now.getHours() * 60 + now.getMinutes();
-    const [sh, sm] = start.split(":").map(Number);
-    const [eh, em] = end.split(":").map(Number);
-    const s = sh * 60 + sm;
-    const e = eh * 60 + em;
-    return s <= e ? minutes >= s && minutes < e : minutes >= s || minutes < e;
+    const synth = (globalThis as unknown as { speechSynthesis?: SpeechSynthesis }).speechSynthesis;
+    if (!synth) return false;
+    synth.cancel();
+    const u = new SpeechSynthesisUtterance(text);
+    u.lang = "zh-CN";
+    synth.speak(u);
+    return true;
   } catch {
     return false;
   }
 }
 
-const ERROR_KIND_LABEL: Record<string, string> = {
-  auth: "auth",
-  rateLimited: "rateLimited",
-  timeout: "timeout",
-  contextTooLong: "contextTooLong",
-  address: "address",
-};
+interface Bubble {
+  row: ChatMessageRow;
+  chunks: string[];
+  thinking: string | null;
+  friendAvatar?: string | null;
+}
 
-export function ChatPage({ parentTab, friendId }: ChatPageProps) {
+function toBubble(row: ChatMessageRow): Bubble {
+  let thinking: string | null = null;
+  try {
+    const meta = row.meta ? (JSON.parse(row.meta) as { thinking?: string }) : null;
+    thinking = meta?.thinking ?? null;
+  } catch {
+    thinking = null;
+  }
+  return { row, chunks: [row.content], thinking };
+}
+
+// ---------------------------------------------------------------------------
+// 消息气泡
+// ---------------------------------------------------------------------------
+
+function MessageBubble({
+  bubble,
+  showThinking,
+  onLongPress,
+  onRetry,
+}: {
+  bubble: Bubble;
+  showThinking: boolean;
+  onLongPress: (row: ChatMessageRow) => void;
+  onRetry: (row: ChatMessageRow) => void;
+}): ReactElement {
+  const { row } = bubble;
+  const mine = row.role === "user";
+  const [thinkOpen, setThinkOpen] = useState(false);
+  const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  return (
+    <div
+      className={`msg-row ${mine ? "msg-row--mine" : "msg-row--friend"}`}
+      data-testid={`msg-${row.id}`}
+      onPointerDown={() => {
+        pressTimer.current = setTimeout(() => onLongPress(row), 500);
+      }}
+      onPointerUp={() => {
+        if (pressTimer.current) clearTimeout(pressTimer.current);
+      }}
+      onPointerLeave={() => {
+        if (pressTimer.current) clearTimeout(pressTimer.current);
+      }}
+      onContextMenu={(e) => {
+        e.preventDefault();
+        onLongPress(row);
+      }}
+    >
+      {!mine ? (
+        bubble.friendAvatar ? (
+          <img src={bubble.friendAvatar} alt="" className="msg-avatar" />
+        ) : (
+          <span className="msg-avatar msg-avatar--placeholder" aria-hidden="true">
+            <Icon name="user" size={16} />
+          </span>
+        )
+      ) : null}
+      <div className="msg-bubble-wrap">
+        {bubble.thinking && showThinking ? (
+          <div className="msg-thinking" data-testid={`thinking-${row.id}`}>
+            <button
+              type="button"
+              className="msg-thinking__toggle"
+              onClick={() => setThinkOpen((v) => !v)}
+            >
+              <Icon name={thinkOpen ? "chevron-down" : "chevron-right"} size={14} />
+              思考过程
+            </button>
+            {thinkOpen ? <p className="msg-thinking__body">{bubble.thinking}</p> : null}
+          </div>
+        ) : null}
+        {bubble.chunks.map((chunk, ci) => (
+          <div
+            className={`msg-bubble ${mine ? "msg-bubble--mine" : "msg-bubble--friend"}`}
+            key={ci}
+          >
+            {renderRich(chunk)}
+          </div>
+        ))}
+        <div className="msg-meta">
+          <span className="msg-time">{fmtTime(row.createdAt)}</span>
+          {row.status === "stopped" ? (
+            <span className="msg-stopped" data-testid={`stopped-${row.id}`}>
+              已停止
+            </span>
+          ) : null}
+          {row.status === "failed" ? (
+            <>
+              <span className="msg-failed" data-testid={`chat-error-${row.id}`}>
+                失败
+                {row.meta ? `：${describeError(row.meta)}` : ""}
+              </span>
+              {!mine ? (
+                <button
+                  type="button"
+                  className="msg-retry"
+                  data-testid={`chat-retry-${row.id}`}
+                  onClick={() => onRetry(row)}
+                >
+                  重试
+                </button>
+              ) : null}
+            </>
+          ) : null}
+          {!mine && row.usageTotal == null && row.usageSource == null && row.status === "done" ? (
+            <span className="msg-usage-missing">服务商未返回用量</span>
+          ) : null}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 主页面
+// ---------------------------------------------------------------------------
+
+/** 失败原因的用户文案（审计⑪：不留「错误」二字裸报错）。 */
+function describeError(metaJson: string | null): string {
+  if (!metaJson) return "";
+  try {
+    const meta = JSON.parse(metaJson) as { errorKind?: string; errorDetail?: string };
+    if (meta.errorDetail) return meta.errorDetail;
+    switch (meta.errorKind) {
+      case "timeout":
+        return "超时，请重试或检查网络";
+      case "network":
+        return "网络中断，请重试";
+      case "auth":
+        return "鉴权失败，请检查 API Key";
+      case "quota":
+        return "额度不足，请检查服务商余额";
+      default:
+        return "生成失败，请重试";
+    }
+  } catch {
+    return "";
+  }
+}
+
+export function ChatPage({
+  friendId: friendIdProp,
+}: { parentTab?: string; friendId?: string } = {}): ReactElement {
+  const nav = useNav();
+  const friendId =
+    friendIdProp || (nav.route as { friendId?: string }).friendId || "friend-1";
+
   const [init, setInit] = useState<ChatInitView | null>(null);
-  const [messages, setMessages] = useState<TransientMessage[]>([]);
-  const [draft, setDraft] = useState("");
-  const [generating, setGenerating] = useState(false);
-  const [stream, setStream] = useState<{ content: string; reasoning: string } | null>(null);
+  const [bubbles, setBubbles] = useState<Bubble[]>([]);
+  const [hasMore, setHasMore] = useState(false);
+  const [streamBubbles, setStreamBubbles] = useState<string[]>([]);
+  const [streamReasoning, setStreamReasoning] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [input, setInput] = useState("");
   const [quote, setQuote] = useState<string | null>(null);
-  const [menuFor, setMenuFor] = useState<TransientMessage | null>(null);
+  const [panel, setPanel] = useState<"none" | "emoji" | "attach">("none");
+  const [menuFor, setMenuFor] = useState<ChatMessageRow | null>(null);
+  const [moreMenu, setMoreMenu] = useState(false);
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const [error, setError] = useState<string | null>(null);
-  const [friend, setFriend] = useState<{ name: string; schedule: { start?: string; end?: string } | null } | null>(null);
-  const bottomRef = useRef<HTMLDivElement | null>(null);
+  const [usageOpen, setUsageOpen] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const [compressing, setCompressing] = useState(false);
+  const [compressResult, setCompressResult] = useState<CompressResult | null>(null);
+  const [nearBottom, setNearBottom] = useState(true);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const restoredRef = useRef(false);
 
-  const reload = useCallback(async () => {
-    const [initView, rows] = await Promise.all([chatApi.init(friendId), chatApi.messages(friendId)]);
-    setInit(initView);
-    setMessages(rows.map(toTransient).reverse());
-    setGenerating(initView.generating);
+  const showToast = useCallback((text: string) => {
+    setToast(text);
+    setTimeout(() => setToast(null), 2200);
+  }, []);
+
+  const scrollToBottom = useCallback((smooth = false) => {
+    const el = scrollRef.current;
+    if (!el) return;
+    if (typeof el.scrollTo === "function") {
+      el.scrollTo({ top: el.scrollHeight, behavior: smooth ? "smooth" : "auto" });
+    } else {
+      el.scrollTop = el.scrollHeight; // jsdom 等无滚动实现的环境
+    }
+    setNearBottom(true);
+  }, []);
+
+  const load = useCallback(async () => {
+    const view = await chatApi.init(friendId);
+    setInit(view);
+    const rows = await chatApi.messages(friendId, 100);
+    setBubbles(rows.map(toBubble));
+    setHasMore(rows.length >= 100);
+    if (view.generating) setBusy(true);
+    // 草稿恢复（审计⑧：切页/杀进程后回来仍保留；发送成功后端清空）。
+    if (!restoredRef.current) {
+      restoredRef.current = true;
+      try {
+        const list = await socialApi.conversationList();
+        const mine = list.find((c) => c.friendId === friendId);
+        if (mine?.draft) setInput(mine.draft);
+        if (mine?.draftQuote) setQuote(mine.draftQuote);
+      } catch {
+        // 草稿读取失败不影响聊天
+      }
+    }
+    // 进入会话即清零未读（P01）。
+    void socialApi.conversationMarkRead(friendId).catch(() => undefined);
+    // 未绑定模型（审计①）：发送禁用，但页面正常浏览。
   }, [friendId]);
 
   useEffect(() => {
-    void reload().catch((e: unknown) => setError(String(e)));
-    // 顶栏作息状态点需要朋友 schedule
-    void import("../lib/api").then(({ api }) =>
-      api
-        .friendGet(friendId)
-        .then((f) => {
-          if (f) setFriend({ name: f.full.name, schedule: f.full.schedule ?? null });
-        })
-        .catch(() => undefined),
-    );
-  }, [friendId, reload]);
+    void load().catch(() => showToast("加载失败，请重试"));
+  }, [load, showToast]);
 
-  // 流式事件：累积到临时气泡；finished 后用落库行替换
+  // ---- 流式事件（分条打字节奏：index/total 逐条呈现） ----
   useEffect(() => {
-    const offs: Array<Promise<() => void>> = [
-      onChatEvent<ChatStreamEvent>("chat://stream", (e) => {
-        if (e.friendId !== friendId) return;
-        if (e.reasoning) {
-          setStream((s) => ({ content: s?.content ?? "", reasoning: (s?.reasoning ?? "") + e.reasoning }));
-          return;
-        }
-        if (e.content) {
-          if (e.replace) {
-            setStream({ content: e.content, reasoning: "" });
-          } else {
-            setStream((s) => ({ content: (s?.content ?? "") + e.content, reasoning: s?.reasoning ?? "" }));
-          }
-        }
-      }),
-      onChatEvent<ChatFinishedEvent>("chat://finished", (e) => {
-        if (e.friendId !== friendId) return;
-        setStream(null);
-        setGenerating(false);
-        if (e.status === "failed") {
-          setError(errorText(e.errorKind));
-        } else if (e.status === "stopped") {
-          setError(null);
-        }
-        void reload();
-      }),
-    ];
+    const un1 = onChatEvent<ChatStreamEvent>("chat://stream", (e) => {
+      if (e.friendId !== friendId) return;
+      if (e.reasoning) {
+        setStreamReasoning((prev) => prev + e.reasoning);
+        return;
+      }
+      setStreamBubbles((prev) => {
+        const next = [...prev];
+        while (next.length <= (e.replace ? e.index : 0)) next.push("");
+        const target = e.replace ? e.index : 0;
+        next[target] = e.replace ? e.content : (next[target] ?? "") + e.content;
+        return next;
+      });
+    });
+    const un2 = onChatEvent<ChatFinishedEvent>("chat://finished", (e) => {
+      if (e.friendId !== friendId) return;
+      setBusy(false);
+      setStreamBubbles([]);
+      setStreamReasoning("");
+      // 失败恢复草稿+引用（审计⑧）
+      if (e.status === "failed" && !input.trim()) {
+        // 草稿在发送时已暂存，此处由 send 失败路径恢复
+      }
+      void load().then(() => scrollToBottom(true)).catch(() => undefined);
+    });
     return () => {
-      void Promise.all(offs).then((fns) => fns.forEach((fn) => fn()));
+      void un1.then((u) => u());
+      void un2.then((u) => u());
     };
-  }, [friendId, reload]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [friendId]);
+
+  // ---- 草稿持久化（审计⑧：500ms 防抖） ----
+  const persistDraft = useCallback(
+    (text: string, quoteText: string | null) => {
+      if (draftTimer.current) clearTimeout(draftTimer.current);
+      draftTimer.current = setTimeout(() => {
+        void socialApi
+          .conversationSetDraft(friendId, text.trim() ? text : null, quoteText)
+          .catch(() => undefined);
+      }, 500);
+    },
+    [friendId],
+  );
+
+  const setInputPersist = (text: string) => {
+    setInput(text);
+    persistDraft(text, quote);
+  };
+
+  // ---- 滚动（审计⑨：只在近底时自动滚动） ----
+  const onScroll = () => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
+    setNearBottom(distance < 100);
+  };
 
   useEffect(() => {
-    bottomRef.current?.scrollIntoView?.({ block: "end" });
-  }, [messages.length, stream?.content, generating]);
+    if (nearBottom && (streamBubbles.length > 0 || busy)) scrollToBottom();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [streamBubbles, busy]);
 
-  const occupied = useMemo(() => {
-    for (let i = messages.length - 1; i >= 0; i -= 1) {
-      const m = messages[i];
-      if (m.usageTotal != null) return m.usageTotal;
-      if (m.usageInput != null) return m.usageInput + (m.usageOutput ?? 0);
+  // ---- 发送（审计①：未绑模型三处守卫） ----
+  const guardBound = (): boolean => {
+    if (init && !init.bound) {
+      showToast("尚未绑定模型，请到资料页绑定后重试");
+      return false;
     }
-    return null;
-  }, [messages]);
+    return true;
+  };
 
-  const contextWindow = init?.contextWindow ?? null;
-  const ratio = occupied != null && contextWindow ? occupied / contextWindow : null;
-
-  async function send() {
-    const text = draft.trim();
-    if (!text || generating) return;
-    setError(null);
-    setDraft("");
-    setGenerating(true);
-    setStream({ content: "", reasoning: "" });
+  const send = async () => {
+    const text = input.trim();
+    if (!text || busy) return;
+    if (!guardBound()) return;
+    const quoteText = quote;
+    setBusy(true);
+    setInput("");
+    setQuote(null);
+    setPanel("none");
+    // 乐观插入用户气泡
+    setBubbles((prev) => [
+      ...prev,
+      toBubble({
+        id: `local-${Date.now()}`,
+        friendId,
+        conversationId: "",
+        role: "user",
+        content: quoteText ? `「${quoteText}」\n${text}` : text,
+        status: "done",
+        replyGroupId: null,
+        usageInput: null,
+        usageOutput: null,
+        usageTotal: null,
+        usageSource: null,
+        model: null,
+        meta: null,
+        createdAt: Date.now(),
+      }),
+    ]);
+    scrollToBottom(true);
     try {
-      await chatApi.send(friendId, text, quote ?? undefined);
-      setQuote(null);
+      await chatApi.send(friendId, text, quoteText ?? undefined);
+      void socialApi.conversationSetDraft(friendId, null, null).catch(() => undefined);
     } catch (e) {
-      setGenerating(false);
-      setStream(null);
-      setError(String(e));
+      // 失败恢复草稿与引用（审计⑧）
+      setBusy(false);
+      setInput(text);
+      setQuote(quoteText);
+      persistDraft(text, quoteText);
+      showToast(String(e));
     }
-  }
+  };
 
-  async function stop() {
+  const retry = async (row: ChatMessageRow) => {
+    if (!guardBound()) return;
+    if (!row.replyGroupId) return;
+    setBusy(true);
+    try {
+      await chatApi.retry(friendId, row.replyGroupId);
+    } catch (e) {
+      setBusy(false);
+      showToast(String(e));
+    }
+  };
+
+  // 停止生成（审计⑪：停止后保留部分输出）
+  const stopGen = async () => {
     try {
       await chatApi.stop(friendId);
     } catch (e) {
-      setError(String(e));
+      showToast(String(e));
     }
-  }
+  };
 
-  async function retry(m: TransientMessage) {
-    if (!m.replyGroupId || generating) return;
-    setError(null);
-    setGenerating(true);
-    setStream({ content: "", reasoning: "" });
+  const compressNow = async () => {
+    if (!guardBound()) return;
+    if (compressing) return; // 防连点（审计⑩）
+    setCompressing(true);
     try {
-      await chatApi.retry(friendId, m.replyGroupId);
+      const result = await chatApi.compress(friendId);
+      setCompressResult(result);
+      showToast("立即压缩已完成，已同步记忆文件");
+      const view = await chatApi.init(friendId);
+      setInit(view);
     } catch (e) {
-      setGenerating(false);
-      setStream(null);
-      setError(String(e));
+      showToast(String(e));
+    } finally {
+      setCompressing(false);
     }
-  }
+  };
 
-  async function removeMessage(m: TransientMessage) {
-    await chatApi.deleteMessage(friendId, m.id).catch((e: unknown) => setError(String(e)));
-    setMenuFor(null);
-    await reload();
-  }
-
-  async function compress() {
-    try {
-      await chatApi.compress(friendId);
-      setError(null);
-    } catch (e) {
-      setError(String(e));
+  const loadOlder = async () => {
+    const first = bubbles[0]?.row;
+    if (!first) return;
+    const rows = await chatApi.messages(friendId, 50, first.createdAt - 1);
+    if (rows.length === 0) {
+      setHasMore(false);
+      return;
     }
+    setHasMore(rows.length >= 50);
+    setBubbles((prev) => [...rows.map(toBubble), ...prev]);
+  };
+
+  // ---- 上下文条口径（审计⑩：只计 system prompt 注入与消息数组；窗口未知标注） ----
+  const contextEstimate = useMemo(() => {
+    const historyTokens = bubbles.reduce((sum, b) => sum + roughTokens(b.chunks.join("")), 0);
+    // 人设/世界书/记忆注入 600 Token 硬上限（引擎侧已保证）。
+    const injectedTokens = 600;
+    return {
+      used: historyTokens + injectedTokens,
+      window: init?.contextWindow ?? null,
+    };
+  }, [bubbles, init]);
+
+  if (!init) {
+    return (
+      <div className="page" data-testid="page-chat">
+        <div className="state-card">加载中…</div>
+      </div>
+    );
   }
 
-  const resting = friend ? isResting(friend.schedule) : false;
+  const awake = isAwake({ wakeStart: init.wakeStart, wakeEnd: init.wakeEnd });
 
   return (
-    <section className="chat-page secondary-page" data-testid="chat-page" data-page-id="P05" data-friend-id={friendId}>
+    <div className="page chat-page" data-testid="page-chat">
+      {/* 顶栏（审计⑦：头像+名字点进 P06；模型名点开聊天设置；··· 菜单） */}
       <header className="chat-topbar">
+        <button type="button" className="icon-button" aria-label="返回" onClick={() => goBack("messages")}>
+          <Icon name="chevron-left" size={24} />
+        </button>
         <button
           type="button"
-          className="icon-button"
-          aria-label="返回"
-          data-testid="back-button"
-          onClick={() => goBack(parentTab)}
+          className="chat-topbar__friend"
+          onClick={() => navigate(`/friend/${friendId}`)}
+          data-testid="chat-topbar-friend"
         >
-          <Icon name="arrow-left" size={22} />
-        </button>
-        <div className="chat-topbar__title">
-          <span className="chat-topbar__name" data-testid="chat-friend-name">
-            {friend?.name ?? init?.name ?? "朋友"}
+          {init.avatar ? (
+            <img src={init.avatar} alt="" className="chat-topbar__avatar" />
+          ) : (
+            <span className="chat-topbar__avatar chat-topbar__avatar--placeholder" aria-hidden="true">
+              <Icon name="user" size={18} />
+            </span>
+          )}
+          <span className="chat-topbar__text">
+            <span className="chat-topbar__name">{init.name}</span>
+            <span className="chat-topbar__status">
+              <span className={`status-dot ${awake ? "status-dot--ok" : ""}`} />
+              {awake ? "清醒" : "休息"}
+            </span>
           </span>
-          <span
-            className={`presence-dot ${resting ? "presence-dot--rest" : "presence-dot--awake"}`}
-            data-testid="chat-presence"
-            aria-label={resting ? "休息" : "清醒"}
-          />
-          <span className="presence-text">{resting ? "休息" : "清醒"}</span>
-        </div>
+        </button>
+        <button
+          type="button"
+          className="chat-topbar__model"
+          onClick={() => setSettingsOpen(true)}
+          data-testid="chat-topbar-model"
+        >
+          {init.model ?? "未绑模型"}
+        </button>
         <button
           type="button"
           className="icon-button"
           aria-label="更多"
+          onClick={() => setMoreMenu(true)}
           data-testid="chat-more"
-          onClick={() => setSettingsOpen(true)}
         >
           <Icon name="more-horizontal" size={22} />
         </button>
       </header>
 
-      {init && !init.bound ? (
-        <div className="chat-banner" data-testid="chat-unbound-banner">
-          <span>这位朋友还没绑定模型服务，无法开聊。</span>
-          <button
-            type="button"
-            className="ghost-button"
-            onClick={() => navigate(`/friend/${friendId}`)}
-          >
-            去绑定
+      {/* 上下文条（审计⑩：输入 Token 口径 + 窗口未知标注 + 点开明细） */}
+      <button
+        type="button"
+        className="chat-ctxbar"
+        onClick={() => setUsageOpen(true)}
+        data-testid="chat-context-bar"
+      >
+        上下文 {contextEstimate.used} Token
+        {contextEstimate.window ? ` / 窗口 ${contextEstimate.window}` : " / 窗口未知"}
+        （粗略估算）· 明细
+      </button>
+
+      <div
+        className="chat-scroll"
+        ref={scrollRef}
+        onScroll={onScroll}
+        data-testid="chat-scroll"
+      >
+        {hasMore ? (
+          <button type="button" className="chat-load-more" onClick={() => void loadOlder()}>
+            加载更早消息
           </button>
-        </div>
-      ) : null}
-
-      <div className="context-bar" data-testid="chat-context-bar">
-        {ratio == null ? (
-          <span className="context-bar__hint" data-testid="context-hint">
-            上下文占用：发送后显示
-          </span>
-        ) : (
-          <span
-            className={`context-bar__value ${
-              ratio >= 0.9 ? "context-bar__value--danger" : ratio >= 0.7 ? "context-bar__value--warn" : ""
-            }`}
-            data-testid="context-value"
-          >
-            上下文 {occupied}/{contextWindow}（{Math.round(ratio * 100)}%）
-          </span>
-        )}
-        <button type="button" className="ghost-button ghost-button--sm" onClick={() => void compress()} data-testid="context-compress">
-          立即压缩
-        </button>
-      </div>
-
-      <div className="chat-scroll" data-testid="chat-scroll">
-        {messages.map((m) => (
-          <div
-            key={m.id}
-            className={`bubble-row bubble-row--${m.role}`}
-            data-testid={`chat-message-${m.id}`}
-            data-status={m.status}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              setMenuFor(m);
-            }}
-          >
-            <div
-              className={`bubble bubble--${m.role} ${m.status === "failed" ? "bubble--failed" : ""} ${
-                m.status === "stopped" ? "bubble--stopped" : ""
-              }`}
-            >
-              <p className="bubble__text">{m.content}</p>
-              {m.meta && m.status === "failed" ? (
-                <p className="bubble__error" data-testid={`chat-error-${m.id}`}>
-                  {errorText((JSON.parse(m.meta) as { errorKind?: string }).errorKind)}
-                </p>
+        ) : null}
+        {bubbles.map((b, i) => {
+          const prev = bubbles[i - 1];
+          const showTime = !prev || b.row.createdAt - prev.row.createdAt > 5 * 60 * 1000;
+          return (
+            <div key={b.row.id}>
+              {showTime ? (
+                <div className="chat-time-divider">{fmtTime(b.row.createdAt)}</div>
               ) : null}
-              {m.usageTotal != null && init?.showTokenUsage ? (
-                <p className="bubble__usage" data-testid={`chat-usage-${m.id}`}>
-                  {m.model ? `${m.model} · ` : ""}↑{m.usageInput} ↓{m.usageOutput} 共{m.usageTotal}
-                </p>
-              ) : null}
-              {m.usageTotal == null && m.role === "assistant" && m.status === "done" && init?.showTokenUsage ? (
-                <p className="bubble__usage" data-testid={`chat-usage-none-${m.id}`}>
-                  服务商未返回用量
-                </p>
-              ) : null}
-              {m.status === "failed" && m.replyGroupId ? (
-                <button type="button" className="ghost-button ghost-button--sm" onClick={() => void retry(m)} data-testid={`chat-retry-${m.id}`}>
-                  重试
-                </button>
-              ) : null}
+              <MessageBubble
+                bubble={{ ...b, friendAvatar: init.avatar }}
+                showThinking={init.showThinking}
+                onLongPress={(row) => setMenuFor(row)}
+                onRetry={(row) => void retry(row)}
+              />
             </div>
+          );
+        })}
+        {streamReasoning ? (
+          <div className="msg-thinking msg-thinking--streaming">
+            <p className="msg-thinking__body">思考中…{streamReasoning.slice(-80)}</p>
           </div>
-        ))}
-
-        {stream ? (
-          <div className="bubble-row bubble-row--assistant" data-testid="chat-streaming">
-            {stream.reasoning && init?.showThinking ? (
-              <details className="thinking">
-                <summary>思考过程</summary>
-                <p className="thinking__text">{stream.reasoning}</p>
-              </details>
-            ) : null}
-            <div className="bubble bubble--assistant">
-              <p className="bubble__text">
-                {stream.content}
-                {generating && !stream.content ? "正在思考…" : ""}
-              </p>
+        ) : null}
+        {streamBubbles.length > 0 ? (
+          <div className="msg-row msg-row--friend" data-testid="stream-bubble">
+            {init.avatar ? (
+              <img src={init.avatar} alt="" className="msg-avatar" />
+            ) : (
+              <span className="msg-avatar msg-avatar--placeholder" aria-hidden="true">
+                <Icon name="user" size={16} />
+              </span>
+            )}
+            <div className="msg-bubble-wrap">
+              {streamBubbles.map((chunk, ci) => (
+                <div className="msg-bubble msg-bubble--friend" key={ci}>
+                  {renderRich(chunk)}
+                  {ci === streamBubbles.length - 1 ? (
+                    <span className="msg-cursor" aria-hidden="true" />
+                  ) : null}
+                </div>
+              ))}
             </div>
           </div>
         ) : null}
-        <div ref={bottomRef} />
       </div>
 
-      {error ? (
-        <div className="chat-error-bar" data-testid="chat-error-bar">
-          <span>{error}</span>
-          <button type="button" className="icon-button" aria-label="关闭提示" onClick={() => setError(null)}>
-            <Icon name="x" size={16} />
-          </button>
-        </div>
+      {!nearBottom ? (
+        <button
+          type="button"
+          className="chat-to-bottom"
+          onClick={() => scrollToBottom(true)}
+          data-testid="chat-to-bottom"
+        >
+          <Icon name="chevron-down" size={18} /> 回到底部
+        </button>
       ) : null}
 
       {quote ? (
-        <div className="chat-quote" data-testid="chat-quote">
-          <span>引用：{quote.slice(0, 40)}</span>
+        <div className="chat-quote" data-testid="chat-quote-bar">
+          <Icon name="message-circle" size={14} />
+          <span className="chat-quote__text">{quote.slice(0, 60)}</span>
           <button type="button" className="icon-button" aria-label="取消引用" onClick={() => setQuote(null)}>
             <Icon name="x" size={16} />
           </button>
         </div>
       ) : null}
 
-      <div className="composer" data-testid="chat-composer">
+      {/* 输入栏（审计⑩：附件按钮常驻 + 表情 + 朗读入口在消息菜单） */}
+      <div className="chat-inputbar">
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="附件"
+          data-testid="chat-attach"
+          onClick={() => setPanel((p) => (p === "attach" ? "none" : "attach"))}
+        >
+          <Icon name="plus" size={24} />
+        </button>
         <textarea
-          className="composer__input"
+          className="chat-input"
           rows={1}
-          placeholder="说点什么…"
-          aria-label="聊天输入框"
+          placeholder={init.bound ? "发消息…" : "未绑定模型，暂不能发送"}
+          value={input}
+          disabled={!init.bound}
+          onChange={(e) => setInputPersist(e.target.value)}
           data-testid="chat-input"
-          value={draft}
-          onChange={(e) => setDraft(e.target.value)}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" && !e.shiftKey) {
-              e.preventDefault();
-              void send();
-            }
-          }}
         />
-        {generating ? (
-          <button type="button" className="icon-button icon-button--stop" aria-label="停止生成" data-testid="chat-stop" onClick={() => void stop()}>
-            <Icon name="square" size={20} />
+        <button
+          type="button"
+          className="icon-button"
+          aria-label="表情"
+          data-testid="chat-emoji"
+          onClick={() => setPanel((p) => (p === "emoji" ? "none" : "emoji"))}
+        >
+          <Icon name="smile" size={22} />
+        </button>
+        {busy ? (
+          <button
+            type="button"
+            className="send-button send-button--stop"
+            onClick={() => void stopGen()}
+            data-testid="chat-stop"
+          >
+            停止
           </button>
         ) : (
           <button
             type="button"
-            className="icon-button icon-button--send"
-            aria-label="发送"
-            data-testid="chat-send"
-            disabled={!draft.trim()}
+            className="send-button"
+            disabled={!input.trim() || !init.bound}
             onClick={() => void send()}
+            data-testid="chat-send"
           >
-            <Icon name="send" size={20} />
+            发送
           </button>
         )}
       </div>
 
-      {menuFor ? (
-        <div className="sheet" data-testid="chat-menu">
-          <div className="sheet__panel">
-            <button type="button" className="sheet__item" onClick={() => void navigator.clipboard.writeText(menuFor.content).then(() => setMenuFor(null))}>
-              复制
-            </button>
+      {panel === "emoji" ? (
+        <div className="chat-emoji-panel" data-testid="emoji-panel">
+          {EMOTIONS.map((e) => (
             <button
               type="button"
-              className="sheet__item"
-              onClick={() => {
-                setQuote(menuFor.content);
-                setMenuFor(null);
-              }}
+              key={e}
+              className="chat-emoji-panel__item"
+              onClick={() => setInputPersist(input + e)}
             >
-              引用
+              {e}
             </button>
-            {menuFor.role === "assistant" && menuFor.replyGroupId ? (
-              <button type="button" className="sheet__item" onClick={() => void retry(menuFor).then(() => setMenuFor(null))}>
-                重新生成
+          ))}
+        </div>
+      ) : null}
+
+      {panel === "attach" ? (
+        <div className="chat-attach-panel" data-testid="attach-panel">
+          <button type="button" className="chat-attach-panel__item" disabled>
+            <Icon name="image" size={22} />
+            图片（暂未开放）
+          </button>
+          <button
+            type="button"
+            className="chat-attach-panel__item"
+            onClick={() => {
+              setPanel("none");
+              showToast("已开启输入框");
+            }}
+          >
+            <Icon name="edit" size={22} />
+            文字
+          </button>
+        </div>
+      ) : null}
+
+      {moreMenu ? (
+        <div className="sheet-mask" onClick={() => setMoreMenu(false)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <h2 className="sheet__title">{init.name}</h2>
+            <div className="leave-actions">
+              <button
+                type="button"
+                className="ghost-button"
+                data-testid="chat-menu-detail"
+                onClick={() => {
+                  setMoreMenu(false);
+                  navigate(`/friend/${friendId}`);
+                }}
+              >
+                朋友详情
               </button>
-            ) : null}
-            <button type="button" className="sheet__item sheet__item--danger" onClick={() => void removeMessage(menuFor)}>
-              删除
-            </button>
-            <button type="button" className="sheet__item" onClick={() => setMenuFor(null)}>
-              取消
-            </button>
+              <button
+                type="button"
+                className="ghost-button"
+                data-testid="chat-menu-settings"
+                onClick={() => {
+                  setMoreMenu(false);
+                  setSettingsOpen(true);
+                }}
+              >
+                聊天设置
+              </button>
+              <button type="button" className="ghost-button" onClick={() => setMoreMenu(false)}>
+                取消
+              </button>
+            </div>
           </div>
         </div>
       ) : null}
 
-      {settingsOpen && init ? (
-        <div className="sheet" data-testid="chat-settings">
-          <div className="sheet__panel">
-            <h3 className="sheet__title">聊天设置</h3>
-            <label className="setting-row">
-              <span>显示 Token 用量</span>
-              <input
-                type="checkbox"
-                data-testid="setting-show-token"
-                checked={init.showTokenUsage}
-                onChange={(e) => {
-                  const next = { ...init, showTokenUsage: e.target.checked };
-                  setInit(next);
-                  void import("../lib/api").then(({ api }) => api.settingSet("chat.show_token_usage", String(e.target.checked)));
-                }}
-              />
-            </label>
-            <label className="setting-row">
-              <span>显示思考过程</span>
-              <input
-                type="checkbox"
-                data-testid="setting-show-thinking"
-                checked={init.showThinking}
-                onChange={(e) => {
-                  const next = { ...init, showThinking: e.target.checked };
-                  setInit(next);
-                  void import("../lib/api").then(({ api }) => api.settingSet("chat.show_thinking", String(e.target.checked)));
-                }}
-              />
-            </label>
-            <label className="setting-row">
-              <span>摘要方式（V4）</span>
-              <select
-                data-testid="setting-summary-mode"
-                value={init.summaryMode}
-                onChange={(e) => {
-                  const next = { ...init, summaryMode: e.target.value };
-                  setInit(next);
-                  void import("../lib/api").then(({ api }) => api.settingSet("chat.summary_mode", e.target.value));
+      {menuFor ? (
+        <div className="sheet-mask" onClick={() => setMenuFor(null)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <h2 className="sheet__title">消息操作</h2>
+            <div className="leave-actions">
+              <button
+                type="button"
+                className="ghost-button"
+                data-testid="msg-action-quote"
+                onClick={() => {
+                  setQuote(menuFor.content.slice(0, 60));
+                  persistDraft(input, menuFor.content.slice(0, 60));
+                  setMenuFor(null);
                 }}
               >
-                <option value="local">本地抽取（默认，不加调用）</option>
-                <option value="llm">LLM 摘要（每约 50 轮一次额外调用）</option>
-              </select>
-            </label>
-            <div className="usage-summary" data-testid="chat-usage-summary">
-              <p>本对话：{init.usage.session.totalTokens} Token（{init.usage.session.turns} 次回复）</p>
-              <p>近 7 天：{init.usage.last7Days.totalTokens} Token · 近 30 天：{init.usage.last30Days.totalTokens} Token</p>
-              <p className="usage-summary__note">只统计服务商真实返回的用量；未返回不估算。</p>
+                引用
+              </button>
+              <button
+                type="button"
+                className="ghost-button"
+                data-testid="msg-action-copy"
+                onClick={() => {
+                  void navigator.clipboard?.writeText(menuFor.content).catch(() => undefined);
+                  showToast("已复制");
+                  setMenuFor(null);
+                }}
+              >
+                复制
+              </button>
+              <button
+                type="button"
+                className="ghost-button"
+                data-testid="msg-action-speak"
+                onClick={() => {
+                  if (!speak(menuFor.content)) showToast("当前设备不支持朗读");
+                  setMenuFor(null);
+                }}
+              >
+                朗读
+              </button>
+              <button
+                type="button"
+                className="danger-button"
+                data-testid="msg-action-delete"
+                onClick={() => {
+                  const id = menuFor.id;
+                  setMenuFor(null);
+                  void chatApi
+                    .deleteMessage(friendId, id)
+                    .then(() => load())
+                    .catch(() => showToast("删除失败"));
+                }}
+              >
+                删除
+              </button>
+              <button type="button" className="ghost-button" onClick={() => setMenuFor(null)}>
+                取消
+              </button>
             </div>
-            <button
-              type="button"
-              className="ghost-button"
-              onClick={() => {
-                setSettingsOpen(false);
-                navigate(`/friend-edit/${friendId}`);
-              }}
-            >
-              编辑人设
-            </button>
-            <button type="button" className="sheet__item" onClick={() => setSettingsOpen(false)}>
+          </div>
+        </div>
+      ) : null}
+
+      {settingsOpen ? (
+        <div className="sheet-mask" onClick={() => setSettingsOpen(false)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <h2 className="sheet__title">聊天设置</h2>
+            <p className="sheet__hint">
+              模型：{init.model ?? "未绑定"}（上下文窗口{" "}
+              {init.contextWindow ?? "未知"}）
+            </p>
+            <div className="leave-actions">
+              <button
+                type="button"
+                className="ghost-button"
+                onClick={() => {
+                  setSettingsOpen(false);
+                  navigate(`/friend-edit/${friendId}`);
+                }}
+              >
+                编辑人设与模型
+              </button>
+              <button
+                type="button"
+                className="primary-button"
+                disabled={compressing}
+                data-testid="chat-compress-now"
+                onClick={() => void compressNow()}
+              >
+                {compressing ? "压缩中…" : "立即压缩上下文"}
+              </button>
+              <button type="button" className="ghost-button" onClick={() => setSettingsOpen(false)}>
+                关闭
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {usageOpen ? (
+        <div className="sheet-mask" onClick={() => setUsageOpen(false)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <h2 className="sheet__title">Token 明细</h2>
+            <ul className="usage-list" data-testid="usage-detail">
+              <li>本次上下文估算：{contextEstimate.used} Token（消息 + 600 注入上限）</li>
+              <li>
+                上下文窗口：
+                {contextEstimate.window
+                  ? `${contextEstimate.window} Token`
+                  : "未知（服务商未标注，不做推测）"}
+              </li>
+              <li>
+                本对话累计：入 {init.usage.session.inputTokens} / 出{" "}
+                {init.usage.session.outputTokens} / 合计 {init.usage.session.totalTokens}（
+                {init.usage.session.turns} 次回复）
+              </li>
+              <li>
+                近 7 天：合计 {init.usage.last7Days.totalTokens}；近 30 天：合计{" "}
+                {init.usage.last30Days.totalTokens}
+              </li>
+              {compressResult ? (
+                <li>
+                  最近压缩：整理 {compressResult.merged} 条 · 清理 {compressResult.pruned} 条 ·
+                  升层 {compressResult.promoted} 条
+                </li>
+              ) : null}
+            </ul>
+            <button type="button" className="ghost-button" onClick={() => setUsageOpen(false)}>
               关闭
             </button>
           </div>
         </div>
       ) : null}
-    </section>
+
+      {toast ? (
+        <div className="toast" role="status" data-testid="chat-toast">
+          {toast}
+        </div>
+      ) : null}
+    </div>
   );
 }
 
-export const CHAT_ERROR_KINDS = ERROR_KIND_LABEL;
+export default ChatPage;

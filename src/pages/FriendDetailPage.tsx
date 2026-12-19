@@ -1,10 +1,16 @@
-// P06 最小朋友详情（M1 口径 G6B：头像/名字/签名 + 未绑模型醒目提示 + 发消息/编辑人设双按钮）。
-// 完整 P06（封面/关系数据/动态入口）是 M2，不提前做。
+// P06 朋友详情完整版（M2-B：封面头 / 关系数据 / 专属模型 / ···菜单）。
 import { useCallback, useEffect, useState } from "react";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
 import { presetById } from "../data/providerPresets";
-import { api, type FriendView, type ModelBinding, type ProviderView } from "../lib/api";
+import {
+  api,
+  socialApi,
+  type FriendView,
+  type ModelBinding,
+  type ProviderView,
+  type RelationStats,
+} from "../lib/api";
 import { goBack, navigate, type TabKey } from "../lib/router";
 
 type LoadState = "loading" | "ready" | "error";
@@ -28,6 +34,10 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
   });
   const [bindError, setBindError] = useState<string | null>(null);
   const [fetchingModels, setFetchingModels] = useState(false);
+  const [stats, setStats] = useState<RelationStats | null>(null);
+  const [menuOpen, setMenuOpen] = useState(false);
+  const [confirmAction, setConfirmAction] = useState<"clear" | "delete" | null>(null);
+  const [toast, setToast] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
     setState("loading");
@@ -39,6 +49,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
       }
       setView(v);
       setBinding(v.modelBinding);
+      socialApi.relationStats(friendId).then(setStats).catch(() => undefined);
       setState("ready");
     } catch {
       setState("error");
@@ -126,20 +137,58 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
 
         {state === "ready" && view ? (
           <div data-testid="p06-profile">
-            <div className="detail-head">
-              {view.full.avatarPath ? (
-                <img src={view.full.avatarPath} alt={view.full.name} className="detail-head__avatar" />
+            {/* 封面头（M2-B）：封面渐变 + 头像 + 名字 + 签名 */}
+            <div className="detail-cover" data-testid="p06-cover">
+              {view.full.coverPath ? (
+                <img src={view.full.coverPath} alt="" className="detail-cover__img" />
               ) : (
-                <span className="detail-head__avatar detail-head__avatar--placeholder" aria-hidden="true">
-                  <Icon name="user" size={30} />
-                </span>
+                <div className="detail-cover__fallback" />
               )}
-              <div className="detail-head__text">
-                <h2 className="detail-head__name" data-testid="p06-name">{view.full.name}</h2>
-                <p className="detail-head__sign" data-testid="p06-signature">{view.full.signature || "（还没有签名）"}</p>
+              <div className="detail-cover__body">
+                {view.full.avatarPath ? (
+                  <img src={view.full.avatarPath} alt={view.full.name} className="detail-cover__avatar" />
+                ) : (
+                  <span className="detail-cover__avatar detail-cover__avatar--placeholder" aria-hidden="true">
+                    {view.full.name.slice(0, 1)}
+                  </span>
+                )}
+                <h2 className="detail-cover__name" data-testid="p06-name">{view.full.name}</h2>
+                <p className="detail-cover__sign" data-testid="p06-signature">
+                  {view.full.signature || "（还没有签名）"}
+                </p>
+                {view.full.tags.length > 0 ? (
+                  <div className="detail-cover__tags">
+                    {view.full.tags.map((t) => (
+                      <span className="tag-chip" key={t}>
+                        {t}
+                      </span>
+                    ))}
+                  </div>
+                ) : null}
               </div>
             </div>
 
+            {/* 关系数据（M2-B）：相识天数 / 消息 / 记忆 / 累计 Token */}
+            <div className="relation-row" data-testid="p06-relation">
+              <div className="relation-cell">
+                <span className="relation-cell__num">{stats?.daysSinceMet ?? 0}</span>
+                <span className="relation-cell__label">相识天数</span>
+              </div>
+              <div className="relation-cell">
+                <span className="relation-cell__num">{stats?.messageCount ?? 0}</span>
+                <span className="relation-cell__label">消息</span>
+              </div>
+              <div className="relation-cell">
+                <span className="relation-cell__num">{stats?.memoryCount ?? 0}</span>
+                <span className="relation-cell__label">记忆</span>
+              </div>
+              <div className="relation-cell">
+                <span className="relation-cell__num">{stats?.totalTokens ?? 0}</span>
+                <span className="relation-cell__label">累计 Token</span>
+              </div>
+            </div>
+
+            {/* 专属模型（M2-B） */}
             {binding ? (
               <div className="notice-card" data-testid="p06-bound">
                 <Icon name="check" size={16} />
@@ -178,11 +227,111 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
               >
                 编辑人设
               </button>
+              <button
+                type="button"
+                className="ghost-button"
+                onClick={() => navigate(`/moment-list/${friendId}`)}
+                data-testid="p06-moments"
+              >
+                她的动态
+              </button>
             </div>
-            <p className="hint-line">关系数据（相识天数/消息数/记忆数/累计 Token）与动态入口是 M2 完整详情内容。</p>
           </div>
         ) : null}
       </div>
+
+      {/* ··· 菜单（M2-B）：编辑人设 / 清空会话 / 删除朋友 */}
+      <div className="sheet-mask" style={{ display: menuOpen ? "block" : "none" }} onClick={() => setMenuOpen(false)}>
+        <div className="sheet" onClick={(e) => e.stopPropagation()}>
+          <h2 className="sheet__title">{view?.full.name}</h2>
+          <div className="leave-actions">
+            <button
+              type="button"
+              className="ghost-button"
+              onClick={() => {
+                setMenuOpen(false);
+                navigate(`/friend-edit/${friendId}`);
+              }}
+            >
+              编辑人设
+            </button>
+            <button
+              type="button"
+              className="danger-button"
+              data-testid="p06-menu-clear"
+              onClick={() => {
+                setMenuOpen(false);
+                setConfirmAction("clear");
+              }}
+            >
+              清空会话
+            </button>
+            <button
+              type="button"
+              className="danger-button"
+              data-testid="p06-menu-delete"
+              onClick={() => {
+                setMenuOpen(false);
+                setConfirmAction("delete");
+              }}
+            >
+              删除朋友
+            </button>
+            <button type="button" className="ghost-button" onClick={() => setMenuOpen(false)}>
+              取消
+            </button>
+          </div>
+        </div>
+      </div>
+
+      {confirmAction ? (
+        <div className="sheet-mask" onClick={() => setConfirmAction(null)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <h2 className="sheet__title">
+              {confirmAction === "clear" ? "清空与他的会话？" : `删除朋友「${view?.full.name}」？`}
+            </h2>
+            <p className="form-error">
+              {confirmAction === "clear"
+                ? "只删除聊天记录，朋友与记忆保留。"
+                : "他的人设、记忆与全部聊天记录都会删除，不可恢复。"}
+            </p>
+            <div className="form-actions">
+              <button type="button" className="ghost-button" onClick={() => setConfirmAction(null)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="danger-button"
+                data-testid="p06-confirm-yes"
+                onClick={async () => {
+                  const action = confirmAction;
+                  setConfirmAction(null);
+                  try {
+                    if (action === "clear") {
+                      await socialApi.conversationClear(friendId);
+                      setToast("已清空会话");
+                    } else {
+                      await api.friendDelete(friendId);
+                      goBack("contacts");
+                      return;
+                    }
+                  } catch (e) {
+                    setToast(String(e));
+                  }
+                }}
+              >
+                确认
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      {toast ? (
+        <div className="toast" role="status" data-testid="p06-toast">
+          {toast}
+        </div>
+      ) : null}
 
       {bindingOpen ? (
         <div className="sheet-mask" data-testid="p06-binding-sheet">

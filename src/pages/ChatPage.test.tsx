@@ -12,12 +12,22 @@ const chatApiMock = vi.hoisted(() => ({
   compress: vi.fn(),
 }));
 
+const socialApiMock = vi.hoisted(() => ({
+  conversationList: vi.fn().mockResolvedValue([]),
+  conversationSetDraft: vi.fn().mockResolvedValue(undefined),
+  conversationMarkRead: vi.fn().mockResolvedValue(undefined),
+  conversationSetFlags: vi.fn().mockResolvedValue(undefined),
+  relationStats: vi.fn().mockResolvedValue(null),
+}));
+
 vi.mock("../lib/api", () => ({
   chatApi: chatApiMock,
+  socialApi: socialApiMock,
   onChatEvent: () => Promise.resolve(() => undefined),
+  roughTokens: (s: string) => Math.ceil(s.length / 2),
   api: {
     friendGet: vi.fn().mockResolvedValue({
-      full: { name: "小雨", schedule: { start: "23:00", end: "07:00" } },
+      full: { name: "小雨", avatarPath: null, schedule: { start: "23:00", end: "07:00" } },
     }),
     settingSet: vi.fn().mockResolvedValue(undefined),
   },
@@ -26,12 +36,26 @@ vi.mock("../lib/api", () => ({
 vi.mock("../lib/router", () => ({
   goBack: vi.fn(),
   navigate: vi.fn(),
+  useNav: () => ({
+    route: {
+      kind: "secondary",
+      pageId: "P05",
+      path: "/chat",
+      title: "聊天",
+      parentTab: "messages",
+      params: { friendId: "f1" },
+      depth: 1,
+    },
+  }),
 }));
 
 function baseInit(overrides: Record<string, unknown> = {}) {
   return {
     friendId: "f1",
     name: "小雨",
+    avatar: null,
+    wakeStart: "23:00",
+    wakeEnd: "07:00",
     bound: true,
     model: "mock-model",
     contextWindow: 128000,
@@ -66,33 +90,13 @@ describe("ChatPage", () => {
     vi.clearAllMocks();
   });
 
-  it("首轮显示「发送后显示」，有 usage 后按 70%/90% 变色", async () => {
+  it("上下文条展示估算 Token 与窗口（审计⑩：口径标注）", async () => {
     render(<ChatPage parentTab="messages" friendId="f1" />);
-    await waitFor(() => expect(screen.getByTestId("context-hint")).toBeTruthy());
-
-    chatApiMock.messages.mockResolvedValue([
-      {
-        id: "m1",
-        friendId: "f1",
-        conversationId: "c1",
-        role: "assistant",
-        content: "你好呀",
-        status: "done",
-        replyGroupId: "g1",
-        usageInput: 100000,
-        usageOutput: 10,
-        usageTotal: 100010,
-        usageSource: "api",
-        model: "mock-model",
-        meta: null,
-        createdAt: 1,
-      },
-    ]);
-    cleanup();
-    render(<ChatPage parentTab="messages" friendId="f1" />);
-    await waitFor(() => expect(screen.getByTestId("context-value")).toBeTruthy());
-    // 100010/128000 ≈ 78% → warn 变色
-    expect(screen.getByTestId("context-value").className).toContain("context-bar__value--warn");
+    await waitFor(() => expect(screen.getByTestId("chat-context-bar")).toBeTruthy());
+    const bar = screen.getByTestId("chat-context-bar");
+    expect(bar.textContent).toContain("上下文");
+    expect(bar.textContent).toContain("128000");
+    expect(bar.textContent).toContain("粗略估算");
   });
 
   it("发送走 chat_send，停止按钮在生成中出现", async () => {
@@ -107,10 +111,12 @@ describe("ChatPage", () => {
     await waitFor(() => expect(chatApiMock.stop).toHaveBeenCalledWith("f1"));
   });
 
-  it("未绑定模型显示提示条", async () => {
+  it("未绑定模型时输入禁用并提示（审计①）", async () => {
     chatApiMock.init.mockResolvedValue(baseInit({ bound: false }));
     render(<ChatPage parentTab="messages" friendId="f1" />);
-    await waitFor(() => expect(screen.getByTestId("chat-unbound-banner")).toBeTruthy());
+    await waitFor(() => expect(screen.getByTestId("chat-input")).toBeTruthy());
+    expect(screen.getByTestId("chat-input")).toBeDisabled();
+    expect(screen.getByTestId("chat-input").getAttribute("placeholder")).toContain("未绑定模型");
   });
 
   it("失败消息显示错误与重试入口", async () => {
@@ -141,8 +147,12 @@ describe("ChatPage", () => {
 
   it("立即压缩调用 chat_compress", async () => {
     render(<ChatPage parentTab="messages" friendId="f1" />);
-    await waitFor(() => expect(screen.getByTestId("context-compress")).toBeTruthy());
-    fireEvent.click(screen.getByTestId("context-compress"));
+    await waitFor(() => expect(screen.getByTestId("chat-more")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("chat-more"));
+    await waitFor(() => expect(screen.getByTestId("chat-menu-settings")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("chat-menu-settings"));
+    await waitFor(() => expect(screen.getByTestId("chat-compress-now")).toBeTruthy());
+    fireEvent.click(screen.getByTestId("chat-compress-now"));
     await waitFor(() => expect(chatApiMock.compress).toHaveBeenCalledWith("f1"));
   });
 });

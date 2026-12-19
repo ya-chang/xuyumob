@@ -1,0 +1,390 @@
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { ReactElement } from "react";
+import { Icon } from "../components/Icon";
+import { PageHeader } from "../components/ShellParts";
+import { api, socialApi, type FriendListItem, type MomentRow } from "../lib/api";
+import { compressImage } from "../lib/image";
+import { goBack, navigate, useNav } from "../lib/router";
+import { Avatar } from "./TabPages";
+import "../styles/social.css";
+
+const DRAFT_KEY = "xuyu.moment.draft";
+
+interface Draft {
+  content: string;
+  images: string[];
+  location: string;
+  authorFriendId: string | null;
+}
+
+function loadDraft(): Draft {
+  try {
+    const raw = localStorage.getItem(DRAFT_KEY);
+    if (raw) {
+      const parsed = JSON.parse(raw) as Partial<Draft>;
+      return {
+        content: parsed.content ?? "",
+        images: Array.isArray(parsed.images) ? parsed.images : [],
+        location: parsed.location ?? "",
+        authorFriendId: parsed.authorFriendId ?? null,
+      };
+    }
+  } catch {
+    // 忽略坏草稿
+  }
+  return { content: "", images: [], location: "", authorFriendId: null };
+}
+
+// ---------------------------------------------------------------------------
+// P09 发布动态（M2-4C：身份切换 / 草稿 / 防连点 / 返回拦截）
+// ---------------------------------------------------------------------------
+
+export function MomentPublishPage(): ReactElement {
+  const [friends, setFriends] = useState<FriendListItem[]>([]);
+  const [draft, setDraft] = useState<Draft>(loadDraft);
+  const [publishing, setPublishing] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
+  const [confirmLeave, setConfirmLeave] = useState(false);
+  const fileRef = useRef<HTMLInputElement | null>(null);
+
+  useEffect(() => {
+    void api.friendList().then(setFriends).catch(() => undefined);
+  }, []);
+
+  // 草稿持久化（localStorage，切换页/杀进程不丢）
+  useEffect(() => {
+    const timer = setTimeout(() => {
+      try {
+        localStorage.setItem(DRAFT_KEY, JSON.stringify(draft));
+      } catch {
+        // 存储满忽略
+      }
+    }, 300);
+    return () => clearTimeout(timer);
+  }, [draft]);
+
+  const dirty = draft.content.trim().length > 0 || draft.images.length > 0 || draft.location.trim().length > 0;
+
+  const back = () => {
+    if (dirty) {
+      setConfirmLeave(true);
+      return;
+    }
+    goBack("moments");
+  };
+
+  const pickImages = async (files: FileList | null) => {
+    if (!files) return;
+    const room = 9 - draft.images.length;
+    const picked = [...files].slice(0, room);
+    const compressed: string[] = [];
+    for (const file of picked) {
+      const { full } = await compressImage(file);
+      if (full) compressed.push(full);
+    }
+    setDraft((d) => ({ ...d, images: [...d.images, ...compressed].slice(0, 9) }));
+  };
+
+  const publish = useCallback(async () => {
+    if (publishing) return; // 防连点（M2-4C）
+    if (!draft.content.trim() && draft.images.length === 0) {
+      setToast("写点什么或加张图吧");
+      return;
+    }
+    setPublishing(true);
+    try {
+      await socialApi.momentSave(
+        draft.content,
+        draft.images,
+        draft.location.trim() || null,
+        draft.authorFriendId,
+      );
+      try {
+        localStorage.removeItem(DRAFT_KEY);
+      } catch {
+        // 忽略
+      }
+      setToast("已发布");
+      setTimeout(() => navigate("/moments"), 400);
+    } catch (e) {
+      setToast(String(e));
+      setPublishing(false);
+    }
+  }, [draft, publishing]);
+
+  return (
+    <section className="secondary-page" data-testid="moment-publish-page">
+      <PageHeader
+        title="发布动态"
+        onBack={back}
+        testId="moment-publish-header"
+        right={
+          <button
+            type="button"
+            className="send-button"
+            disabled={publishing}
+            onClick={() => void publish()}
+            data-testid="moment-publish-btn"
+          >
+            {publishing ? "发布中…" : "发布"}
+          </button>
+        }
+      />
+      <div className="page-scroll">
+        {/* 身份切换（M2-4C：我 / 朋友代发） */}
+        <div className="identity-switch" data-testid="moment-identity">
+          <button
+            type="button"
+            className={`identity-chip ${draft.authorFriendId ? "" : "identity-chip--active"}`}
+            onClick={() => setDraft((d) => ({ ...d, authorFriendId: null }))}
+          >
+            我
+          </button>
+          {friends.map((f) => (
+            <button
+              type="button"
+              key={f.id}
+              className={`identity-chip ${draft.authorFriendId === f.id ? "identity-chip--active" : ""}`}
+              data-testid={`moment-identity-${f.id}`}
+              onClick={() => setDraft((d) => ({ ...d, authorFriendId: f.id }))}
+            >
+              {f.name}
+            </button>
+          ))}
+        </div>
+
+        <textarea
+          className="moment-editor"
+          placeholder="记录一段日常…"
+          value={draft.content}
+          onChange={(e) => setDraft((d) => ({ ...d, content: e.target.value }))}
+          data-testid="moment-content"
+        />
+
+        <div className="moment-grid moment-grid--editable">
+          {draft.images.map((img, i) => (
+            <div className="moment-grid__cell" key={i}>
+              <img src={img} alt="" className="moment-grid__img" />
+              <button
+                type="button"
+                className="moment-grid__remove"
+                aria-label="移除图片"
+                onClick={() =>
+                  setDraft((d) => ({ ...d, images: d.images.filter((_, j) => j !== i) }))
+                }
+              >
+                <Icon name="x" size={14} />
+              </button>
+            </div>
+          ))}
+          {draft.images.length < 9 ? (
+            <button
+              type="button"
+              className="moment-grid__add"
+              aria-label="添加图片"
+              data-testid="moment-add-image"
+              onClick={() => fileRef.current?.click()}
+            >
+              <Icon name="plus" size={22} />
+            </button>
+          ) : null}
+        </div>
+        <input
+          ref={fileRef}
+          type="file"
+          accept="image/*"
+          multiple
+          hidden
+          onChange={(e) => {
+            void pickImages(e.target.files);
+            e.target.value = "";
+          }}
+        />
+
+        <label className="moment-location">
+          <Icon name="map-pin" size={16} />
+          <input
+            type="text"
+            placeholder="地点（可选）"
+            value={draft.location}
+            onChange={(e) => setDraft((d) => ({ ...d, location: e.target.value }))}
+            data-testid="moment-location"
+          />
+        </label>
+      </div>
+
+      {toast ? (
+        <div className="toast" role="status" data-testid="moment-toast">
+          {toast}
+        </div>
+      ) : null}
+
+      {confirmLeave ? (
+        <div className="sheet-mask" onClick={() => setConfirmLeave(false)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <h2 className="sheet__title">离开发布页？</h2>
+            <p className="form-error">内容已保存为草稿，回来还能继续编辑。</p>
+            <div className="form-actions">
+              <button type="button" className="ghost-button" onClick={() => setConfirmLeave(false)}>
+                继续编辑
+              </button>
+              <button
+                type="button"
+                className="danger-button"
+                data-testid="moment-leave-confirm"
+                onClick={() => goBack("moments")}
+              >
+                离开（保留草稿）
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// P09 动态详情（M2-4C：自己/代发动态可删 + 确认）
+// ---------------------------------------------------------------------------
+
+export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: string }): ReactElement {
+  const [moment, setMoment] = useState<MomentRow | null>(null);
+  const [confirmDelete, setConfirmDelete] = useState(false);
+
+  useEffect(() => {
+    void socialApi.momentGet(momentId).then(setMoment).catch(() => undefined);
+  }, [momentId]);
+
+  return (
+    <section className="secondary-page" data-testid="moment-detail-page">
+      <PageHeader title="动态详情" onBack={() => goBack("moments")} testId="moment-detail-header" />
+      <div className="page-scroll">
+        {moment ? (
+          <article className="moment-card moment-card--detail" data-testid="moment-detail-card">
+            <div className="moment-card__head">
+              <Avatar src={moment.authorAvatar} name={moment.authorName} size={40} />
+              <div className="moment-card__who">
+                <span className="moment-card__name">{moment.authorName}</span>
+                <span className="moment-card__time">
+                  {new Date(moment.createdAt).toLocaleString("zh-CN")}
+                </span>
+              </div>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="删除动态"
+                data-testid="moment-detail-delete"
+                onClick={() => setConfirmDelete(true)}
+              >
+                <Icon name="trash" size={18} />
+              </button>
+            </div>
+            {moment.content ? <p className="moment-card__text">{moment.content}</p> : null}
+            {moment.images.length > 0 ? (
+              <div className={`moment-grid moment-grid--${Math.min(moment.images.length, 9)}`}>
+                {moment.images.map((img, i) => (
+                  <img key={i} src={img} alt="" className="moment-grid__img" />
+                ))}
+              </div>
+            ) : null}
+            {moment.location ? (
+              <p className="moment-card__location">
+                <Icon name="map-pin" size={13} /> {moment.location}
+              </p>
+            ) : null}
+          </article>
+        ) : (
+          <div className="state-card">加载中…</div>
+        )}
+      </div>
+
+      {confirmDelete && moment ? (
+        <div className="sheet-mask" onClick={() => setConfirmDelete(false)}>
+          <div className="sheet" onClick={(e) => e.stopPropagation()}>
+            <h2 className="sheet__title">删除这条动态？</h2>
+            <p className="form-error">删除后不可恢复。</p>
+            <div className="form-actions">
+              <button type="button" className="ghost-button" onClick={() => setConfirmDelete(false)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="danger-button"
+                data-testid="moment-delete-confirm"
+                onClick={() => {
+                  void socialApi.momentDelete(moment.id).then(() => goBack("moments"));
+                }}
+              >
+                确认删除
+              </button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+    </section>
+  );
+}
+
+// ---------------------------------------------------------------------------
+// 动态列表（P04「我的动态」/ P06「她的动态」）
+// ---------------------------------------------------------------------------
+
+export function MomentListPage({ author }: { parentTab?: string; author: string }): ReactElement {
+  const { route } = useNav();
+  const [rows, setRows] = useState<MomentRow[]>([]);
+  const [loaded, setLoaded] = useState(false);
+
+  useEffect(() => {
+    const key = author || "me";
+    void socialApi
+      .momentList(key, 50)
+      .then((list) => {
+        setRows(list);
+        setLoaded(true);
+      })
+      .catch(() => setLoaded(true));
+  }, [author, route]);
+
+  return (
+    <section className="secondary-page" data-testid="moment-list-page">
+      <PageHeader
+        title={author && author !== "me" ? "她的动态" : "我的动态"}
+        onBack={() => goBack("me")}
+        testId="moment-list-header"
+      />
+      <div className="page-scroll">
+        {loaded && rows.length === 0 ? (
+          <div className="state-card" data-testid="moment-list-empty">
+            <Icon name="image" size={28} />
+            <p>还没有动态</p>
+          </div>
+        ) : (
+          <div className="moment-list">
+            {rows.map((m) => (
+              <article key={m.id} className="moment-card" onClick={() => navigate(`/moment/${m.id}`)}>
+                <div className="moment-card__head">
+                  <Avatar src={m.authorAvatar} name={m.authorName} size={38} />
+                  <div className="moment-card__who">
+                    <span className="moment-card__name">{m.authorName}</span>
+                    <span className="moment-card__time">
+                      {new Date(m.createdAt).toLocaleDateString("zh-CN")}
+                    </span>
+                  </div>
+                </div>
+                {m.content ? <p className="moment-card__text">{m.content}</p> : null}
+                {m.images.length > 0 ? (
+                  <div className={`moment-grid moment-grid--${Math.min(m.images.length, 9)}`}>
+                    {m.images.slice(0, 9).map((img, i) => (
+                      <img key={i} src={img} alt="" className="moment-grid__img" />
+                    ))}
+                  </div>
+                ) : null}
+              </article>
+            ))}
+          </div>
+        )}
+      </div>
+    </section>
+  );
+}

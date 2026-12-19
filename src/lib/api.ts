@@ -188,6 +188,7 @@ export interface FriendListItem {
   name: string;
   avatar: string | null;
   signature: string | null;
+  groupName: string | null;
   wakeStart: string;
   wakeEnd: string;
   modelBound: boolean;
@@ -370,6 +371,9 @@ export interface ChatUsageView {
 export interface ChatInitView {
   friendId: string;
   name: string;
+  avatar: string | null;
+  wakeStart: string;
+  wakeEnd: string;
   bound: boolean;
   model: string | null;
   contextWindow: number | null;
@@ -452,4 +456,102 @@ export const DEFAULT_BUDGET = {
   dailyWarnTokens: "200000",
   compressPct: "90",
   summaryMode: "local",
+};
+
+// ---------------------------------------------------------------------------
+// M2 社交壳（P01/P02/P03/P04/P06/P09）：会话、本地搜索、动态、统计、我的资料
+// ---------------------------------------------------------------------------
+
+export interface ConversationOverview {
+  friendId: string;
+  name: string;
+  remark: string | null;
+  avatar: string | null;
+  wakeStart: string;
+  wakeEnd: string;
+  pinned: boolean;
+  muted: boolean;
+  unread: number;
+  draft: string | null;
+  draftQuote: string | null;
+  lastPreview: string | null;
+  lastRole: string | null;
+  lastStatus: string | null;
+  lastMessageAt: number | null;
+  modelBound: boolean;
+}
+
+export interface SearchHit {
+  friendId: string;
+  friendName: string;
+  avatar: string | null;
+  messageId: string | null;
+  snippet: string;
+  createdAt: number | null;
+}
+
+export interface SearchHits {
+  friends: SearchHit[];
+  messages: SearchHit[];
+}
+
+export interface MomentRow {
+  id: string;
+  authorKind: "me" | "friend";
+  authorFriendId: string | null;
+  authorName: string;
+  authorAvatar: string | null;
+  content: string;
+  /** data URL 图片（压缩图，原图不进库不外发） */
+  images: string[];
+  location: string | null;
+  createdAt: number;
+}
+
+export interface RelationStats {
+  daysSinceMet: number;
+  messageCount: number;
+  memoryCount: number;
+  totalTokens: number;
+}
+
+export interface GlobalStats {
+  friendCount: number;
+  messageCount: number;
+  momentCount: number;
+  totalTokens: number;
+  monthInputTokens: number;
+  monthOutputTokens: number;
+  monthTotalTokens: number;
+  monthTurns: number;
+  unreturnedUsageTurns: number;
+}
+
+export interface MeProfile {
+  name: string;
+  avatar: string | null;
+  signature: string;
+}
+
+export const socialApi = {
+  conversationList: () => invoke<ConversationOverview[]>("conversation_list"),
+  conversationSetFlags: (friendId: string, pinned: boolean | null, muted: boolean | null) =>
+    invoke<void>("conversation_set_flags", { friendId, pinned, muted }),
+  conversationMarkRead: (friendId: string) => invoke<void>("conversation_mark_read", { friendId }),
+  conversationSetDraft: (friendId: string, draft: string | null, quote: string | null) =>
+    invoke<void>("conversation_set_draft", { friendId, draft, quote }),
+  conversationClear: (friendId: string) => invoke<number>("conversation_clear", { friendId }),
+  searchAll: (query: string) => invoke<SearchHits>("search_all", { query }),
+  messageFriend: (messageId: string) => invoke<string | null>("message_friend", { messageId }),
+  momentList: (author: string | null, limit?: number, before?: number | null) =>
+    invoke<MomentRow[]>("moment_list", { author, limit: limit ?? 20, before: before ?? null }),
+  momentGet: (id: string) => invoke<MomentRow | null>("moment_get", { id }),
+  momentSave: (content: string, images: string[], location: string | null, authorFriendId: string | null) =>
+    invoke<MomentRow>("moment_save", { content, images, location, authorFriendId }),
+  momentDelete: (id: string) => invoke<boolean>("moment_delete", { id }),
+  momentCount: (author: string | null) => invoke<number>("moment_count", { author }),
+  relationStats: (friendId: string) => invoke<RelationStats>("relation_stats", { friendId }),
+  globalStats: () => invoke<GlobalStats>("global_stats"),
+  meProfileGet: () => invoke<MeProfile | null>("me_profile_get"),
+  meProfileSet: (profile: MeProfile) => invoke<void>("me_profile_set", { profile }),
 };

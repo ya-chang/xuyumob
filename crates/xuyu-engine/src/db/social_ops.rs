@@ -598,6 +598,7 @@ pub fn relation_stats(conn: &Connection, friend_id: &str) -> Result<RelationStat
 pub struct GlobalStats {
     pub friend_count: i64,
     pub message_count: i64,
+    pub moment_count: i64,
     pub total_tokens: i64,
     /// 本月（自然月）真实用量；服务商未返回用量的轮数单独标注，不估算。
     pub month_input_tokens: i64,
@@ -615,6 +616,11 @@ pub fn global_stats(conn: &Connection, month_start_ms: i64) -> Result<GlobalStat
     )?;
     let message_count: i64 = conn.query_row(
         "SELECT COUNT(*) FROM messages WHERE deleted_at IS NULL AND role != 'system'",
+        [],
+        |row| row.get(0),
+    )?;
+    let moment_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM moments WHERE deleted_at IS NULL",
         [],
         |row| row.get(0),
     )?;
@@ -643,6 +649,7 @@ pub fn global_stats(conn: &Connection, month_start_ms: i64) -> Result<GlobalStat
     Ok(GlobalStats {
         friend_count,
         message_count,
+        moment_count,
         total_tokens,
         month_input_tokens: month_input,
         month_output_tokens: month_output,
