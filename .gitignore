@@ -22,3 +22,5 @@ src-tauri/gen/android/.idea/
 src-tauri/gen/android/key.properties
 src-tauri/gen/android/app/src/main/jniLibs/
 tmp/
+
+src-tauri/gen/android/app/src/main/assets/

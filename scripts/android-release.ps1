@@ -71,6 +71,16 @@ if (-not $SkipFrontend) {
     npm run build:renderer | Out-Null
 }
 
+# ---- M3 审计〇.0：前端产物必须真实打进 APK assets（正式包不走 devUrl）----
+$rendererDir = Join-Path $RepoRoot 'out\renderer'
+if (-not (Test-Path (Join-Path $rendererDir 'index.html'))) { throw "前端产物缺失：$rendererDir\index.html" }
+$assetsDir = Join-Path $genDir 'app\src\main\assets'
+if (Test-Path $assetsDir) { Remove-Item $assetsDir -Recurse -Force }
+New-Item -ItemType Directory -Force -Path $assetsDir | Out-Null
+Copy-Item (Join-Path $rendererDir '*') $assetsDir -Recurse -Force
+$assetCount = (Get-ChildItem $assetsDir -Recurse -File).Count
+Write-Output "== 前端资源已拷入 APK assets（$assetCount 个文件） =="
+
 # ---- 确保 Tauri 生成的 Kotlin / tauri.build.gradle.kts 存在 ----
 $hasKotlin = Test-Path (Join-Path $genDir 'app\src\main\java\app\xuyu\mobile\generated\RustWebView.kt')
 $hasBuildKts = Test-Path (Join-Path $genDir 'app\tauri.build.gradle.kts')
@@ -201,6 +211,31 @@ foreach ($name in $order) {
         # 非 debuggable 正常
     } else {
         throw "APK 带 debuggable 标记，不是正式发布包（$name）"
+    }
+
+    # ---- M3 审计〇.0：APK 内前端资源清单校验（白屏根因回归防线）----
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    $zip = [System.IO.Compression.ZipFile]::OpenRead($outApk)
+    try {
+        $hasIndex = [bool]($zip.Entries | Where-Object { $_.FullName -eq 'assets/index.html' })
+        $jsCount = @($zip.Entries | Where-Object { $_.FullName -match '^assets/.*\.(js|css)$' }).Count
+    } finally { $zip.Dispose() }
+    if (-not $hasIndex -or $jsCount -lt 1) { throw "APK 缺前端资源（index.html=$hasIndex, js/css=$jsCount），正式包会白屏：$outApk" }
+    Write-Output "  前端资源校验: assets/index.html ✓, js/css 文件 $jsCount 个 ✓"
+
+    # ---- 安装冒烟测试（有真机/模拟器连接时自动执行；无设备时跳过并提示）----
+    $adb = Join-Path $platformTools 'adb.exe'
+    $devices = (& $adb devices) -match '\tdevice$'
+    if ($devices) {
+        Write-Output "  == 安装冒烟（检测到设备）=="
+        & $adb install -r $outApk | Select-Object -Last 1
+        & $adb shell am force-stop app.xuyu.mobile
+        & $adb shell am start -n app.xuyu.mobile/.MainActivity | Select-Object -Last 1
+        Start-Sleep -Seconds 4
+        $focus = & $adb shell dumpsys window 2>&1 | Select-String 'mCurrentFocus' | Select-Object -First 1
+        Write-Output "  冒烟窗口焦点: $focus"
+    } else {
+        Write-Output "  [未实测] 无 adb 设备：安装冒烟（装上打开到四 Tab）需真机复核，步骤见 MOBILE-BASELINE"
     }
 }
 Write-Output '== DONE =='

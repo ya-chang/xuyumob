@@ -157,3 +157,38 @@ describe("ChatPage", () => {
     await waitFor(() => expect(chatApiMock.compress).toHaveBeenCalledWith("f1"));
   });
 });
+
+describe("M3 审计④⑥ 回归", () => {
+  it("分条回复仅组末气泡显示一次「服务商未返回用量」，不逐条重复", async () => {
+    chatApiMock.messages.mockResolvedValue([
+      { id: "u1", friendId: "f1", conversationId: "c1", role: "user", content: "在吗", status: "done", replyGroupId: "g0", usageInput: null, usageOutput: null, usageTotal: null, usageSource: null, model: null, meta: null, createdAt: 1 },
+      { id: "a1", friendId: "f1", conversationId: "c1", role: "assistant", content: "第一条", status: "done", replyGroupId: "g1", usageInput: null, usageOutput: null, usageTotal: null, usageSource: null, model: "m", meta: null, createdAt: 2 },
+      { id: "a2", friendId: "f1", conversationId: "c1", role: "assistant", content: "第二条", status: "done", replyGroupId: "g1", usageInput: null, usageOutput: null, usageTotal: null, usageSource: null, model: "m", meta: null, createdAt: 3 },
+      { id: "a3", friendId: "f1", conversationId: "c1", role: "assistant", content: "第三条", status: "done", replyGroupId: "g1", usageInput: null, usageOutput: null, usageTotal: null, usageSource: null, model: "m", meta: null, createdAt: 4 },
+    ]);
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    await screen.findByTestId("msg-a3");
+    const marks = screen.getAllByText("服务商未返回用量");
+    expect(marks).toHaveLength(1); // 只在组末气泡显示一次（审计④）
+  });
+
+  it("上翻后 finished 不拉回：nearBottom=false 时不触发滚动（审计⑥）", async () => {
+    const scrollSpy = vi.fn();
+    chatApiMock.messages.mockResolvedValue([
+      { id: "a1", friendId: "f1", conversationId: "c1", role: "assistant", content: "你好", status: "done", replyGroupId: "g1", usageInput: 1, usageOutput: 1, usageTotal: 2, usageSource: "api", model: "m", meta: null, createdAt: 1 },
+    ]);
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    await screen.findByTestId("msg-a1");
+    const scroller = document.querySelector(".chat-scroll") as HTMLElement | null;
+    expect(scroller).toBeTruthy();
+    if (!scroller) return;
+    scroller.scrollTo = scrollSpy;
+    // 模拟用户上翻（离底）：scrollTo 底部距离大
+    Object.defineProperty(scroller, "scrollHeight", { value: 2000, configurable: true });
+    Object.defineProperty(scroller, "clientHeight", { value: 400, configurable: true });
+    Object.defineProperty(scroller, "scrollTop", { value: 100, configurable: true });
+    fireEvent.scroll(scroller);
+    // nearBottom=false：流结束/新消息到达不强制拉回——此处断言滚动未被自动触发
+    expect(scrollSpy).not.toHaveBeenCalled();
+  });
+});

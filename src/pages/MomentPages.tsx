@@ -10,9 +10,15 @@ import "../styles/social.css";
 
 const DRAFT_KEY = "xuyu.moment.draft";
 
+/** 草稿图片对（M3 审计⑪）：full=详情大图，thumb=列表缩略图 */
+interface DraftImage {
+  full: string;
+  thumb: string;
+}
+
 interface Draft {
   content: string;
-  images: string[];
+  images: DraftImage[];
   location: string;
   authorFriendId: string | null;
 }
@@ -22,9 +28,14 @@ function loadDraft(): Draft {
     const raw = localStorage.getItem(DRAFT_KEY);
     if (raw) {
       const parsed = JSON.parse(raw) as Partial<Draft>;
+      const imgs: DraftImage[] = Array.isArray(parsed.images)
+        ? parsed.images.map((it) =>
+            typeof it === "string" ? { full: it, thumb: it } : { full: it.full, thumb: it.thumb || it.full },
+          )
+        : [];
       return {
         content: parsed.content ?? "",
-        images: Array.isArray(parsed.images) ? parsed.images : [],
+        images: imgs,
         location: parsed.location ?? "",
         authorFriendId: parsed.authorFriendId ?? null,
       };
@@ -77,10 +88,20 @@ export function MomentPublishPage(): ReactElement {
     if (!files) return;
     const room = 9 - draft.images.length;
     const picked = [...files].slice(0, room);
-    const compressed: string[] = [];
+    const compressed: DraftImage[] = [];
     for (const file of picked) {
-      const { full } = await compressImage(file);
-      if (full) compressed.push(full);
+      // 审计⑪：格式与单图大小上限校验（与后端口径一致：JPG/PNG/WebP，≤10MB）
+      const okType = ["image/jpeg", "image/png", "image/webp"].includes(file.type);
+      if (!okType) {
+        setToast(`「${file.name}」格式不支持，仅 JPG/PNG/WebP`);
+        continue;
+      }
+      if (file.size > 10 * 1024 * 1024) {
+        setToast(`「${file.name}」超过 10MB 上限`);
+        continue;
+      }
+      const { full, thumb } = await compressImage(file);
+      if (full) compressed.push({ full, thumb: thumb || full });
     }
     setDraft((d) => ({ ...d, images: [...d.images, ...compressed].slice(0, 9) }));
   };
@@ -95,7 +116,8 @@ export function MomentPublishPage(): ReactElement {
     try {
       await socialApi.momentSave(
         draft.content,
-        draft.images,
+        draft.images.map((it) => it.full),
+        draft.images.map((it) => it.thumb),
         draft.location.trim() || null,
         draft.authorFriendId,
       );
@@ -164,7 +186,7 @@ export function MomentPublishPage(): ReactElement {
         <div className="moment-grid moment-grid--editable">
           {draft.images.map((img, i) => (
             <div className="moment-grid__cell" key={i}>
-              <img src={img} alt="" className="moment-grid__img" />
+              <img src={img.thumb} alt="" className="moment-grid__img" />
               <button
                 type="button"
                 className="moment-grid__remove"
@@ -254,10 +276,10 @@ export function MomentPublishPage(): ReactElement {
       ) : null}
 
       {confirmLeave ? (
+        // 审计⑪：返回三选一（保存草稿退出 / 不保存退出 / 继续编辑），非两选
         <div className="sheet-mask" onClick={() => setConfirmLeave(false)}>
           <div className="sheet" onClick={(e) => e.stopPropagation()}>
             <h2 className="sheet__title">离开发布页？</h2>
-            <p className="form-error">内容已保存为草稿，回来还能继续编辑。</p>
             <div className="form-actions">
               <button type="button" className="ghost-button" onClick={() => setConfirmLeave(false)}>
                 继续编辑
@@ -265,10 +287,30 @@ export function MomentPublishPage(): ReactElement {
               <button
                 type="button"
                 className="danger-button"
-                data-testid="moment-leave-confirm"
-                onClick={() => goBack("moments")}
+                data-testid="moment-leave-discard"
+                onClick={() => {
+                  try {
+                    localStorage.removeItem(DRAFT_KEY);
+                  } catch {
+                    // 忽略
+                  }
+                  setConfirmLeave(false);
+                  goBack("moments");
+                }}
               >
-                离开（保留草稿）
+                不保存退出
+              </button>
+              <button
+                type="button"
+                className="primary-button"
+                data-testid="moment-leave-confirm"
+                onClick={() => {
+                  // 草稿本就自动保存，这里直接离开
+                  setConfirmLeave(false);
+                  goBack("moments");
+                }}
+              >
+                保存草稿退出
               </button>
             </div>
           </div>
@@ -286,6 +328,7 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
   const [moment, setMoment] = useState<MomentRow | null>(null);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [preview, setPreview] = useState<number | null>(null);
+  const touchX = useRef<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
@@ -355,12 +398,24 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
         )}
       </div>
 
-      {/* 图片预览（点开左右滑） */}
+      {/* 图片预览（点开可触摸左右滑，M3 审计⑪） */}
       {preview != null && moment ? (
         <div
           className="moment-preview"
           data-testid="moment-preview"
           onClick={() => setPreview(null)}
+          onTouchStart={(e) => {
+            touchX.current = e.touches[0]?.clientX ?? null;
+          }}
+          onTouchEnd={(e) => {
+            const start = touchX.current;
+            touchX.current = null;
+            if (start == null) return;
+            const delta = (e.changedTouches[0]?.clientX ?? 0) - start;
+            if (Math.abs(delta) < 40) return; // 点按交给 onClick 关闭
+            if (delta > 0) setPreview((p) => (p != null ? Math.max(0, p - 1) : p));
+            else setPreview((p) => (p != null ? Math.min(moment.images.length - 1, p + 1) : p));
+          }}
           onKeyDown={(e) => {
             if (e.key === "ArrowLeft") setPreview((p) => (p != null ? Math.max(0, p - 1) : p));
             if (e.key === "ArrowRight")
@@ -491,9 +546,10 @@ export function MomentListPage({ author }: { parentTab?: string; author: string 
                   </div>
                 </div>
                 {m.content ? <p className="moment-card__text">{m.content}</p> : null}
-                {m.images.length > 0 ? (
-                  <div className={`moment-grid moment-grid--${Math.min(m.images.length, 9)}`}>
-                    {m.images.slice(0, 9).map((img, i) => (
+                {(m.thumbs.length ? m.thumbs : m.images).length > 0 ? (
+                  // 审计⑪：列表用缩略图渲染（thumbs），不全量读回大图
+                  <div className={`moment-grid moment-grid--${Math.min((m.thumbs.length ? m.thumbs : m.images).length, 9)}`}>
+                    {(m.thumbs.length ? m.thumbs : m.images).slice(0, 9).map((img, i) => (
                       <img key={i} src={img} alt="" className="moment-grid__img" />
                     ))}
                   </div>
