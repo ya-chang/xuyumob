@@ -50,7 +50,7 @@ fn schema_v1_creates_all_tables_and_fts() {
 
     assert_eq!(report.from_version, 0);
     assert_eq!(report.to_version, SCHEMA_VERSION);
-    assert_eq!(report.applied, vec![1, 2, 3]);
+    assert_eq!(report.applied, vec![1, 2, 3, 4]);
     assert!(report.snapshot.is_none(), "新库没有旧数据，不应产生快照");
 
     let names = table_names(&db);
@@ -84,7 +84,7 @@ fn schema_v1_creates_all_tables_and_fts() {
         .conn()
         .query_row("SELECT count(*) FROM schema_migrations", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(migration_rows, 3);
+    assert_eq!(migration_rows, 4);
 
     // 二次调用幂等
     let again = db.migrate(dir.path()).unwrap();
@@ -268,7 +268,8 @@ fn failed_migration_keeps_old_schema_and_snapshot_protects_data() {
     let snap_dir = dir.path().join("snapshots");
 
     let mut db = Database::open(&db_path).unwrap();
-    let first = db.migrate(&snap_dir).unwrap();
+    // 本测试以 v3 为起点（真实链已到 v4，自定义链覆盖其后的行为），故只执行前三个迁移
+    let first = db.migrate_with(&snap_dir, &MIGRATIONS[0..3]).unwrap();
     assert_eq!(first.applied, vec![1, 2, 3]);
 
     // 写入一条旧版本数据
@@ -340,22 +341,25 @@ fn migration_chain_must_strictly_increase() {
     db.migrate(&dir.path().join("snap")).unwrap();
 
     const DUP_A: Migration = Migration {
-        version: 4,
+        version: 5,
         name: "dup_a",
         sql: "SELECT 1;",
     };
     const DUP_B: Migration = Migration {
-        version: 4,
+        version: 5,
         name: "dup_b",
         sql: "SELECT 1;",
     };
     // 版本号重复的待执行迁移链必须被拒绝（不能悄悄跳过或重复执行）
     let err = db
-        .migrate_with(&dir.path().join("snap"), &[MIGRATIONS[0], MIGRATIONS[1], MIGRATIONS[2], DUP_A, DUP_B])
+        .migrate_with(
+            &dir.path().join("snap"),
+            &[MIGRATIONS[0], MIGRATIONS[1], MIGRATIONS[2], MIGRATIONS[3], DUP_A, DUP_B],
+        )
         .unwrap_err();
     assert!(matches!(err, EngineError::Migration(_)));
-    // 被拒绝后版本保持 3
-    assert_eq!(db.schema_version().unwrap(), 3);
+    // 被拒绝后版本保持 4
+    assert_eq!(db.schema_version().unwrap(), 4);
 }
 
 #[test]

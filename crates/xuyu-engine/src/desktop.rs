@@ -483,6 +483,7 @@ pub fn import_desktop(
 
     conn.execute("BEGIN IMMEDIATE", []).map_err(|e| err(e.to_string()))?;
     let mut imported = BTreeMap::new();
+    let mut file_errors: Vec<String> = Vec::new();
     let result = (|| -> Result<(), EngineError> {
         if matches!(mode, ImportMode::Overwrite) {
             for table in ["friends", "conversations", "messages", "memories", "summaries", "memory_raw", "moments", "providers"] {
@@ -618,10 +619,14 @@ pub fn import_desktop(
                 if let Some(b64) = data_url.split(',').nth(1) {
                     if let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(b64) {
                         if raw.len() <= 12 * 1024 * 1024 {
-                            let _ = std::fs::create_dir_all(&moments_dir);
+                            if let Err(e) = std::fs::create_dir_all(&moments_dir) {
+                                file_errors.push(format!("dtm-{}-{i}-{j}.img: 目录创建失败 {e}", m.id));
+                                continue;
+                            }
                             let fname = format!("dtm-{}-{i}-{j}.img", m.id);
-                            if std::fs::write(moments_dir.join(&fname), &raw).is_ok() {
-                                image_refs.push(fname);
+                            match std::fs::write(moments_dir.join(&fname), &raw) {
+                                Ok(()) => image_refs.push(fname),
+                                Err(e) => file_errors.push(format!("{fname}: 写入失败 {e}")),
                             }
                         }
                     }
@@ -710,6 +715,7 @@ pub fn import_desktop(
         },
         snapshot_path: Some(snapshot.to_string_lossy().to_string()),
         migrated_from: None,
+        file_errors,
     })
 }
 

@@ -81,6 +81,9 @@ pub struct ImportReport {
     pub mode: String,
     pub snapshot_path: Option<String>,
     pub migrated_from: Option<i64>,
+    /// M5-0.5：图片/插件文件落盘失败明细（DB 已提交，失败项仅资产）
+    #[serde(default)]
+    pub file_errors: Vec<String>,
 }
 
 /// 业务表全集（导入/清空范围）。
@@ -231,16 +234,28 @@ fn sha256_hex(data: &[u8]) -> String {
 // ---------------------------------------------------------------------------
 
 fn collect_dir_files(dir: &Path, prefix: &str, out: &mut Vec<(String, Vec<u8>)>) {
+    collect_dir_rec(dir, Path::new(""), prefix, out);
+}
+
+/// 递归收集目录下全部文件（M5-0.5）：嵌套子目录保留相对路径，zip 内统一 '/' 分隔。
+fn collect_dir_rec(dir: &Path, rel: &Path, prefix: &str, out: &mut Vec<(String, Vec<u8>)>) {
     if let Ok(rd) = std::fs::read_dir(dir) {
         let mut paths: Vec<PathBuf> = rd
             .filter_map(|e| e.ok())
             .map(|e| e.path())
-            .filter(|p| p.is_file())
             .collect();
         paths.sort();
         for path in paths {
-            if let (Some(name), Ok(data)) = (path.file_name(), std::fs::read(&path)) {
-                out.push((format!("{prefix}{}", name.to_string_lossy()), data));
+            let name = match path.file_name() {
+                Some(n) => n.to_string_lossy().to_string(),
+                None => continue,
+            };
+            let child_rel = rel.join(&name);
+            if path.is_dir() {
+                collect_dir_rec(&path, &child_rel, prefix, out);
+            } else if let Ok(data) = std::fs::read(&path) {
+                let rel_str = child_rel.to_string_lossy().replace('\\', "/");
+                out.push((format!("{prefix}{rel_str}"), data));
             }
         }
     }
@@ -473,6 +488,15 @@ fn load_rows(
     if rows.is_empty() {
         return Ok(0);
     }
+    // 列名白名单（M5-0.3）：列名只允许真实表结构内，非法列名整包拒绝（防拼接注入）
+    let mut info = conn
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .map_err(|e| err(e.to_string()))?;
+    let allowed: Vec<String> = info
+        .query_map([], |r| r.get::<_, String>(1))
+        .map_err(|e| err(e.to_string()))?
+        .filter_map(|x| x.ok())
+        .collect();
     // 收集列（以首行为准，全表同构）
     let cols: Vec<String> = rows[0]
         .as_object()
@@ -480,6 +504,13 @@ fn load_rows(
         .keys()
         .cloned()
         .collect();
+    for c in &cols {
+        if !allowed.contains(c) {
+            return Err(err(format!(
+                "备份包含非法列名 {table}.{c}，整包已拒绝、现有数据未改动"
+            )));
+        }
+    }
     let col_list = cols.join(", ");
     let placeholders = (1..=cols.len())
         .map(|i| format!("?{i}"))
@@ -515,10 +546,12 @@ fn load_rows(
         return Ok(rows.len());
     }
 
+    // merge 通用分支（M5-0.1）：不指定冲突目标，settings（主键 key 无 id 列）与其他表均生效；
+    // 同键覆盖、新键追加，键列（id/key）不参与更新。
     let sql = if matches!(mode, ImportMode::Merge) && !updates.is_empty() {
         format!(
             "INSERT INTO {table} ({col_list}) VALUES ({placeholders})
-             ON CONFLICT(id) DO UPDATE SET {updates}"
+             ON CONFLICT DO UPDATE SET {updates}"
         )
     } else {
         format!("INSERT OR REPLACE INTO {table} ({col_list}) VALUES ({placeholders})")
@@ -629,17 +662,14 @@ pub fn import_backup(
         }
     }
 
-    // 文件落盘（DB 已提交；文件失败只影响图片/插件资产，不回滚数据）
+    // 文件落盘（DB 已提交；文件失败只影响图片/插件资产，不回滚数据，失败逐项计入 ImportReport）
+    let mut file_errors: Vec<String> = Vec::new();
     if matches!(mode, ImportMode::Overwrite) {
         let _ = std::fs::remove_dir_all(data_dir.join("moments"));
         let _ = std::fs::remove_dir_all(data_dir.join("plugins"));
     }
     for (name, data) in &image_files {
-        let dir = data_dir.join("moments");
-        std::fs::create_dir_all(&dir).map_err(|e| err(e.to_string()))?;
-        if !name.contains("..") && !name.contains('/') && !name.contains('\\') {
-            let _ = std::fs::write(dir.join(name), data);
-        }
+        write_entry_file(&data_dir.join("moments"), name, data, &mut file_errors);
     }
     for (rel, data) in &plugin_files {
         let parts: Vec<&str> = rel.splitn(2, '/').collect();
@@ -647,11 +677,10 @@ pub fn import_backup(
             && parts[0]
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
-            && !parts[1].contains("..")
         {
-            let dir = data_dir.join("plugins").join(parts[0]);
-            std::fs::create_dir_all(&dir).map_err(|e| err(e.to_string()))?;
-            let _ = std::fs::write(dir.join(parts[1]), data);
+            write_entry_file(&data_dir.join("plugins").join(parts[0]), parts[1], data, &mut file_errors);
+        } else {
+            file_errors.push(format!("{rel}: 非法插件文件路径，已跳过"));
         }
     }
 
@@ -663,7 +692,32 @@ pub fn import_backup(
         },
         snapshot_path: Some(snapshot.to_string_lossy().to_string()),
         migrated_from,
+        file_errors,
     })
+}
+
+/// 单文件落盘（M5-0.5）：嵌套子路径自动建父目录；路径净化（逐段拒绝 .. / \\ 与空段）；
+/// 失败不吞错，计入 file_errors。
+fn write_entry_file(base: &Path, rel: &str, data: &[u8], file_errors: &mut Vec<String>) {
+    let segs: Vec<&str> = rel.split('/').collect();
+    if segs.is_empty()
+        || segs
+            .iter()
+            .any(|s| s.is_empty() || *s == "." || *s == ".." || s.contains('\\'))
+    {
+        file_errors.push(format!("{rel}: 非法文件路径，已跳过"));
+        return;
+    }
+    let path = segs.iter().fold(base.to_path_buf(), |acc, s| acc.join(s));
+    if let Some(parent) = path.parent() {
+        if let Err(e) = std::fs::create_dir_all(parent) {
+            file_errors.push(format!("{rel}: 目录创建失败 {e}"));
+            return;
+        }
+    }
+    if let Err(e) = std::fs::write(&path, data) {
+        file_errors.push(format!("{rel}: 写入失败 {e}"));
+    }
 }
 
 /// 自动备份（O5A）：本地保留最近 max_copies 份，超限删旧；时机=距上次 interval_days 天。

@@ -325,3 +325,164 @@ fn chara_v2_roundtrip_keeps_worldbook_greetings_and_rejects_bad_card() {
     assert!(parse_chara_json("not json at all").is_err(), "非 JSON 拒绝");
     assert!(parse_chara_json("{}").is_err(), "空卡拒绝");
 }
+
+// ---------------------------------------------------------------------------
+// M5 第〇节回归测试：merge settings / 非法列名整包拒绝 / 嵌套文件完整往返
+// ---------------------------------------------------------------------------
+
+fn sha256_hex(data: &[u8]) -> String {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    h.update(data);
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 以给定条目重建合法备份包（manifest 重算校验和），用于构造恶意/变异包。
+fn rebuild_backup_zip(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
+    let mut files = serde_json::Map::new();
+    for (name, data) in entries {
+        files.insert(name.clone(), Value::String(sha256_hex(data)));
+    }
+    let manifest = json!({
+        "format": "xuyu-backup", "formatVersion": 1, "appVersion": "test",
+        "schemaVersion": 4, "createdAt": 0,
+        "sections": ["friends", "messages", "moments_images", "plugins"],
+        "files": Value::Object(files)
+    });
+    let mut all: Vec<(String, Vec<u8>)> = entries.to_vec();
+    all.push(("manifest.json".into(), serde_json::to_vec(&manifest).unwrap()));
+    write_zip_stored(&all)
+}
+
+#[test]
+fn backup_merge_imports_settings_and_keeps_local_key_ref() {
+    // M5-0.1：merge 导入含 settings 行必须成功（settings 主键 key 无 id 列，
+    // 旧实现 ON CONFLICT(id) 必失败）；同 key 覆盖、providers.key_ref 保留本地。
+    let dir = std::env::temp_dir().join("xuyu-test-m5-merge");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut db = Database::open_in_memory().unwrap();
+    db.migrate(&dir).unwrap();
+    seed(db.conn());
+    let bytes = export_backup(db.conn(), &dir, &BackupSections::default(), "test").unwrap();
+
+    let dir2 = std::env::temp_dir().join("xuyu-test-m5-merge-2");
+    let _ = std::fs::remove_dir_all(&dir2);
+    std::fs::create_dir_all(&dir2).unwrap();
+    let mut db2 = Database::open_in_memory().unwrap();
+    db2.migrate(&dir2).unwrap();
+    db2.conn()
+        .execute(
+            "INSERT INTO providers (id, name, base_url, key_ref, model, enabled, sort_order, meta, created_at, updated_at)
+             VALUES ('pr1', '本地名', 'https://local.example.com', 'LOCAL_KEY_KEEP', 'local-model', 1, 0, '{}', 1, 1)",
+            [],
+        )
+        .unwrap();
+    db2.conn()
+        .execute(
+            "INSERT INTO settings (key, value, updated_at) VALUES ('theme.mode', 'light', 1)",
+            [],
+        )
+        .unwrap();
+
+    let report = import_backup(db2.conn(), &dir2, &bytes, ImportMode::Merge, "test").unwrap();
+    assert_eq!(
+        report.imported.get("settings"),
+        Some(&1),
+        "merge 必须能导入 settings 行（M5-0.1 回归）"
+    );
+    assert!(report.file_errors.is_empty(), "无文件时无文件错误");
+    let theme: String = db2
+        .conn()
+        .query_row("SELECT value FROM settings WHERE key='theme.mode'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(theme, "dark", "同 key 以备份覆盖（merge 语义）");
+    let key: String = db2
+        .conn()
+        .query_row("SELECT key_ref FROM providers WHERE id='pr1'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(key, "LOCAL_KEY_KEEP", "merge 冲突保留本地 key_ref（O4B）");
+    let name: String = db2
+        .conn()
+        .query_row("SELECT name FROM providers WHERE id='pr1'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(name, "OpenAI", "同 id 非密钥字段以备份覆盖");
+}
+
+#[test]
+fn backup_rejects_illegal_column_names() {
+    // M5-0.3：备份行含非法列名 → 整包拒绝（防拼接注入），现有数据不动。
+    let dir = std::env::temp_dir().join("xuyu-test-m5-cols");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut db = Database::open_in_memory().unwrap();
+    db.migrate(&dir).unwrap();
+    seed(db.conn());
+    let bytes = export_backup(db.conn(), &dir, &BackupSections::default(), "test").unwrap();
+    let entries = xuyu_engine::plugin::read_zip_entries(&bytes).unwrap();
+
+    let mut evil: Vec<(String, Vec<u8>)> = entries
+        .into_iter()
+        .filter(|(n, _)| n != "manifest.json" && n != "settings.json")
+        .collect();
+    let evil_settings = json!([
+        {"key": "k1", "value": "v1", "updated_at": 1, "x); DROP TABLE settings;--": 1}
+    ]);
+    evil.push(("settings.json".into(), serde_json::to_vec(&evil_settings).unwrap()));
+    let bad = rebuild_backup_zip(&evil);
+
+    let err = import_backup(db.conn(), &dir, &bad, ImportMode::Merge, "test")
+        .expect_err("非法列名必须整包拒绝");
+    let msg = err.to_string();
+    assert!(msg.contains("非法列名"), "错误信息应指明非法列名：{msg}");
+    let n: i64 = db
+        .conn()
+        .query_row("SELECT count(*) FROM settings WHERE key='theme.mode'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 1, "拒绝导入后现有数据未改动");
+}
+
+#[test]
+fn backup_nested_plugin_files_roundtrip_and_bad_paths_reported() {
+    // M5-0.5：插件嵌套目录递归收集、导入建父目录；非法路径条目计入 file_errors 不静默。
+    let dir = std::env::temp_dir().join("xuyu-test-m5-files");
+    let _ = std::fs::remove_dir_all(&dir);
+    let nested = dir.join("plugins").join("p1").join("sub");
+    std::fs::create_dir_all(&nested).unwrap();
+    std::fs::write(nested.join("deep.txt"), b"deep-content").unwrap();
+    std::fs::write(dir.join("plugins").join("p1").join("top.txt"), b"top-content").unwrap();
+    let mut db = Database::open_in_memory().unwrap();
+    db.migrate(&dir).unwrap();
+    seed(db.conn());
+
+    let bytes = export_backup(db.conn(), &dir, &BackupSections::default(), "test").unwrap();
+    let entries = xuyu_engine::plugin::read_zip_entries(&bytes).unwrap();
+    assert!(
+        entries.iter().any(|(n, _)| n == "plugin-files/p1/sub/deep.txt"),
+        "嵌套插件文件必须递归收集进包"
+    );
+
+    let dir2 = std::env::temp_dir().join("xuyu-test-m5-files-2");
+    let _ = std::fs::remove_dir_all(&dir2);
+    std::fs::create_dir_all(&dir2).unwrap();
+    let mut db2 = Database::open_in_memory().unwrap();
+    db2.migrate(&dir2).unwrap();
+    let report = import_backup(db2.conn(), &dir2, &bytes, ImportMode::Merge, "test").unwrap();
+    assert!(report.file_errors.is_empty(), "正常文件无错误：{:?}", report.file_errors);
+    let restored = std::fs::read(dir2.join("plugins").join("p1").join("sub").join("deep.txt")).unwrap();
+    assert_eq!(restored, b"deep-content".to_vec(), "嵌套文件导入自动建父目录并落盘");
+
+    // 变异包：非法插件路径条目 → 计入 file_errors（不静默、不越界写）
+    let mut evil: Vec<(String, Vec<u8>)> = entries
+        .into_iter()
+        .filter(|(n, _)| n != "manifest.json")
+        .collect();
+    evil.push(("plugin-files/p1/../../evil.txt".into(), b"evil".to_vec()));
+    let bad = rebuild_backup_zip(&evil);
+    let report2 = import_backup(db2.conn(), &dir2, &bad, ImportMode::Merge, "test").unwrap();
+    assert!(
+        !report2.file_errors.is_empty(),
+        "非法路径必须计入 ImportReport.file_errors"
+    );
+    assert!(!dir2.join("evil.txt").exists(), "禁止越界写盘");
+}
