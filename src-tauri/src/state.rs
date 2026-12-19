@@ -137,6 +137,13 @@ pub fn init_state(data_dir: &Path) -> Result<AppState, String> {
         jobs: Arc::new(Mutex::new(HashMap::new())),
         gen_lock: Arc::new(tokio::sync::Mutex::new(())),
     };
+
+    // P02 D7A：首次启动预置 1 位可删示例朋友（删除后不复活、升级不重复预置）。
+    {
+        let db_guard = state.db.lock().expect("db mutex poisoned");
+        let _ = xuyu_engine::db::social_ops::seed_example_friend_if_needed(db_guard.conn());
+    }
+
     state.log(
         "INFO",
         &format!(

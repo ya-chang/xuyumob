@@ -4,6 +4,7 @@ pub mod chat_ops;
 pub mod memory_store;
 pub mod migrate;
 pub mod ops;
+pub mod social_ops;
 
 use std::path::{Path, PathBuf};
 use std::time::Duration;

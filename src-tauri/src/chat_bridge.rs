@@ -222,6 +222,18 @@ fn prepare(
             },
         )
         .map_err(|e| format!("写入消息失败: {e}"))?;
+        // P01：用户消息更新会话摘要并清空草稿（发送成功即草稿归零）。
+        let preview: String = content.chars().take(30).collect();
+        let _ = xuyu_engine::db::social_ops::conversation_touch(
+            conn,
+            friend_id,
+            "user",
+            &preview,
+            "done",
+            now_ms(),
+            false,
+        );
+        let _ = xuyu_engine::db::social_ops::conversation_set_draft(conn, friend_id, None, None);
     }
 
     let max_tokens = get_setting(conn, "token.budget.max_output_tokens")
@@ -630,6 +642,22 @@ fn start_generation(
             error_kind.as_deref(),
             error_detail.as_deref(),
         );
+
+        // P01 会话摘要与未读：回复写行后更新会话列表摘要；完成的回复未读 +1
+        // （打开会话即由前端 mark_read 清零）。
+        if !rows_written.is_empty() {
+            let preview: String = text.chars().take(30).collect();
+            let db_guard = db.lock().expect("db mutex poisoned");
+            let _ = xuyu_engine::db::social_ops::conversation_touch(
+                db_guard.conn(),
+                &friend2,
+                "assistant",
+                &preview,
+                status,
+                now_ms(),
+                status == "done",
+            );
+        }
 
         // M2 审计⑥：LLM 摘要调用记账行（role='system' + meta.kind=summary，不进聊天列表、
         // 只进用量汇总；messages 表 role CHECK 只允许 user/assistant/system）。

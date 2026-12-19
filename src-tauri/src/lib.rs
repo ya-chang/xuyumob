@@ -3,6 +3,7 @@ mod commands;
 mod friend_bridge;
 mod keystore_bridge;
 mod provider_bridge;
+mod social_bridge;
 mod state;
 mod system_ui_bridge;
 
@@ -52,6 +53,22 @@ pub fn run() {
             chat_bridge::chat_stop,
             chat_bridge::chat_retry,
             chat_bridge::chat_compress,
+            social_bridge::conversation_list,
+            social_bridge::conversation_set_flags,
+            social_bridge::conversation_mark_read,
+            social_bridge::conversation_set_draft,
+            social_bridge::conversation_clear,
+            social_bridge::search_all,
+            social_bridge::message_friend,
+            social_bridge::moment_list,
+            social_bridge::moment_get,
+            social_bridge::moment_save,
+            social_bridge::moment_delete,
+            social_bridge::moment_count,
+            social_bridge::relation_stats,
+            social_bridge::global_stats,
+            social_bridge::me_profile_get,
+            social_bridge::me_profile_set,
         ])
         .run(tauri::generate_context!())
         .expect("error while running 絮语 Xuyu Mobile");
