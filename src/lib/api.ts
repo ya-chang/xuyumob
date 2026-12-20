@@ -694,6 +694,9 @@ export const themeBgSave = (friendId: string | null, b64: string) =>
   invoke<string>("theme_bg_save", { friendId, b64 });
 export const themeBgRemove = (friendId: string | null) =>
   invoke<void>("theme_bg_remove", { friendId });
+/** M5 修复轮 P1-29：背景文件读回 data URL（asset 协议保持禁用） */
+export const themeBgLoad = (friendId: string | null) =>
+  invoke<string | null>("theme_bg_load", { friendId });
 
 // ---------------------------------------------------------------------------
 // P13 数据备份（M4）：全量导出/预览/导入/自动备份/快照回滚；Key 永不进备份（O4B）

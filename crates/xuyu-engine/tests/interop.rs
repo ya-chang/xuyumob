@@ -573,3 +573,35 @@ fn backup_overwrite_only_clears_tables_present_in_package() {
         .unwrap();
     assert_eq!(friends_left, 0, "包内 friends.json 覆盖：friends 应被清空");
 }
+
+
+#[test]
+fn backup_export_excludes_soft_deleted_rows() {
+    // M5 修复轮 P1-30：软删行（deleted_at 非空）不进备份，已删数据不随备份回流。
+    let dir = std::env::temp_dir().join("xuyu-test-softdel-export");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut db = Database::open_in_memory().unwrap();
+    db.migrate(&dir).unwrap();
+    db.conn()
+        .execute(
+            "INSERT INTO friends (id, name, created_at, updated_at) VALUES ('f-keep', '留下的', 1, 1)",
+            [],
+        )
+        .unwrap();
+    db.conn()
+        .execute(
+            "INSERT INTO friends (id, name, deleted_at, created_at, updated_at) VALUES ('f-gone', '已删的', 1, 1, 1)",
+            [],
+        )
+        .unwrap();
+    let bytes = export_backup(db.conn(), &dir, &BackupSections::default(), "t").unwrap();
+    let entries = xuyu_engine::plugin::read_zip_entries(&bytes).unwrap();
+    let friends_json = entries
+        .iter()
+        .find(|(n, _)| n == "friends.json")
+        .expect("应含 friends.json");
+    let text = String::from_utf8_lossy(&friends_json.1);
+    assert!(text.contains("f-keep"), "未删行应导出");
+    assert!(!text.contains("f-gone"), "软删行不得进备份: {text}");
+}

@@ -534,18 +534,28 @@ fn check_registry_items(items: &serde_json::Value) -> Result<(), DbError> {
 
 /// registry 三源降级（M3 P11）：仅允许 https，按序请求，首个 200 且 JSON 合法者胜出。
 pub async fn fetch_registry(urls: &[String]) -> Result<(String, serde_json::Value), DbError> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(8))
-        .build()
-        .map_err(|e| err(format!("网络初始化失败: {e}")))?;
     let mut last_err = "无可用市场源".to_string();
     for url in urls.iter().take(3) {
         if !url.starts_with("https://") {
             last_err = format!("{url}: 市场源必须为 https");
             continue;
         }
+        // M5 修复轮 P1-29：重定向仅同 host https（防 302 绕过源校验）+ 清单 2MB 限流。
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(8))
+            .redirect(crate::providers::same_host_redirect_policy(url))
+            .build()
+            .map_err(|e| err(format!("网络初始化失败: {e}")))?;
         match client.get(url).send().await {
             Ok(resp) if resp.status().is_success() => {
+                let limited = resp
+                    .content_length()
+                    .map(|l| l > 2 * 1024 * 1024)
+                    .unwrap_or(false);
+                if limited {
+                    last_err = format!("{url}: 清单响应超出大小上限");
+                    continue;
+                }
                 match resp.json::<serde_json::Value>().await {
                     Ok(items) => match check_registry_items(&items) {
                         Ok(()) => return Ok((url.clone(), items)),
@@ -566,20 +576,34 @@ pub async fn download_verified(url: &str, expect_sha256: &str) -> Result<Vec<u8>
     if !url.starts_with("https://") {
         return Err(err("下载源必须为 https"));
     }
+    // M5 修复轮 P1-29：重定向仅同 host https + 下载体积上限（与备份/更新同口径）。
+    const MAX_PLUGIN_ZIP_BYTES: u64 = 200 * 1024 * 1024;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(120))
+        .redirect(crate::providers::same_host_redirect_policy(url))
         .build()
         .map_err(|e| err(format!("网络初始化失败: {e}")))?;
-    let bytes = client
+    let resp = client
         .get(url)
         .send()
         .await
         .map_err(|e| err(format!("下载失败: {e}")))?
         .error_for_status()
-        .map_err(|e| err(format!("下载失败: {e}")))?
+        .map_err(|e| err(format!("下载失败: {e}")))?;
+    if resp
+        .content_length()
+        .map(|l| l > MAX_PLUGIN_ZIP_BYTES)
+        .unwrap_or(false)
+    {
+        return Err(err("插件包超出下载大小上限"));
+    }
+    let bytes = resp
         .bytes()
         .await
         .map_err(|e| err(format!("下载读取失败: {e}")))?;
+    if bytes.len() as u64 > MAX_PLUGIN_ZIP_BYTES {
+        return Err(err("插件包超出下载大小上限"));
+    }
     use sha2::Digest;
     let mut hasher = sha2::Sha256::new();
     hasher.update(&bytes);

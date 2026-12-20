@@ -19,7 +19,7 @@ import {
 } from "../lib/api";
 import { goBack, navigate, useNav } from "../lib/router";
 import { takeChatAnchor } from "../lib/nav-hint";
-import { chatBgCss } from "../lib/theme";
+import { chatBgCssAsync, onChatBgChanged } from "../lib/theme";
 import { isAwake } from "../lib/presence";
 import "../styles/chat.css";
 
@@ -345,6 +345,22 @@ export function ChatPage({
   const [panel, setPanel] = useState<"none" | "emoji" | "attach">("none");
   // M5 修复轮 P1-18：表情包按需加载标记（首次打开面板时才读取）。
   const [emojiLoaded, setEmojiLoaded] = useState(false);
+  // M5 修复轮 P1-29：聊天背景 bgfile: 引用改 data URL 回读（asset 协议保持禁用）。
+  const [bgCss, setBgCss] = useState<string | null>(null);
+  useEffect(() => {
+    let alive = true;
+    const refresh = () => {
+      void chatBgCssAsync(friendId).then((css) => {
+        if (alive) setBgCss(css);
+      });
+    };
+    refresh();
+    const off = onChatBgChanged(refresh);
+    return () => {
+      alive = false;
+      off();
+    };
+  }, [friendId]);
   // P11 插件：提示词包 chips（生效范围明示）与表情包分组（P05 真实可用）
   const [packPrompts, setPackPrompts] = useState<Array<{ packName: string; scope: string; label: string; text: string }>>([]);
   const [packEmojis, setPackEmojis] = useState<Array<{ packName: string; items: Array<[string, string]> }>>([]);
@@ -824,7 +840,7 @@ export function ChatPage({
         className="chat-scroll"
         style={{
           // P10 聊天背景（全局 + 每位朋友单独，单朋友优先；M4 文件引用统一口径）
-          backgroundImage: chatBgCss(friendId) ?? undefined,
+          backgroundImage: bgCss ?? undefined,
           backgroundSize: "cover",
           backgroundPosition: "center",
         }}

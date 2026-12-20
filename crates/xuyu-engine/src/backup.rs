@@ -126,8 +126,26 @@ pub fn dump_table(conn: &rusqlite::Connection, table: &str) -> Result<Vec<Value>
     if !TABLES.contains(&table) {
         return Err(err(format!("不允许导出的表：{table}")));
     }
+    // M5 修复轮 P1-30：软删行（deleted_at 非空）不进备份——旧实现导出全部行，
+    // 已删数据随备份回流（purge 的 memory_raw 级联已在 M5R-A 修）。
+    let has_deleted_at = {
+        let mut info = conn
+            .prepare(&format!("PRAGMA table_info({table})"))
+            .map_err(|e| err(e.to_string()))?;
+        let names: Vec<String> = info
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(|e| err(e.to_string()))?
+            .filter_map(|x| x.ok())
+            .collect();
+        names.iter().any(|n| n == "deleted_at")
+    };
+    let sql = if has_deleted_at {
+        format!("SELECT * FROM {table} WHERE deleted_at IS NULL")
+    } else {
+        format!("SELECT * FROM {table}")
+    };
     let mut stmt = conn
-        .prepare(&format!("SELECT * FROM {table}"))
+        .prepare(&sql)
         .map_err(|e| err(format!("导出查询失败 {table}: {e}")))?;
     let cols: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
     let mut rows = stmt

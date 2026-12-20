@@ -163,6 +163,26 @@ pub fn check_base_url(base_url: &str, allow_private_http: bool) -> Result<(), Pr
     }
 }
 
+/// M5 修复轮 P1-29：重定向仅允许 https 且与初始 host 相同（防 302 重定向 SSRF/劫持）。
+pub fn same_host_redirect_policy(first_url: &str) -> reqwest::redirect::Policy {
+    let host = url::Url::parse(first_url)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
+        .unwrap_or_default();
+    reqwest::redirect::Policy::custom(move |attempt| {
+        let prev_same = attempt
+            .url()
+            .host_str()
+            .map(|h| h.eq_ignore_ascii_case(&host))
+            .unwrap_or(false);
+        if attempt.url().scheme() == "https" && prev_same {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    })
+}
+
 /// 兼容用户把完整端点粘进来的情况（移植自桌面 engine/router.rs）。
 pub fn normalize_base_url(base: &str) -> String {
     let trimmed = base.trim().trim_end_matches('/');
@@ -221,6 +241,8 @@ pub async fn probe_models(
     let url = format!("{}/models", normalize_base_url(base_url));
     let client = reqwest::Client::builder()
         .timeout(PROBE_TIMEOUT)
+        // M5 修复轮 P1-29：重定向仅同 host https（防 302 重定向 SSRF）+ 响应体限流。
+        .redirect(same_host_redirect_policy(&url))
         .build()
         .map_err(|e| api_err(ApiErrorKind::Address, format!("HTTP 客户端初始化失败：{e}")))?;
 
@@ -249,9 +271,23 @@ pub async fn probe_models(
         ));
     }
 
-    let body: serde_json::Value = resp
-        .json()
+    // M5 修复轮 P1-29：响应限流——models 清单 4MB 封顶，防超大响应耗尽内存。
+    const MAX_MODELS_BYTES: usize = 4 * 1024 * 1024;
+    if resp
+        .content_length()
+        .map(|l| l as usize > MAX_MODELS_BYTES)
+        .unwrap_or(false)
+    {
+        return Err(api_err(ApiErrorKind::Unknown, "模型清单响应超出大小上限"));
+    }
+    let raw = resp
+        .bytes()
         .await
+        .map_err(|e| api_err(ApiErrorKind::Unknown, format!("响应读取失败：{e}")))?;
+    if raw.len() > MAX_MODELS_BYTES {
+        return Err(api_err(ApiErrorKind::Unknown, "模型清单响应超出大小上限"));
+    }
+    let body: serde_json::Value = serde_json::from_slice(&raw)
         .map_err(|e| api_err(ApiErrorKind::Unknown, format!("响应解析失败：{e}")))?;
 
     let empty = Vec::new();

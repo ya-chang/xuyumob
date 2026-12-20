@@ -38,6 +38,7 @@ pub fn run() {
             commands::system_set_appearance,
             commands::theme_bg_save,
             commands::theme_bg_remove,
+            commands::theme_bg_load,
             backup_bridge::backup_stats,
             backup_bridge::backup_export,
             backup_bridge::backup_preview,

@@ -1,7 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <paths xmlns:android="http://schemas.android.com/apk/res/android">
-  <external-path name="my_images" path="." />
+  <!-- M5 修复轮 P1-29：移除 external-path 全开条目（旧配置可经 FileProvider 触达
+       整个外部存储）；仅保留 WebView 拍照上传的专属 Pictures 子目录、应用私有 cache
+       与 updates/（更新安装）。 -->
+  <external-files-path name="my_images" path="Pictures/" />
   <cache-path name="my_cache_images" path="." />
-  <!-- M4-C：更新安装 FileProvider 仅暴露 updates/（更新包安装用） -->
   <files-path name="xuyu_updates" path="updates/" />
 </paths>

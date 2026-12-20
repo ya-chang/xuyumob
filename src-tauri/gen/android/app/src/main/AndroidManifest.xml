@@ -29,6 +29,8 @@
             </intent-filter>
         </activity>
 
+        <!-- M5 修复轮 P1-29：FileProvider 去重复声明（旧：两个 provider 同 authority 冲突），
+             仅保留一个，路径面收窄到应用私有 cache 与 updates/（file_paths.xml）。 -->
         <provider
           android:name="androidx.core.content.FileProvider"
           android:authorities="${applicationId}.fileprovider"
@@ -37,16 +39,6 @@
           <meta-data
             android:name="android.support.FILE_PROVIDER_PATHS"
             android:resource="@xml/file_paths" />
-        </provider>
-        <!-- M4-C：更新安装 FileProvider（仅共享 updates/ 目录内 APK 给系统安装器） -->
-        <provider
-            android:name="androidx.core.content.FileProvider"
-            android:authorities="app.xuyu.mobile.fileprovider"
-            android:exported="false"
-            android:grantUriPermissions="true">
-            <meta-data
-                android:name="android.support.FILE_PROVIDER_PATHS"
-                android:resource="@xml/file_paths" />
         </provider>
     </application>
 </manifest>

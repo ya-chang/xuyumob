@@ -101,6 +101,32 @@ pub fn theme_bg_remove(state: State<'_, AppState>, friend_id: Option<String>) ->
     Ok(())
 }
 
+/// M5 修复轮 P1-29：聊天背景改 data URL 回读（asset 协议保持禁用，缩小攻击面）。
+/// 仅读取 chat-bg/ 内按键名寻址的文件，不做任意路径读取。
+#[tauri::command]
+pub fn theme_bg_load(
+    state: State<'_, AppState>,
+    friend_id: Option<String>,
+) -> Result<Option<String>, String> {
+    use base64::Engine;
+    let key = friend_id.unwrap_or_else(|| "global".to_string());
+    if !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err("背景图归属标识非法".to_string());
+    }
+    let path = state.data_dir.join("chat-bg").join(format!("{key}.img"));
+    let bytes = match std::fs::read(&path) {
+        Ok(b) => b,
+        Err(_) => return Ok(None),
+    };
+    if bytes.len() > 12_000_000 {
+        return Err("背景图文件异常过大".to_string());
+    }
+    Ok(Some(format!(
+        "data:image/jpeg;base64,{}",
+        base64::engine::general_purpose::STANDARD.encode(bytes)
+    )))
+}
+
 /// 数据库地基自检：表数量、FTS 是否就绪、日志模式与文件大小（不返回任何业务数据）。
 #[tauri::command]
 pub fn db_status(state: State<'_, AppState>) -> Result<DbStatus, String> {

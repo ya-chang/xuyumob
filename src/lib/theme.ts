@@ -2,8 +2,7 @@
 // 深色三档：跟随系统 / 浅色 / 深色（data-theme）；强调色、圆滑、字号、聊天背景、气泡样式。
 // M4 审计④：主题包变量停用即移除；聊天背景落文件（data URL 静默失败已根治）；
 // 状态栏/导航栏图标明暗随深色。
-import { convertFileSrc } from "@tauri-apps/api/core";
-import { systemSetAppearance, themeBgRemove, themeBgSave } from "./api";
+import { systemSetAppearance, themeBgLoad, themeBgRemove, themeBgSave } from "./api";
 import { compressImage } from "./image";
 
 export interface ThemeConfig {
@@ -79,17 +78,46 @@ const BASE_FONTS: Record<string, number> = {
 /** M4 审计④：记录主题包实际写入过的变量，停用/更换时先 removeProperty 旧值，防叠加残留。 */
 let appliedPackVars: string[] = [];
 
-/** 背景原始值 → CSS url() 值。bgfile:<path> 为文件引用（M4 落盘），data: 为旧值兼容。 */
+/** 背景原始值 → CSS url() 值（同步版：仅处理 data:/http 等内联值）。
+ *  bgfile:<key> 为落盘文件引用（M4）；M5 修复轮 P1-29 起改经 chatBgCssAsync
+ *  由后端读回 data URL（asset 协议保持禁用，缩小攻击面），同步版不再产出该分支。 */
 export function bgToCss(raw: string | null | undefined): string | null {
+  if (!raw) return null;
+  if (raw.startsWith("bgfile:")) return null;
+  return `url(${raw})`;
+}
+
+/** 背景原始值 → CSS url() 值（异步版：bgfile: 走 data URL 回读）。 */
+export async function bgToCssAsync(raw: string | null | undefined): Promise<string | null> {
   if (!raw) return null;
   if (raw.startsWith("bgfile:")) {
     try {
-      return `url(${convertFileSrc(raw.slice(7))})`;
+      const v = raw.slice(7);
+      const key = (v.split(/[\\/]/).pop() ?? "global").replace(/\.img$/, "") || "global";
+      const dataUrl = await themeBgLoad(key === "global" ? null : key);
+      return dataUrl ? `url(${dataUrl})` : null;
     } catch {
       return null;
     }
   }
   return `url(${raw})`;
+}
+
+/** 背景变更订阅（P1-29）：设置页改背景后，聊天页即时重取 data URL。 */
+type BgListener = () => void;
+const bgListeners = new Set<BgListener>();
+export function onChatBgChanged(fn: BgListener): () => void {
+  bgListeners.add(fn);
+  return () => bgListeners.delete(fn);
+}
+function notifyChatBgChanged(): void {
+  for (const fn of bgListeners) {
+    try {
+      fn();
+    } catch {
+      // 忽略单个订阅者异常
+    }
+  }
 }
 
 function isDarkNow(cfg: ThemeConfig): boolean {
@@ -137,12 +165,17 @@ export function applyTheme(cfg: ThemeConfig): void {
   }
 
   // 聊天背景（全局）：由 ChatPage 按 friends 覆盖优先级取用。
-  const bgCss = bgToCss(cfg.chatBg);
-  if (bgCss) {
-    root.style.setProperty("--chat-bg-image", bgCss);
+  // M5 修复轮 P1-29：文件引用走 data URL 回读（asset 协议保持禁用）。
+  const inlineCss = bgToCss(cfg.chatBg);
+  if (inlineCss) {
+    root.style.setProperty("--chat-bg-image", inlineCss);
   } else {
     root.style.removeProperty("--chat-bg-image");
   }
+  void bgToCssAsync(cfg.chatBg).then((css) => {
+    if (css) root.style.setProperty("--chat-bg-image", css);
+    else if (!inlineCss) root.style.removeProperty("--chat-bg-image");
+  });
 
   // M4 审计④：状态栏 / 导航栏图标明暗随深色（失败不阻塞外观）。
   void systemSetAppearance(isDarkNow(cfg)).catch(() => undefined);
@@ -160,9 +193,14 @@ export function chatBgFor(friendId: string | null | undefined): string | null {
   }
 }
 
-/** 背景原始值转 CSS url()（M4 审计④：文件引用与 data URL 口径统一在此）。 */
+/** 背景原始值转 CSS url()（同步版，仅内联值；文件引用用 chatBgCssAsync）。 */
 export function chatBgCss(friendId: string | null | undefined): string | null {
   return bgToCss(chatBgFor(friendId));
+}
+
+/** 背景原始值转 CSS url()（异步版：bgfile: 经 data URL 回读，P1-29）。 */
+export async function chatBgCssAsync(friendId: string | null | undefined): Promise<string | null> {
+  return bgToCssAsync(chatBgFor(friendId));
 }
 
 /** 该朋友是否单独设置了背景（不含跟随全局的回退）。 */
@@ -186,6 +224,7 @@ export async function setChatBgFor(friendId: string | null, file: File | null): 
     }
     await themeBgRemove(friendId).catch(() => undefined);
     if (!friendId) saveTheme({ ...loadTheme(), chatBg: null });
+    notifyChatBgChanged();
     return;
   }
   const { full } = await compressImage(file);
@@ -204,6 +243,7 @@ export async function setChatBgFor(friendId: string | null, file: File | null): 
   } else {
     saveTheme({ ...loadTheme(), chatBg: raw });
   }
+  notifyChatBgChanged();
 }
 
 function KEY_BG_GLOBAL(): string {
