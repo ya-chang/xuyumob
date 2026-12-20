@@ -290,7 +290,8 @@ pub fn write_zip_deflated(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
     out
 }
 
-fn sha256_hex(data: &[u8]) -> String {
+/// SHA-256（hex）。导出/导入完整性校验共用；M5 修复轮 P1-26 回归测试需重算条目哈希，公开。
+pub fn sha256_hex(data: &[u8]) -> String {
     use sha2::Digest;
     let mut hasher = sha2::Sha256::new();
     hasher.update(data);
@@ -570,7 +571,7 @@ fn load_rows(
         .filter_map(|x| x.ok())
         .collect();
     // 收集列（以首行为准，全表同构）
-    let cols: Vec<String> = rows[0]
+    let mut cols: Vec<String> = rows[0]
         .as_object()
         .ok_or_else(|| err(format!("{table}.json 行必须是对象")))?
         .keys()
@@ -582,6 +583,14 @@ fn load_rows(
                 "备份包含非法列名 {table}.{c}，整包已拒绝、现有数据未改动"
             )));
         }
+    }
+    // M5 修复轮 P1-26：providers 的 key_ref 永不来自备份（防导入包劫持本地 Key 引用，
+    // 让服务商指向攻击者 base_url 套取本地 Key）；该列整列丢弃，导入后 Key 需本地重填。
+    if table == "providers" {
+        cols.retain(|c| c != "key_ref");
+    }
+    if cols.is_empty() {
+        return Ok(0);
     }
     let col_list = cols.join(", ");
     let placeholders = (1..=cols.len())
@@ -706,9 +715,14 @@ pub fn import_backup(
     conn.execute("BEGIN IMMEDIATE", []).map_err(|e| err(e.to_string()))?;
     let result = (|| -> Result<(), EngineError> {
         if matches!(mode, ImportMode::Overwrite) {
+            // M5 修复轮 P1-27：overwrite 只覆盖包内表——旧实现清空全部业务表，
+            // 部分包（只勾选朋友/消息等）导入会把未勾选数据一并清空。未勾选数据不动。
             for table in TABLES.iter().rev() {
-                conn.execute(&format!("DELETE FROM {table}"), [])
-                    .map_err(|e| err(e.to_string()))?;
+                let in_package = entries.iter().any(|(n, _)| n == &format!("{table}.json"));
+                if in_package {
+                    conn.execute(&format!("DELETE FROM {table}"), [])
+                        .map_err(|e| err(e.to_string()))?;
+                }
             }
         }
         for table in TABLES {

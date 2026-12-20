@@ -87,21 +87,26 @@ pub fn is_private_host(host: &str) -> bool {
     if h == "localhost" || h.ends_with(".local") || h.ends_with(".lan") || h.ends_with(".internal") {
         return true;
     }
-    // IPv6 回环 / 链路本地 / 唯一本地
-    if h == "::1" || h.starts_with("fe80:") || h.starts_with("fc") || h.starts_with("fd") {
-        return true;
+    // M5 修复轮 P1-26：IPv6 ULA/链路本地/回环仅对 IPv6 字面量判定——
+    // 旧实现对域名 starts_with("fc"/"fd") 误判（fcdomain.com 被当私网放行明文）。
+    let is_ipv6_literal = h.contains(':') || h.starts_with('[');
+    if is_ipv6_literal {
+        let core = h.trim_start_matches('[').trim_end_matches(']');
+        if core == "::1" || core.starts_with("fe80:") || core.starts_with("fc") || core.starts_with("fd") {
+            return true;
+        }
     }
-    if h.starts_with('[') && (h.contains("::1") || h.contains("fe80") || h.contains("fc") || h.contains("fd")) {
-        return true;
-    }
-    // IPv4 字面量
+    // IPv4 字面量（含 0.0.0.0 / CGNAT 100.64/10 / 基准测试段 198.18/15）
     if let Ok(ip) = h.parse::<std::net::Ipv4Addr>() {
         let o = ip.octets();
-        return o[0] == 127
+        return o[0] == 0
+            || o[0] == 127
             || o[0] == 10
+            || (o[0] == 100 && (64..=127).contains(&o[1]))
             || (o[0] == 172 && (16..=31).contains(&o[1]))
             || (o[0] == 192 && o[1] == 168)
-            || (o[0] == 169 && o[1] == 254);
+            || (o[0] == 169 && o[1] == 254)
+            || (o[0] == 198 && (18..=19).contains(&o[1]));
     }
     false
 }
@@ -118,6 +123,19 @@ pub fn check_base_url(base_url: &str, allow_private_http: bool) -> Result<(), Pr
     let host = parsed.host_str().unwrap_or("");
     if host.is_empty() {
         return Err(api_err(ApiErrorKind::Address, "baseUrl 缺少主机名"));
+    }
+    // M5 修复轮 P1-26：拒绝内嵌认证/密钥形态——user:pass@、?api_key=、# 片段。
+    if !parsed.username().is_empty() || parsed.password().is_some() {
+        return Err(api_err(
+            ApiErrorKind::Address,
+            "baseUrl 不允许携带 user:pass@ 认证串（防凭据劫持）",
+        ));
+    }
+    if parsed.query().is_some() || parsed.fragment().is_some() {
+        return Err(api_err(
+            ApiErrorKind::Address,
+            "baseUrl 不允许携带查询参数或片段（防内嵌 api_key）",
+        ));
     }
     match scheme {
         "https" => Ok(()),
@@ -275,6 +293,30 @@ mod tests {
         assert!(!is_private_host("api.deepseek.com"));
         assert!(!is_private_host("172.32.0.1")); // 不在 172.16/12
         assert!(!is_private_host("11.0.0.1"));
+    }
+
+    /// M5 修复轮 P1-26：域名 fc/fd 前缀不得误判私网；CGNAT/0.0.0.0/基准段判私网。
+    #[test]
+    fn private_host_fc_prefix_domain_and_cgnat() {
+        assert!(!is_private_host("fcdomain.com"), "域名 fc 前缀不是 IPv6 ULA");
+        assert!(!is_private_host("fdcdn.example"), "域名 fd 前缀不是 IPv6 ULA");
+        assert!(is_private_host("fd00::1"));
+        assert!(is_private_host("fc00::abcd"));
+        assert!(is_private_host("0.0.0.0"));
+        assert!(is_private_host("100.64.0.1"), "CGNAT 100.64/10 判私网");
+        assert!(is_private_host("100.127.255.255"));
+        assert!(!is_private_host("100.128.0.1"), "CGNAT 上界之外");
+        assert!(is_private_host("198.18.0.1"), "基准测试段 198.18/15 判私网");
+    }
+
+    /// M5 修复轮 P1-26：base_url 内嵌 user:pass@、?api_key=、# 片段一律拒绝（防劫持/内嵌 Key）。
+    #[test]
+    fn check_base_url_rejects_embedded_credential() {
+        assert!(check_base_url("https://user:pass@api.deepseek.com/v1", false).is_err());
+        assert!(check_base_url("https://user@api.deepseek.com/v1", false).is_err());
+        assert!(check_base_url("https://api.deepseek.com/v1?api_key=abc", false).is_err());
+        assert!(check_base_url("https://api.deepseek.com/v1#x", false).is_err());
+        assert!(check_base_url("https://api.deepseek.com/v1", false).is_ok());
     }
 
     #[test]

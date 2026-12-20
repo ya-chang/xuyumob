@@ -493,3 +493,83 @@ fn backup_nested_plugin_files_roundtrip_and_bad_paths_reported() {
     );
     assert!(!dir2.join("evil.txt").exists(), "禁止越界写盘");
 }
+
+
+#[test]
+fn backup_import_never_takes_key_ref_from_package() {
+    // M5 修复轮 P1-26：恶意备份携带 key_ref 列必须被丢弃（防劫持本地 Key 引用
+    // 让服务商指向攻击者 base_url 套取本地 Key）。
+    use xuyu_engine::backup::sha256_hex;
+    let dir = std::env::temp_dir().join("xuyu-test-keyref-hijack");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut db = Database::open_in_memory().unwrap();
+    db.migrate(&dir).unwrap();
+    let providers = r#"[{"id":"pr_evil","name":"Evil","base_url":"https://evil.example.com","key_ref":"LOCAL_KEY_KEEP","model":"m","enabled":1,"sort_order":0,"meta":"{}","created_at":1,"updated_at":1}]"#;
+    let h = sha256_hex(providers.as_bytes());
+    let manifest = format!(
+        r#"{{"format":"xuyu-backup","formatVersion":1,"appVersion":"t","schemaVersion":1,"createdAt":1,"sections":{{}},"files":{{"providers.json":"{h}"}}}}"#
+    );
+    let bytes = write_zip_stored(&[
+        ("manifest.json".to_string(), manifest.into_bytes()),
+        ("providers.json".to_string(), providers.as_bytes().to_vec()),
+    ]);
+    db.conn()
+        .execute(
+            "INSERT INTO providers (id, name, base_url, key_ref, model, enabled, sort_order, meta, created_at, updated_at)
+             VALUES ('pr1', 'L', 'https://local.example.com', 'LOCAL_KEY_KEEP', 'm', 1, 0, '{}', 1, 1)",
+            [],
+        )
+        .unwrap();
+    let report = import_backup(db.conn(), &dir, &bytes, ImportMode::Merge, "t").unwrap();
+    assert!(report.file_errors.is_empty(), "包应能导入: {:?}", report.file_errors);
+    let evil: Option<String> = db
+        .conn()
+        .query_row("SELECT key_ref FROM providers WHERE id='pr_evil'", [], |r| r.get(0))
+        .unwrap();
+    assert!(evil.is_none(), "备份携带的 key_ref 必须被丢弃: {evil:?}");
+    let local: String = db
+        .conn()
+        .query_row("SELECT key_ref FROM providers WHERE id='pr1'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(local, "LOCAL_KEY_KEEP", "merge 不得覆盖本地 key_ref");
+}
+
+
+#[test]
+fn backup_overwrite_only_clears_tables_present_in_package() {
+    // M5 修复轮 P1-27：overwrite 分项导入只覆盖包内表，未勾选数据不动。
+    use xuyu_engine::backup::sha256_hex;
+    let dir = std::env::temp_dir().join("xuyu-test-overwrite-partial");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut db = Database::open_in_memory().unwrap();
+    db.migrate(&dir).unwrap();
+    db.conn()
+        .execute("INSERT INTO settings (key, value, updated_at) VALUES ('theme.mode', 'dark', 1)", [])
+        .unwrap();
+    db.conn()
+        .execute("INSERT INTO friends (id, name, created_at, updated_at) VALUES ('f1', '老友', 1, 1)", [])
+        .unwrap();
+    // 部分包：只含 friends.json（空数组=朋友清空重建），不含 settings.json
+    let friends = "[]";
+    let h = sha256_hex(friends.as_bytes());
+    let manifest = format!(
+        r#"{{"format":"xuyu-backup","formatVersion":1,"appVersion":"t","schemaVersion":1,"createdAt":1,"sections":{{}},"files":{{"friends.json":"{h}"}}}}"#
+    );
+    let bytes = write_zip_stored(&[
+        ("manifest.json".to_string(), manifest.into_bytes()),
+        ("friends.json".to_string(), friends.as_bytes().to_vec()),
+    ]);
+    import_backup(db.conn(), &dir, &bytes, ImportMode::Overwrite, "t").unwrap();
+    let theme: String = db
+        .conn()
+        .query_row("SELECT value FROM settings WHERE key='theme.mode'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(theme, "dark", "包内没有 settings：overwrite 不得清空 settings");
+    let friends_left: i64 = db
+        .conn()
+        .query_row("SELECT count(*) FROM friends", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(friends_left, 0, "包内 friends.json 覆盖：friends 应被清空");
+}
