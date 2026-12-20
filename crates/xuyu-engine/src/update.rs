@@ -51,13 +51,16 @@ pub fn is_trusted_apk_url(url: &str) -> bool {
     let Some(rest) = url.strip_prefix("https://") else {
         return false;
     };
-    let host = rest
+    let host_port = rest
         .split(['/', '?', '#'])
         .next()
-        .unwrap_or("")
-        .split(':')
-        .next()
         .unwrap_or("");
+    // M5 修复轮 P1-25：userinfo 绕过修复——旧实现 split(':') 截断，
+    // `https://trusted.com:443@evil/` 会被误判为 trusted.com。下载源一律不接受 userinfo。
+    if host_port.contains('@') {
+        return false;
+    }
+    let host = host_port.split(':').next().unwrap_or("");
     if host.is_empty() {
         return false;
     }
@@ -96,6 +99,7 @@ pub fn parse_manifest(text: &str) -> Result<UpdateManifest, EngineError> {
 pub async fn fetch_manifest(urls: &[&str]) -> Result<UpdateManifest, EngineError> {
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(20))
+        .redirect(whitelist_redirect_policy())
         .build()
         .map_err(|e| err(e.to_string()))?;
     let mut last = "无可用清单源".to_string();
@@ -103,6 +107,9 @@ pub async fn fetch_manifest(urls: &[&str]) -> Result<UpdateManifest, EngineError
         match client.get(*url).send().await {
             Ok(resp) if resp.status().is_success() => {
                 let text = resp.text().await.map_err(|e| err(e.to_string()))?;
+                if text.len() as u64 > MAX_MANIFEST_BYTES {
+                    return Err(err("更新清单超出大小上限"));
+                }
                 return parse_manifest(&text);
             }
             Ok(resp) => last = format!("{url} → HTTP {}", resp.status()),
@@ -113,6 +120,21 @@ pub async fn fetch_manifest(urls: &[&str]) -> Result<UpdateManifest, EngineError
 }
 
 /// 下载 APK 到目录并做 SHA-256 校验：不符即删除文件报错（哈希校验层；签名校验层在 Kotlin）。
+/// M5 修复轮 P1-25/P1-29：下载体积上限（防 OOM）与白名单重定向策略。
+pub const MAX_APK_BYTES: u64 = 200 * 1024 * 1024;
+const MAX_MANIFEST_BYTES: u64 = 1024 * 1024;
+
+/// 重定向仅允许白名单 HTTPS 目标：防 302 绕过下载源校验（P1-29）。
+fn whitelist_redirect_policy() -> reqwest::redirect::Policy {
+    reqwest::redirect::Policy::custom(|attempt| {
+        if is_trusted_apk_url(attempt.url().as_str()) {
+            attempt.follow()
+        } else {
+            attempt.stop()
+        }
+    })
+}
+
 pub async fn download_apk(
     url: &str,
     dir: &Path,
@@ -128,17 +150,30 @@ pub async fn download_apk(
     std::fs::create_dir_all(dir).map_err(|e| err(e.to_string()))?;
     let client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(600))
+        .redirect(whitelist_redirect_policy())
         .build()
         .map_err(|e| err(e.to_string()))?;
-    let bytes = client
+    let resp = client
         .get(url)
         .send()
         .await
         .and_then(|r| r.error_for_status())
-        .map_err(|e| err(format!("下载失败：{e}")))?
+        .map_err(|e| err(format!("下载失败：{e}")))?;
+    // P1-25：体积上限（Content-Length 预检 + 实际字节二次校验），防超大响应 OOM。
+    if resp
+        .content_length()
+        .map(|len| len > MAX_APK_BYTES)
+        .unwrap_or(false)
+    {
+        return Err(err(format!("APK 超出下载大小上限（{}MB）", MAX_APK_BYTES / 1024 / 1024)));
+    }
+    let bytes = resp
         .bytes()
         .await
         .map_err(|e| err(format!("下载失败：{e}")))?;
+    if bytes.len() as u64 > MAX_APK_BYTES {
+        return Err(err(format!("APK 超出下载大小上限（{}MB）", MAX_APK_BYTES / 1024 / 1024)));
+    }
     let actual = sha256_hex(&bytes);
     if actual != expect {
         return Err(err(format!(
@@ -201,5 +236,15 @@ mod tests {
         // 白名单外地址：下载入口第一关必须拒绝（同步前置校验）
         assert!(!is_trusted_apk_url("https://evil.com/x.apk"));
         assert!(!dir.join("x.apk").exists(), "拒绝时不得留下文件");
+    }
+
+    /// M5 修复轮 P1-25：userinfo 绕过——`https://trusted:443@evil/` 旧实现误判为 trusted。
+    #[test]
+    fn trusted_apk_url_rejects_userinfo_spoof() {
+        assert!(!is_trusted_apk_url("https://github.com:443@evil.example/x.apk"));
+        assert!(!is_trusted_apk_url("https://objects.githubusercontent.com:@evil.example/x.apk"));
+        assert!(!is_trusted_apk_url("https://a@b@github.com/x.apk"), "多重 @ 一律拒绝");
+        assert!(is_trusted_apk_url("https://github.com/ya-chang/xuyumob/releases/download/v1/x.apk"));
+        assert!(!is_trusted_apk_url("https://evil.example/x.apk"));
     }
 }

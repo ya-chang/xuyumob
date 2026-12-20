@@ -27,6 +27,8 @@ pub struct DbStatus {
     pub fts_enabled: bool,
     pub journal_mode: String,
     pub db_bytes: u64,
+    /// M5 修复轮 P1-24：坏库自愈说明（None=正常；Some=已重建空库需从备份恢复）。
+    pub recovery: Option<String>,
 }
 
 /// 应用版本与数据版本信息（关于页 / 诊断用）。
@@ -139,6 +141,7 @@ pub fn db_status(state: State<'_, AppState>) -> Result<DbStatus, String> {
         fts_enabled,
         journal_mode,
         db_bytes,
+        recovery: state.db_recovery.clone(),
     })
 }
 

@@ -163,6 +163,15 @@ pub fn migrate_with(
     bootstrap(conn)?;
     let from_version = current_version(conn)?;
 
+    // M5 修复轮 P1-24：降级拒绝（旧实现 from_version 高于支持版本静默放行，
+    // 新库被旧代码读写即损坏）。现在明确报错，由启动层提示升级应用，绝不重建清库。
+    let max_supported = migrations.iter().map(|m| m.version).max().unwrap_or(0);
+    if from_version > max_supported {
+        return Err(EngineError::Migration(format!(
+            "数据来自更新版本的应用（库版本 {from_version} > 本版支持 {max_supported}），已拒绝打开以防数据损坏。请升级应用后重试。"
+        )));
+    }
+
     let mut pending: Vec<&Migration> = migrations
         .iter()
         .filter(|m| m.version > from_version)

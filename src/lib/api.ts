@@ -293,6 +293,8 @@ export function roughTokens(text: string): number {
 }
 
 export const api = {
+  /** M5 修复轮 P1-24：库状态（含坏库自愈说明 recovery） */
+  dbStatus: (): Promise<DbStatus> => invoke<DbStatus>("db_status"),
   providerList: () => invoke<ProviderView[]>("provider_list"),
   providerSave: (input: ProviderInput) => invoke<ProviderView>("provider_save", { input }),
   providerUsage: (id: string) => invoke<FriendBrief[]>("provider_usage", { id }),
@@ -391,6 +393,17 @@ export interface ChatUsageView {
   /** M5 修复轮 P1-15：今日消耗与日提醒阈值（旧设置只存不用，现接线） */
   todayTokens: number;
   dailyWarnTokens: number;
+}
+
+/** M5 修复轮 P1-24：库状态（recovery 非空=坏库已重建，需从备份恢复） */
+export interface DbStatus {
+  schemaVersion: number;
+  tableCount: number;
+  businessTableCount: number;
+  ftsEnabled: boolean;
+  journalMode: string;
+  dbBytes: number;
+  recovery: string | null;
 }
 
 export interface ChatInitView {

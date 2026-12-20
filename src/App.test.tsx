@@ -11,6 +11,17 @@ vi.mock("./lib/api", () => {
   const ok = (value: unknown) => vi.fn(() => Promise.resolve(value));
   return {
     onChatEvent: () => Promise.resolve(() => undefined),
+    // M5 修复轮 P1-24：坏库自愈提示依赖
+    dbStatus: () =>
+      Promise.resolve({
+        schemaVersion: 1,
+        tableCount: 1,
+        businessTableCount: 1,
+        ftsEnabled: true,
+        journalMode: "wal",
+        dbBytes: 0,
+        recovery: null as string | null,
+      }),
     roughTokens: (s: string) => Math.ceil(s.length / 2),
     SETTING_KEYS: {
       maxOutputTokens: "chat.max_output_tokens",

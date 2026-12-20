@@ -132,6 +132,23 @@ class UpdatePlugin(private val activity: Activity) : Plugin(activity) {
             invoke.reject("APK 签名与当前应用不一致，已拒绝安装")
             return
         }
+        // M5 修复轮 P1-25：Android 8+ 未授权「安装未知应用」时显式引导到系统设置页，
+        // 不再直接调起安装器被系统静默拦截。
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O &&
+            !activity.packageManager.canRequestPackageInstalls()
+        ) {
+            try {
+                val grant = Intent(
+                    android.provider.Settings.ACTION_MANAGE_APP_UNKNOWN_SOURCE,
+                    android.net.Uri.parse("package:" + activity.packageName)
+                )
+                grant.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                activity.startActivity(grant)
+            } catch (_: Exception) {
+            }
+            invoke.reject("请先在系统设置中允许「絮语」安装应用，然后重试更新")
+            return
+        }
         try {
             val authority = activity.packageName + ".fileprovider"
             val uri: Uri = FileProvider.getUriForFile(activity, authority, apk)

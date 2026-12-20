@@ -970,3 +970,21 @@ fn usage_summary_counts_soft_deleted_rows() {
         "删除后账本仍应合计两条已计费用量（旧实现只剩一条）"
     );
 }
+
+
+/// M5 修复轮 P1-24：降级拒绝——库版本高于本版支持时拒绝打开，绝不静默放行损坏数据。
+#[test]
+fn migrate_rejects_newer_schema_version() {
+    let dir = tempdir().unwrap();
+    let mut db = Database::open(&dir.path().join("xuyu.db")).unwrap();
+    db.migrate(&dir.path().join("snap")).unwrap();
+    db.conn()
+        .execute(
+            "UPDATE schema_meta SET value = '9999' WHERE key = 'schema_version'",
+            [],
+        )
+        .unwrap();
+    let err = db.migrate(&dir.path().join("snap")).unwrap_err();
+    let msg = format!("{err:?}");
+    assert!(msg.contains("数据来自更新版本"), "降级必须明示拒绝: {msg}");
+}

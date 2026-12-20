@@ -48,6 +48,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
   const [autoCopies, setAutoCopies] = useState("3");
   const [autoInterval, setAutoInterval] = useState("7");
   const [snapshots, setSnapshots] = useState<SnapshotItem[]>([]);
+  const [dbRecovery, setDbRecovery] = useState<string | null>(null);
   const [desktopOpen, setDesktopOpen] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
@@ -58,6 +59,11 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
 
   useEffect(() => {
     refresh();
+    // M5 修复轮 P1-24：坏库自愈后在此明示（旧：启动即死无任何提示）
+    Promise.resolve()
+      .then(() => api.dbStatus())
+      .then((s) => setDbRecovery(s.recovery))
+      .catch(() => undefined);
     void (async () => {
       const g = async (k: string, d: string) => (await api.settingGet(k).catch(() => null)) ?? d;
       setAutoEnabled((await g("backup.auto_enabled", "0")) === "1");
@@ -209,6 +215,12 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
             {" · "}上次备份：{stats ? fmtTimeMs(stats.lastBackupAt) : "…"}
           </span>
         </div>
+        {dbRecovery && (
+          <div className="notice-card" data-testid="p13-db-recovery-warn" role="alert">
+            <Icon name="warning" size={16} />
+            <span>{dbRecovery}</span>
+          </div>
+        )}
 
         {/* 导出备份（O1B 分项勾选，默认全勾） */}
         <h3 className="section-title">导出备份</h3>

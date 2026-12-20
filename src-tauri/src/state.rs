@@ -34,6 +34,8 @@ pub struct AppState {
     pub snapshot_dir: PathBuf,
     pub log_dir: PathBuf,
     pub db: Arc<Mutex<Database>>,
+    /// M5 修复轮 P1-24：坏库自愈说明（None=正常启动；Some=已重建空库，需从备份恢复）。
+    pub db_recovery: Option<String>,
     /// 聊天引擎（记忆 NMAFC + 情感 11 维 + 管线），朋友级状态互不串。
     pub engine: Arc<ChatEngine>,
     /// 朋友 ID → 生成中任务
@@ -106,16 +108,65 @@ pub fn append_log(log_dir: &Path, level: &str, message: &str) -> std::io::Result
 }
 
 /// 初始化数据目录：建库、跑迁移链（迁移前自动快照）、写启动日志。
+/// M5 修复轮 P1-24：数据库损坏启动自愈。打开/迁移失败时把坏库改名备份（保留证据），
+/// 新建空库并返回说明（None=正常）。坏库不再让应用启动即死。
+fn open_or_recover(
+    db_path: &Path,
+    snapshot_dir: &Path,
+) -> Result<
+    (
+        Database,
+        xuyu_engine::db::migrate::MigrationReport,
+        Option<String>,
+    ),
+    String,
+> {
+    let try_open = || -> Result<(Database, xuyu_engine::db::migrate::MigrationReport), String> {
+        let mut db = Database::open(db_path).map_err(|e| format!("打开失败: {e}"))?;
+        let report = db.migrate(snapshot_dir).map_err(|e| format!("迁移失败: {e}"))?;
+        Ok((db, report))
+    };
+    match try_open() {
+        Ok((db, report)) => Ok((db, report, None)),
+        Err(reason) => {
+            // 降级拒绝不是损坏：直接失败并明示升级，绝不重建清库。
+            if reason.contains("数据来自更新版本") {
+                return Err(reason);
+            }
+            let ts = xuyu_engine::time::now_ms();
+            let corrupt = db_path.with_file_name(format!("xuyu.db.corrupt-{ts}"));
+            let _ = std::fs::rename(db_path, &corrupt);
+            // WAL/SHM 与坏库同源：随重建一并移除（主库文件已保留证据，避免误读旧日志）。
+            let _ = std::fs::remove_file(db_path.with_extension("db-wal"));
+            let _ = std::fs::remove_file(db_path.with_extension("db-shm"));
+            let mut db = Database::open(db_path).map_err(|e| format!("重建数据库失败: {e}"))?;
+            let report = db
+                .migrate(snapshot_dir)
+                .map_err(|e| format!("重建迁移失败: {e}"))?;
+            let name = corrupt
+                .file_name()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "xuyu.db.corrupt".to_string());
+            Ok((
+                db,
+                report,
+                Some(format!(
+                    "数据库损坏已重建（原因：{reason}；原文件已备份为 {name}）。聊天与设置为空，请到「数据备份」导入最近备份恢复。"
+                )),
+            ))
+        }
+    }
+}
+
 pub fn init_state(data_dir: &Path) -> Result<AppState, String> {
     fs::create_dir_all(data_dir).map_err(|e| format!("创建数据目录失败: {e}"))?;
     let db_path = data_dir.join("xuyu.db");
     let snapshot_dir = data_dir.join("snapshots");
     let log_dir = data_dir.join("logs");
 
-    let mut db = Database::open(&db_path).map_err(|e| format!("打开数据库失败: {e}"))?;
-    let report = db
-        .migrate(&snapshot_dir)
-        .map_err(|e| format!("数据库迁移失败: {e}"))?;
+    // M5 修复轮 P1-24：数据库损坏启动自愈——旧实现 open/migrate 失败即启动死（白屏）；
+    // 现备份损坏文件（保留证据）后新建空库，recovery_note 供 UI 明示需从备份恢复。
+    let (db, report, db_recovery) = open_or_recover(&db_path, &snapshot_dir)?;
     let schema = db.schema_version().unwrap_or(-1);
 
     let db = Arc::new(Mutex::new(db));
@@ -136,6 +187,7 @@ pub fn init_state(data_dir: &Path) -> Result<AppState, String> {
         engine,
         jobs: Arc::new(Mutex::new(HashMap::new())),
         gen_lock: Arc::new(tokio::sync::Mutex::new(())),
+        db_recovery,
     };
 
     // P02 D7A：首次启动预置 1 位可删示例朋友（删除后不复活、升级不重复预置）。
@@ -229,6 +281,37 @@ mod tests {
     }
 
     #[test]
+    /// M5 修复轮 P1-24：坏库启动自愈——旧实现 open 失败即启动死；现备份坏库+新建空库+明示。
+    #[test]
+    fn init_state_recovers_from_corrupt_db_and_keeps_evidence() {
+        let dir = tempfile::tempdir().unwrap();
+        let data_dir = dir.path().join("appdata");
+        fs::create_dir_all(&data_dir).unwrap();
+        fs::write(data_dir.join("xuyu.db"), b"NOT A SQLITE DATABASE - garbage bytes").unwrap();
+        let state = init_state(&data_dir).expect("坏库不再让启动失败");
+        let note = state.db_recovery.as_deref().expect("应给出自愈说明");
+        assert!(note.contains("数据库损坏"), "说明应明示损坏重建: {note}");
+        // 证据保留：坏库改名备份
+        let kept = fs::read_dir(&data_dir)
+            .unwrap()
+            .filter_map(|e| e.ok())
+            .any(|e| e.file_name().to_string_lossy().contains("xuyu.db.corrupt-"));
+        assert!(kept, "坏库应改名保留证据");
+        // 新库可正常读写（迁移完成、schema 可查）
+        let ver: String = state
+            .db
+            .lock()
+            .unwrap()
+            .conn()
+            .query_row(
+                "SELECT value FROM schema_meta WHERE key = 'schema_version'",
+                [],
+                |r| r.get(0),
+            )
+            .expect("新库 schema 可查");
+        assert!(!ver.is_empty());
+    }
+
     fn init_state_creates_db_and_logs_never_contain_plaintext_key() {
         let dir = tempfile::tempdir().unwrap();
         let data_dir = dir.path().join("appdata");
