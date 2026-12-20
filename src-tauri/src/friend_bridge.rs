@@ -49,6 +49,9 @@ pub struct PersonaInput {
     #[serde(default)]
     pub system_prompt_override: String,
     pub sampling: Option<SamplingInput>,
+    /// M5 修复轮 P1-16：单朋友提示词包生效顺序（persona.promptPacks，可改可排序）。
+    #[serde(default)]
+    pub prompt_packs: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]

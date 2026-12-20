@@ -5,6 +5,7 @@ import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
 import {
   api,
+  pluginApi,
   roughTokens,
   type FriendInput,
   type LorebookInput,
@@ -191,6 +192,39 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
 
   const setField = (key: keyof PersonaInput["fields"], value: string) =>
     setDraft((d) => ({ ...d, persona: { ...d.persona, fields: { ...d.persona.fields, [key]: value } } }));
+
+  // M5 修复轮 P1-16：单朋友提示词包生效顺序（可改可排序；生效范围在插件中心改）。
+  const [packList, setPackList] = useState<Array<{ id: string; name: string }>>([]);
+  useEffect(() => {
+    void (async () => {
+      try {
+        const packs = await pluginApi.list();
+        setPackList(
+          packs
+            .filter((p) => p.enabled && (p.scope === "global" || p.scope === `friend:${friendId}`))
+            .map((p) => ({ id: p.id, name: p.name })),
+        );
+      } catch {
+        // 插件读取失败不阻塞编辑
+      }
+    })();
+  }, [friendId]);
+  const packOrder = useMemo(() => {
+    const order = draft.persona.promptPacks ?? [];
+    const ids = packList.map((p) => p.id);
+    const head = order.filter((id) => ids.includes(id));
+    const rest = ids.filter((id) => !head.includes(id));
+    return [...head, ...rest];
+  }, [draft.persona.promptPacks, packList]);
+  const movePack = (index: number, delta: number) => {
+    const next = [...packOrder];
+    const j = index + delta;
+    if (j < 0 || j >= next.length) return;
+    const tmp = next[index];
+    next[index] = next[j];
+    next[j] = tmp;
+    setP({ promptPacks: next });
+  };
 
   const setSampling = (patch: Partial<SamplingInput>) =>
     setDraft((d) => ({
@@ -529,6 +563,33 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                 </span>
               ) : null}
             </div>
+            {/* M5 修复轮 P1-16：单朋友提示词包生效顺序（可改可排序；启用即自动注入，chips 为手动一次性插入） */}
+            {packList.length > 0 ? (
+              <div className="token-note" data-testid="p07-pack-order">
+                <div className="field__label">提示词包生效顺序（启用即自动注入，上下可调）</div>
+                {packOrder.map((pid, i) => (
+                  <div key={pid} className="prompt-order-row">
+                    <span>{packList.find((x) => x.id === pid)?.name ?? pid}</span>
+                    <button
+                      type="button"
+                      className="ghost-button"
+                      disabled={i === 0}
+                      onClick={() => movePack(i, -1)}
+                    >
+                      上移
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost-button"
+                      disabled={i === packOrder.length - 1}
+                      onClick={() => movePack(i, 1)}
+                    >
+                      下移
+                    </button>
+                  </div>
+                ))}
+              </div>
+            ) : null}
           </div>
         ) : null}
 

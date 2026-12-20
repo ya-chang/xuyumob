@@ -9,7 +9,7 @@ use xuyu_engine::plugin::{InstalledPlugin, PluginManifest};
 
 use crate::state::AppState;
 
-fn root_of(state: &AppState) -> std::path::PathBuf {
+pub(crate) fn root_of(state: &AppState) -> std::path::PathBuf {
     state.data_dir.join("plugins")
 }
 

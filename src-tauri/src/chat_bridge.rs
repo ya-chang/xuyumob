@@ -56,6 +56,8 @@ struct PersonaParsed {
     system_prompt_override: Option<String>,
     sampling: Option<Value>,
     greeting: Option<String>,
+    /// M5 修复轮 P1-16：单朋友提示词包顺序（persona.promptPacks，可改可排序）。
+    prompt_packs: Vec<String>,
 }
 
 fn parse_persona(raw: &str) -> PersonaParsed {
@@ -64,6 +66,7 @@ fn parse_persona(raw: &str) -> PersonaParsed {
         system_prompt_override: None,
         sampling: None,
         greeting: None,
+        prompt_packs: Vec::new(),
     };
     let Ok(value) = serde_json::from_str::<Value>(raw) else {
         return empty;
@@ -114,7 +117,82 @@ fn parse_persona(raw: &str) -> PersonaParsed {
             .and_then(Value::as_str)
             .filter(|s| !s.trim().is_empty())
             .map(|s| s.to_string()),
+        prompt_packs: value
+            .get("promptPacks")
+            .and_then(Value::as_array)
+            .map(|a| {
+                a.iter()
+                    .filter_map(Value::as_str)
+                    .map(|s| s.to_string())
+                    .collect()
+            })
+            .unwrap_or_default(),
     }
+}
+
+/// prompt 预算估算（P1-9 同口径）：CJK 记 1 token，ASCII 约 4 字符 1 token。
+fn est_tokens(s: &str) -> i64 {
+    let mut cjk = 0i64;
+    let mut other = 0i64;
+    for ch in s.chars() {
+        if ch.is_whitespace() {
+            continue;
+        }
+        if (ch as u32) >= 0x2e80 {
+            cjk += 1;
+        } else {
+            other += 1;
+        }
+    }
+    cjk + (other + 3) / 4
+}
+
+/// M5 修复轮 P1-16（提示词包混合版·用户拍板口径）：启用=自动注入——
+/// 按生效范围（global=所有朋友 / friend:<id>=仅本朋友）收集启用包并按序注入；
+/// 单朋友顺序以 persona.promptPacks 为准（可改可排序），未列出的按安装序；
+/// 返回 (注入文本, 估算 token)。chips 保持手动一次性插入（前端）。
+fn prompt_pack_block(
+    conn: &rusqlite::Connection,
+    root: &std::path::Path,
+    friend_id: &str,
+    order: &[String],
+) -> Option<(String, i64)> {
+    let packs = xuyu_engine::plugin::list_installed(conn).unwrap_or_default();
+    let friend_scope = format!("friend:{}", friend_id);
+    let scope_ok =
+        |p: &xuyu_engine::plugin::InstalledPlugin| -> bool {
+            p.enabled && (p.manifest.scope == "global" || p.manifest.scope == friend_scope)
+        };
+    let mut picked: Vec<(String, String)> = Vec::new();
+    let mut collect = |p: &xuyu_engine::plugin::InstalledPlugin, picked: &mut Vec<(String, String)>| {
+        if let Ok(entries) = xuyu_engine::plugin::prompt_entries(root, &p.id) {
+            let text = entries
+                .iter()
+                .map(|(label, body)| format!("[{}] {}", label, body))
+                .collect::<Vec<_>>()
+                .join("\n");
+            if !text.trim().is_empty() {
+                picked.push((p.name.clone(), text));
+            }
+        }
+    };
+    for id in order {
+        if let Some(p) = packs.iter().find(|p| &p.id == id && scope_ok(p)) {
+            collect(p, &mut picked);
+        }
+    }
+    for p in packs.iter().filter(|p| scope_ok(p) && !order.contains(&p.id)) {
+        collect(p, &mut picked);
+    }
+    if picked.is_empty() {
+        return None;
+    }
+    let mut block = String::from("\n=== 提示词包（自动注入） ===\n");
+    for (name, text) in &picked {
+        block.push_str(&format!("【{}】\n{}\n", name, text));
+    }
+    let tokens = est_tokens(&block);
+    Some((block, tokens))
 }
 
 /// 错误四类 + 上下文过长（05：失败可重试并按类型提示）。
@@ -184,6 +262,11 @@ fn prepare(
 
     let persona = parse_persona(&friend.persona);
 
+    // M5 修复轮 P1-16（混合版·用户拍板口径）：启用=自动注入——按生效范围收集启用包，
+    // 单朋友顺序以 persona.promptPacks 为准（可改可排序）；注入计入全局注入预算。
+    let plugin_root = crate::plugin_bridge::root_of(state);
+    let pack_block = prompt_pack_block(conn, &plugin_root, friend_id, &persona.prompt_packs);
+
     // 历史（最近 15 条，走消息数组层；不含即将写入的本条；
     // M5 修复轮 P0-3：重试场景排除原用户消息，避免引擎侧重复注入）
     let rows = list_chat_messages(conn, friend_id, HISTORY_LIMIT, None)
@@ -238,6 +321,10 @@ fn prepare(
         let mut budget = eff_window - reserve;
         budget -= est(content) as i64;
         budget -= est(&persona.persona_prompt) as i64;
+        // M5 修复轮 P1-16：提示词包注入计入全局预算（占用条明示由 chat_init 返回）。
+        if let Some((_, pack_tokens)) = &pack_block {
+            budget -= pack_tokens;
+        }
         if let Some(o) = &persona.system_prompt_override {
             budget -= est(o) as i64;
         }
@@ -338,15 +425,21 @@ fn prepare(
         .flatten()
         .unwrap_or_else(|| "local".to_string());
 
+    // M5 修复轮 P1-16：提示词包自动注入块追加到人设后（按生效范围/顺序，见 prompt_pack_block）。
+    let persona_with_packs = match (&pack_block, persona.persona_prompt.is_empty()) {
+        (Some((block, _)), false) => format!("{}{}", persona.persona_prompt, block),
+        (Some((block, _)), true) => block.clone(),
+        (None, _) => persona.persona_prompt,
+    };
     let params = SendParams {
         content: content.to_string(),
         friend_id: friend_id.to_string(),
         message_id: user_message_id.clone(),
         history,
-        persona: if persona.persona_prompt.is_empty() {
+        persona: if persona_with_packs.is_empty() {
             None
         } else {
-            Some(persona.persona_prompt)
+            Some(persona_with_packs)
         },
         system_prompt_override: persona.system_prompt_override,
         lorebook_context: if lorebook_context.is_empty() {
@@ -422,6 +515,8 @@ pub struct ChatInitView {
     pub bound: bool,
     pub model: Option<String>,
     pub context_window: Option<i64>,
+    /// M5 修复轮 P1-16：当前提示词包自动注入占用（估算 token，上下文占用条明示）。
+    pub prompt_pack_tokens: i64,
     pub max_output_tokens: u64,
     pub summary_mode: String,
     pub show_token_usage: bool,
@@ -492,6 +587,16 @@ pub fn chat_init(state: State<'_, AppState>, friend_id: String) -> Result<ChatIn
         .map(|jobs| jobs.contains_key(&friend_id))
         .unwrap_or(false);
 
+    // M5 修复轮 P1-16：提示词包注入占用（估算，明示到上下文占用条）。
+    let prompt_pack_tokens = prompt_pack_block(
+        conn,
+        &crate::plugin_bridge::root_of(state.inner()),
+        &friend_id,
+        &persona.prompt_packs,
+    )
+    .map(|(_, t)| t)
+    .unwrap_or(0);
+
     Ok(ChatInitView {
         friend_id,
         name: friend.name,
@@ -501,6 +606,7 @@ pub fn chat_init(state: State<'_, AppState>, friend_id: String) -> Result<ChatIn
         bound: binding.is_some(),
         model,
         context_window,
+        prompt_pack_tokens,
         max_output_tokens: setting_u64("token.budget.max_output_tokens", DEFAULT_MAX_OUTPUT_TOKENS),
         summary_mode: setting("chat.summary_mode", "local"),
         // M5 修复轮 P1-15：布尔设置统一口径——写入端写 "1"/"0"，旧判 == "true" 永假

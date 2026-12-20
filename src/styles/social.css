@@ -1251,3 +1251,12 @@
 .search-bar__input { min-height: 44px; }
 .form-field input[type="range"] { height: 44px; }
 .ghost-button--sm, .primary-button--sm, .danger-button--sm { min-height: 44px; min-width: 44px; }
+
+/* M5 修复轮 P1-16：提示词包顺序编辑行 */
+.prompt-order-row {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 4px 0;
+}
+.prompt-order-row span { flex: 1; }

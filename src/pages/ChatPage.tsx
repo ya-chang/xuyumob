@@ -795,7 +795,8 @@ export function ChatPage({
               {contextEstimate.used} Token
             </span>
             {contextEstimate.window ? ` / 窗口 ${contextEstimate.window}` : " / 窗口未知（按朋友绑定配置）"}
-            （上一轮真实用量）· 明细
+            （上一轮真实用量）
+            {init.promptPackTokens > 0 ? ` · 含提示词包 ${init.promptPackTokens} Token` : ""}· 明细
           </>
         )}
       </button>
@@ -898,7 +899,11 @@ export function ChatPage({
               className="prompt-chips__item"
               data-testid={`prompt-chip-${i}`}
               title={`${c.packName} · ${c.scope === "global" ? "全局" : "仅本朋友"}（点击插入）`}
-              onClick={() => setInputPersist(input + c.text)}
+              onClick={() => {
+                // M5 修复轮 P1-16：chips 一次性插入——同一条文本已在输入框时不重复堆叠。
+                if (input.includes(c.text)) return;
+                setInputPersist(input + c.text);
+              }}
             >
               <Icon name="zap" size={12} />
               {c.label}

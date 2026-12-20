@@ -93,6 +93,8 @@ export interface PersonaInput {
   examples: string;
   systemPromptOverride: string;
   sampling: SamplingInput | null;
+  /** M5 修复轮 P1-16：单朋友提示词包生效顺序（可改可排序） */
+  promptPacks?: string[];
 }
 
 export interface ScheduleInput {
@@ -400,6 +402,8 @@ export interface ChatInitView {
   bound: boolean;
   model: string | null;
   contextWindow: number | null;
+  /** M5 修复轮 P1-16：提示词包自动注入占用（估算 token，上下文占用条明示） */
+  promptPackTokens: number;
   maxOutputTokens: number;
   summaryMode: string;
   showTokenUsage: boolean;
