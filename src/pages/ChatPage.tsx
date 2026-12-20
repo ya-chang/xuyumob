@@ -1,3 +1,4 @@
+import { Sheet } from "../components/Sheet";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactElement, ReactNode } from "react";
 import { Icon } from "../components/Icon";
@@ -1140,9 +1141,7 @@ export function ChatPage({
       ) : null}
 
       {moreMenu ? (
-        <div className="sheet-mask" onClick={() => setMoreMenu(false)}>
-          <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <h2 className="sheet__title">{init.name}</h2>
+        <Sheet onClose={() => setMoreMenu(false)} title={<>{init.name}</>}>
             <div className="leave-actions">
               <button
                 type="button"
@@ -1170,14 +1169,11 @@ export function ChatPage({
                 取消
               </button>
             </div>
-          </div>
-        </div>
+        </Sheet>
       ) : null}
 
       {menuFor ? (
-        <div className="sheet-mask" onClick={() => setMenuFor(null)}>
-          <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <h2 className="sheet__title">消息操作</h2>
+        <Sheet onClose={() => setMenuFor(null)} title={<>消息操作</>}>
             <div className="leave-actions">
               <button
                 type="button"
@@ -1233,14 +1229,11 @@ export function ChatPage({
                 取消
               </button>
             </div>
-          </div>
-        </div>
+        </Sheet>
       ) : null}
 
       {settingsOpen ? (
-        <div className="sheet-mask" onClick={() => setSettingsOpen(false)}>
-          <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <h2 className="sheet__title">聊天设置</h2>
+        <Sheet onClose={() => setSettingsOpen(false)} title={<>聊天设置</>}>
             <p className="sheet__hint">
               模型：{init.model ?? "未绑定"}（上下文窗口{" "}
               {init.contextWindow ?? "未知"}）
@@ -1282,14 +1275,11 @@ export function ChatPage({
                 关闭
               </button>
             </div>
-          </div>
-        </div>
+        </Sheet>
       ) : null}
 
       {usageOpen ? (
-        <div className="sheet-mask" onClick={() => setUsageOpen(false)}>
-          <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <h2 className="sheet__title">Token 明细</h2>
+        <Sheet onClose={() => setUsageOpen(false)} title={<>Token 明细</>}>
             <ul className="usage-list" data-testid="usage-detail">
               <li>
                 上次请求输入 {contextEstimate.used ?? "—"} Token
@@ -1327,14 +1317,11 @@ export function ChatPage({
             <button type="button" className="ghost-button" onClick={() => setUsageOpen(false)}>
               关闭
             </button>
-          </div>
-        </div>
+        </Sheet>
       ) : null}
 
       {bindGuide ? (
-        <div className="sheet-mask" data-testid="chat-bind-guide" onClick={() => setBindGuide(false)}>
-          <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <h2 className="sheet__title">尚未绑定模型</h2>
+        <Sheet onClose={() => setBindGuide(false)} testId="chat-bind-guide" title={<>尚未绑定模型</>}>
             <p className="form-error">这位朋友还没有绑定模型服务，绑定后才能发送消息。</p>
             <div className="form-actions">
               <button type="button" className="ghost-button" onClick={() => setBindGuide(false)}>
@@ -1352,8 +1339,7 @@ export function ChatPage({
                 去绑定
               </button>
             </div>
-          </div>
-        </div>
+        </Sheet>
       ) : null}
       {toast ? (
         <div className="toast" role="status" data-testid="chat-toast">

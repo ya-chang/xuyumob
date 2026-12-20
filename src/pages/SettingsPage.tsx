@@ -1,3 +1,4 @@
+import { Sheet } from "../components/Sheet";
 // P14 设置（M3，R1A–R7A 全 A）：分组列表 / 聊天细节 / 通知 / 语音 / 应用锁 / 语言 / 危险区。
 // 开关与 P05 聊天页同源（settings 表），即时生效；打开页面零 Token。
 import { useEffect, useState } from "react";
@@ -336,9 +337,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
       ) : null}
 
       {confirmWipe ? (
-        <div className="sheet-mask" data-testid="p14-wipe-dialog" onClick={() => setConfirmWipe(false)}>
-          <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <h2 className="sheet__title">清空全部数据？</h2>
+        <Sheet onClose={() => setConfirmWipe(false)} testId="p14-wipe-dialog" closeOnMask={false} title={<>清空全部数据？</>}>
             <p className="form-error">
               将删除全部朋友、聊天记录、动态图片、统计与设置，且不可恢复。请确认已备份重要数据。
             </p>
@@ -374,8 +373,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
                 确认清空
               </button>
             </div>
-          </div>
-        </div>
+        </Sheet>
       ) : null}
     </section>
   );

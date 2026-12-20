@@ -1,3 +1,4 @@
+import { Sheet } from "../components/Sheet";
 // P08 新建/导入页（G1A/G2A/G3A/G4A/G5B/G6B）：模板创建 / 空白创建 / 导入角色卡。
 // 导入 V2 JSON/PNG 先预览再确认；解析失败给明确原因、不产生半成品；
 // 导入内容不带任何 API Key / 模型服务信息。打开页面零 Token。
@@ -200,23 +201,18 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
       {importing ? <div className="saving-tip" data-testid="p08-importing">解析角色卡中…</div> : null}
 
       {importError ? (
-        <div className="sheet-mask" data-testid="p08-import-error">
-          <div className="sheet">
-            <h2 className="sheet__title">导入失败</h2>
+        <Sheet onClose={() => setImportError(null)} testId="p08-import-error" closeOnMask={false} title={<>导入失败</>}>
             <p className="form-error">{importError}</p>
             <div className="form-actions">
               <button type="button" className="ghost-button" onClick={() => setImportError(null)} data-testid="p08-import-error-ok">
                 知道了
               </button>
             </div>
-          </div>
-        </div>
+        </Sheet>
       ) : null}
 
       {preview ? (
-        <div className="sheet-mask" data-testid="p08-preview">
-          <div className="sheet sheet--tall">
-            <h2 className="sheet__title">导入预览</h2>
+        <Sheet onClose={() => setPreview(null)} testId="p08-preview" tall closeOnMask={false} title={<>导入预览</>}>
             <div className="preview-head">
               <span className="avatar-picker" aria-hidden="true">
                 {preview.card.avatar ? (
@@ -257,14 +253,11 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
                 确认导入
               </button>
             </div>
-          </div>
-        </div>
+        </Sheet>
       ) : null}
 
       {dup ? (
-        <div className="sheet-mask" data-testid="p08-dup-dialog">
-          <div className="sheet">
-            <h2 className="sheet__title">已有同名朋友「{dup.name}」</h2>
+        <Sheet onClose={() => setDup(null)} testId="p08-dup-dialog" closeOnMask={false} title={<>已有同名朋友「{dup.name}」</>}>
             <div className="leave-actions">
               <button type="button" className="primary-button" onClick={() => void confirmImport("replace")} data-testid="p08-dup-replace">
                 覆盖（用导入内容替换他）
@@ -276,8 +269,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
                 取消
               </button>
             </div>
-          </div>
-        </div>
+        </Sheet>
       ) : null}
     </section>
   );

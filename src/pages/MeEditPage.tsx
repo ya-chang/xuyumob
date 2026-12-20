@@ -1,3 +1,4 @@
+import { Sheet } from "../components/Sheet";
 import { useEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { PageHeader } from "../components/ShellParts";
@@ -135,9 +136,7 @@ export function MeEditPage(): ReactElement {
 
       {confirmLeave ? (
         // 审计⑫：未保存返回三选一（保存并退出 / 不保存退出 / 继续编辑）
-        <div className="sheet-mask" data-testid="me-edit-leave-dialog" onClick={() => setConfirmLeave(null)}>
-          <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <h2 className="sheet__title">资料还没保存</h2>
+        <Sheet onClose={() => setConfirmLeave(null)} testId="me-edit-leave-dialog" title={<>资料还没保存</>}>
             <div className="leave-actions">
               <button
                 type="button"
@@ -174,8 +173,7 @@ export function MeEditPage(): ReactElement {
                 保存并退出
               </button>
             </div>
-          </div>
-        </div>
+        </Sheet>
       ) : null}
     </section>
   );

@@ -220,41 +220,9 @@
   font-size: 12px;
 }
 
-.sheet {
-  position: fixed;
-  inset: 0;
-  background: rgba(0, 0, 0, 0.32);
-  display: flex;
-  align-items: flex-end;
-  z-index: 60;
-}
-
-.sheet__panel {
-  width: 100%;
-  background: var(--color-surface);
-  border-radius: var(--radius-lg, 18px) var(--radius-lg, 18px) 0 0;
-  padding: 14px 16px calc(14px + env(safe-area-inset-bottom));
-  display: flex;
-  flex-direction: column;
-  gap: 6px;
-}
-
-.sheet__title {
-  margin: 0 0 6px;
-  font-size: 15px;
-}
-
-.sheet__item {
-  text-align: left;
-  padding: 12px 6px;
-  font-size: 15px;
-  background: none;
-  border: none;
-  border-bottom: 1px solid var(--color-border);
-}
-.sheet__item--danger {
-  color: #dc2626;
-}
+/* UI 重做轮（M6U-A）：删除原 .sheet/.sheet__panel/.sheet__item 同名冲突定义。
+   .sheet 唯一定义在 forms.css（底部面板）；chat.css 不再定义任何 sheet 类，
+   避免与 forms.css 双规则叠加把面板拉成全屏遮罩、内容被 flex 横排挤成竖条。 */
 
 .setting-row {
   display: flex;

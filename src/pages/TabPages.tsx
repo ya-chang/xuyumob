@@ -1,3 +1,4 @@
+import { Sheet } from "../components/Sheet";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { Icon } from "../components/Icon";
@@ -509,9 +510,7 @@ function MessagesTab() {
       </div>
 
       {plusOpen ? (
-        <div className="sheet-mask" data-testid="messages-plus-sheet" onClick={() => setPlusOpen(false)}>
-          <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <h2 className="sheet__title">新建</h2>
+        <Sheet onClose={() => setPlusOpen(false)} testId="messages-plus-sheet" title={<>新建</>}>
             <div className="leave-actions">
               <button
                 type="button"
@@ -541,14 +540,11 @@ function MessagesTab() {
                 取消
               </button>
             </div>
-          </div>
-        </div>
+        </Sheet>
       ) : null}
 
       {actionFor ? (
-        <div className="sheet-mask" data-testid="conversation-action-sheet" onClick={() => setActionFor(null)}>
-          <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <h2 className="sheet__title">{actionFor.name}</h2>
+        <Sheet onClose={() => setActionFor(null)} testId="conversation-action-sheet" title={<>{actionFor.name}</>}>
             <div className="leave-actions">
               <button
                 type="button"
@@ -605,14 +601,11 @@ function MessagesTab() {
                 取消
               </button>
             </div>
-          </div>
-        </div>
+        </Sheet>
       ) : null}
 
       {confirmDelete ? (
-        <div className="sheet-mask" data-testid="conversation-delete-dialog" onClick={() => setConfirmDelete(null)}>
-          <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <h2 className="sheet__title">删除与「{confirmDelete.name}」的会话？</h2>
+        <Sheet onClose={() => setConfirmDelete(null)} testId="conversation-delete-dialog" closeOnMask={false} title={<>删除与「{confirmDelete.name}」的会话？</>}>
             <p className="form-error">只删除聊天记录，朋友与记忆保留。</p>
             <div className="form-actions">
               <button type="button" className="ghost-button" onClick={() => setConfirmDelete(null)}>
@@ -631,8 +624,7 @@ function MessagesTab() {
                 确认删除
               </button>
             </div>
-          </div>
-        </div>
+        </Sheet>
       ) : null}
     </>
   );
@@ -934,9 +926,7 @@ function ContactsTab() {
       ) : null}
 
       {actionFor ? (
-        <div className="sheet-mask" data-testid="contacts-action-sheet" onClick={() => setActionFor(null)}>
-          <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <h2 className="sheet__title">{actionFor.name}</h2>
+        <Sheet onClose={() => setActionFor(null)} testId="contacts-action-sheet" title={<>{actionFor.name}</>}>
             <div className="leave-actions">
               <button
                 type="button"
@@ -1011,14 +1001,11 @@ function ContactsTab() {
                 取消
               </button>
             </div>
-          </div>
-        </div>
+        </Sheet>
       ) : null}
 
       {confirmDelete ? (
-        <div className="sheet-mask" data-testid="contacts-delete-dialog" onClick={() => setConfirmDelete(null)}>
-          <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <h2 className="sheet__title">删除朋友「{confirmDelete.name}」？</h2>
+        <Sheet onClose={() => setConfirmDelete(null)} testId="contacts-delete-dialog" closeOnMask={false} title={<>删除朋友「{confirmDelete.name}」？</>}>
             <p className="form-error">
               他的人设、记忆与全部聊天记录都会删除，不可恢复。这与「删除会话」不同：删会话只清聊天记录。
             </p>
@@ -1045,13 +1032,10 @@ function ContactsTab() {
                 确认删除
               </button>
             </div>
-          </div>
-        </div>
+        </Sheet>
       ) : null}
       {moveFor ? (
-        <div className="sheet-mask" data-testid="contacts-move-group-sheet" onClick={() => setMoveFor(null)}>
-          <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <h2 className="sheet__title">移动「{moveFor.name}」到分组</h2>
+        <Sheet onClose={() => setMoveFor(null)} testId="contacts-move-group-sheet" title={<>移动「{moveFor.name}」到分组</>}>
             <div className="group-chip-row">
               {groups.map(([g]) => (
                 <button
@@ -1099,8 +1083,7 @@ function ContactsTab() {
                 移动
               </button>
             </div>
-          </div>
-        </div>
+        </Sheet>
       ) : null}
     </>
   );
@@ -1223,9 +1206,7 @@ function MomentsTab() {
         )}
       </div>
       {menuFor ? (
-        <div className="sheet-mask" data-testid="moment-menu" onClick={() => setMenuFor(null)}>
-          <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <h2 className="sheet__title">动态操作</h2>
+        <Sheet onClose={() => setMenuFor(null)} testId="moment-menu" title={<>动态操作</>}>
             <div className="leave-actions">
               <button
                 type="button"
@@ -1254,14 +1235,11 @@ function MomentsTab() {
                 取消
               </button>
             </div>
-          </div>
-        </div>
+        </Sheet>
       ) : null}
 
       {confirmDelete ? (
-        <div className="sheet-mask" onClick={() => setConfirmDelete(null)}>
-          <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <h2 className="sheet__title">删除这条动态？</h2>
+        <Sheet onClose={() => setConfirmDelete(null)} closeOnMask={false} title={<>删除这条动态？</>}>
             <p className="form-error">删除后不可恢复。</p>
             <div className="form-actions">
               <button type="button" className="ghost-button" onClick={() => setConfirmDelete(null)}>
@@ -1280,8 +1258,7 @@ function MomentsTab() {
                 确认删除
               </button>
             </div>
-          </div>
-        </div>
+        </Sheet>
       ) : null}
 
       {toast ? (

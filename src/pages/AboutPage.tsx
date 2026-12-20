@@ -1,3 +1,4 @@
+import { Sheet } from "../components/Sheet";
 // P15 关于（M3，R1B–R5B 全 B）：版本信息 / 官网 / 不放三项 / 手动检查更新 /
 // 下载哈希校验拒绝 / 更新日志跳网页 / 反馈入口 / 复制诊断信息。
 // 检查更新只手动触发（S1B）；不在启动/进入时自动请求（S5B）。
@@ -257,9 +258,7 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
 
       {/* M4 审计②：诊断信息复制前先弹预览，明示全部内容再复制 */}
       {diagOpen ? (
-        <div className="sheet-mask" data-testid="p15-diag-dialog" onClick={() => setDiagOpen(false)}>
-          <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <h2 className="sheet__title">诊断信息预览</h2>
+        <Sheet onClose={() => setDiagOpen(false)} testId="p15-diag-dialog" title={<>诊断信息预览</>}>
             <p className="placeholder-note">以下内容将复制到剪贴板（不含聊天/人设/Key）：</p>
             <pre className="diag-preview" data-testid="p15-diag-preview">
               {buildDiagnostic(info, diagLog)}
@@ -282,8 +281,7 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
                 确认复制
               </button>
             </div>
-          </div>
-        </div>
+        </Sheet>
       ) : null}
     </section>
   );

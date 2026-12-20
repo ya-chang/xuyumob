@@ -1,3 +1,4 @@
+import { Sheet } from "../components/Sheet";
 // P06 朋友详情完整版（M2-B：封面头 / 关系数据 / 专属模型 / ···菜单）。
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Icon } from "../components/Icon";
@@ -382,10 +383,9 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
         ) : null}
       </div>
 
-      {/* ··· 菜单（M2-B）：编辑人设 / 清空会话 / 删除朋友 */}
-      <div className="sheet-mask" style={{ display: menuOpen ? "block" : "none" }} onClick={() => setMenuOpen(false)}>
-        <div className="sheet" onClick={(e) => e.stopPropagation()}>
-          <h2 className="sheet__title">{view?.full.name}</h2>
+      {/* ··· 菜单（M2-B）：编辑人设 / 清空会话 / 删除朋友（UI 重做轮：条件渲染，去掉 display 开关） */}
+      {menuOpen ? (
+        <Sheet onClose={() => setMenuOpen(false)} title={<>{view?.full.name}</>}>
           <div className="leave-actions">
             <button
               type="button"
@@ -423,15 +423,11 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
               取消
             </button>
           </div>
-        </div>
-      </div>
+        </Sheet>
+      ) : null}
 
       {confirmAction ? (
-        <div className="sheet-mask" onClick={() => setConfirmAction(null)}>
-          <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <h2 className="sheet__title">
-              {confirmAction === "clear" ? "清空与他的会话？" : `删除朋友「${view?.full.name}」？`}
-            </h2>
+        <Sheet onClose={() => setConfirmAction(null)} closeOnMask={false} title={<>{confirmAction === "clear" ? "清空与他的会话？" : `删除朋友「${view?.full.name}」？`}</>}>
             <p className="form-error">
               {confirmAction === "clear"
                 ? "只删除聊天记录，朋友与记忆保留。"
@@ -465,8 +461,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                 确认
               </button>
             </div>
-          </div>
-        </div>
+        </Sheet>
       ) : null}
 
       {toast ? (
@@ -476,9 +471,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
       ) : null}
 
       {bindingOpen ? (
-        <div className="sheet-mask" data-testid="p06-binding-sheet">
-          <div className="sheet sheet--tall">
-            <h2 className="sheet__title">绑定模型（每位朋友单独绑定）</h2>
+        <Sheet onClose={() => setBindingOpen(false)} testId="p06-binding-sheet" tall closeOnMask={false} title={<>绑定模型（每位朋友单独绑定）</>}>
             {providers.length === 0 ? (
               <p data-testid="p06-binding-empty">
                 还没有模型服务商。
@@ -567,8 +560,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                 </div>
               </>
             )}
-          </div>
-        </div>
+        </Sheet>
       ) : null}
     </section>
   );

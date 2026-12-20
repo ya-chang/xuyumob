@@ -1,3 +1,4 @@
+import { Sheet } from "../components/Sheet";
 // P13 数据备份（M4，O1B O2A O3A O4B O5A O6A O7B）：
 // 数据概览卡 / 分项勾选导出（默认全勾）/ 导入先预览 → 冲突合并·覆盖 / 校验失败不动数据 /
 // 导入前自动快照可回滚 / 自动备份保留份数（本地不上传）/ 桌面互通说明与真实能力一致。
@@ -437,9 +438,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
 
       {/* 导入预览（O2A：内容构成/来源版本/Key 重填明示） */}
       {preview ? (
-        <div className="sheet-mask" data-testid="p13-preview-dialog" onClick={() => setPreview(null)}>
-          <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <h2 className="sheet__title">导入预览</h2>
+        <Sheet onClose={() => setPreview(null)} testId="p13-preview-dialog" title={<>导入预览</>}>
             <p className="field-note">
               {preview.fileName} · 来自絮语 {preview.view.appVersion}（格式 v{preview.view.formatVersion}
               {preview.view.needsMigration ? "，导入时自动迁移" : ""}）· {fmtTimeMs(preview.view.createdAt)}
@@ -475,15 +474,12 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
                 继续导入
               </button>
             </div>
-          </div>
-        </div>
+        </Sheet>
       ) : null}
 
       {/* 冲突弹窗（O3A：合并 / 覆盖 二选一） */}
       {conflict && preview ? (
-        <div className="sheet-mask" data-testid="p13-conflict-dialog" onClick={() => setConflict(false)}>
-          <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <h2 className="sheet__title">选择导入方式</h2>
+        <Sheet onClose={() => setConflict(false)} testId="p13-conflict-dialog" title={<>选择导入方式</>}>
             <p>检测到现有数据，两种方式都先自动留快照：</p>
             <div className="form-actions form-actions--column">
               <button
@@ -510,8 +506,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
                 取消
               </button>
             </div>
-          </div>
-        </div>
+        </Sheet>
       ) : null}
 
       {toast ? (

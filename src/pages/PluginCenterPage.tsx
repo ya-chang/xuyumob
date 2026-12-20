@@ -1,3 +1,4 @@
+import { Sheet } from "../components/Sheet";
 // P11 插件中心（M3，L1A–L7A 全 A）：五分类页签 / 紧凑行卡片 / 搜索 / 本地导入 /
 // 详情先看权限再装 / 启停卸载更新红点 / registry 三源降级 + 缓存 + 重试不白屏 /
 // 包校验回滚（Rust 侧 manifest/zip-slip/上限/sha256）/ 浏览零 Token。
@@ -529,9 +530,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
       ) : null}
 
       {detail ? (
-        <div className="sheet-mask" data-testid="p11-detail" onClick={() => setDetail(null)}>
-          <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <h2 className="sheet__title">{detail.name}</h2>
+        <Sheet onClose={() => setDetail(null)} testId="p11-detail" title={<>{detail.name}</>}>
             <p className="field-note">
               v{detail.version} · {detail.author || "未知作者"} · {KIND_LABEL[detail.kind]} · {fmtSize(detail.size)}
             </p>
@@ -585,14 +584,11 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                 </button>
               )}
             </div>
-          </div>
-        </div>
+        </Sheet>
       ) : null}
 
       {confirmRemove ? (
-        <div className="sheet-mask" data-testid="p11-remove-dialog" onClick={() => setConfirmRemove(null)}>
-          <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <h2 className="sheet__title">卸载「{confirmRemove.name}」？</h2>
+        <Sheet onClose={() => setConfirmRemove(null)} testId="p11-remove-dialog" closeOnMask={false} title={<>卸载「{confirmRemove.name}」？</>}>
             <p className="form-error">将删除插件文件并恢复原有外观/提示词/表情状态，不影响聊天数据。</p>
             <div className="form-actions">
               <button type="button" className="ghost-button" onClick={() => setConfirmRemove(null)}>
@@ -615,8 +611,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                 确认卸载
               </button>
             </div>
-          </div>
-        </div>
+        </Sheet>
       ) : null}
     </section>
   );

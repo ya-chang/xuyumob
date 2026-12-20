@@ -386,7 +386,7 @@ button.switch-row--link {
   background: var(--color-bg);
 }
 
-/* ---- 底部弹层（模板选择 / 编辑表单 / 删除确认） ---- */
+/* ---- 底部弹层（统一 Sheet 组件；全仓唯一 .sheet 定义，chat.css 已删同名冲突） ---- */
 .sheet-mask {
   position: fixed;
   inset: 0;
@@ -400,9 +400,19 @@ button.switch-row--link {
   width: 100%;
   max-height: 62vh;
   overflow-y: auto;
+  /* web-design-guidelines：modals/drawers/sheets 内滚动不外链 */
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
   padding: 16px 16px calc(16px + env(safe-area-inset-bottom, 0px));
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
   background: var(--color-bg-elevated);
+}
+.sheet:focus {
+  outline: none;
+}
+.sheet:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: -2px;
 }
 .sheet--tall {
   max-height: 86vh;
@@ -411,6 +421,45 @@ button.switch-row--link {
   margin: 0 0 10px;
   font-size: var(--font-lg);
   font-weight: var(--font-weight-semibold);
+  /* 标题横排单行，超长省略，禁止挤成竖排 */
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.sheet__hint {
+  margin: 0 0 10px;
+  color: var(--color-text-2);
+  font-size: var(--font-sm);
+  line-height: var(--line-height-base);
+}
+/* 弹层内选项：整行按钮（≥44dp 命中区），标题横排后单列排列 */
+.sheet__item {
+  display: block;
+  width: 100%;
+  min-height: 44px;
+  padding: 12px 6px;
+  text-align: left;
+  font-size: var(--font-md);
+  background: none;
+  border: none;
+  border-bottom: 1px solid var(--color-border);
+  color: var(--color-text);
+}
+.sheet__item--danger {
+  color: var(--color-danger);
+}
+/* 弹层内主按钮整宽（leave-actions 纵排默认拉伸，双保险） */
+.sheet .leave-actions > button,
+.sheet .form-actions--stack > button {
+  width: 100%;
+}
+/* 弹层内表单单列：标签在上、输入整宽（沿用 .field 体系，杜绝字段横排挤压） */
+.sheet .field {
+  width: 100%;
+  margin: 10px 0;
+}
+.sheet .field__input {
+  width: 100%;
 }
 .preset-grid {
   display: flex;

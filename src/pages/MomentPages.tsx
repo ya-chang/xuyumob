@@ -1,3 +1,4 @@
+import { Sheet } from "../components/Sheet";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { Icon } from "../components/Icon";
@@ -277,9 +278,7 @@ export function MomentPublishPage(): ReactElement {
 
       {confirmLeave ? (
         // 审计⑪：返回三选一（保存草稿退出 / 不保存退出 / 继续编辑），非两选
-        <div className="sheet-mask" onClick={() => setConfirmLeave(false)}>
-          <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <h2 className="sheet__title">离开发布页？</h2>
+        <Sheet onClose={() => setConfirmLeave(false)} title={<>离开发布页？</>}>
             <div className="form-actions">
               <button type="button" className="ghost-button" onClick={() => setConfirmLeave(false)}>
                 继续编辑
@@ -313,8 +312,7 @@ export function MomentPublishPage(): ReactElement {
                 保存草稿退出
               </button>
             </div>
-          </div>
-        </div>
+        </Sheet>
       ) : null}
     </section>
   );
@@ -473,9 +471,7 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
         </div>
       ) : null}
       {confirmDelete && moment ? (
-        <div className="sheet-mask" onClick={() => setConfirmDelete(false)}>
-          <div className="sheet" onClick={(e) => e.stopPropagation()}>
-            <h2 className="sheet__title">删除这条动态？</h2>
+        <Sheet onClose={() => setConfirmDelete(false)} closeOnMask={false} title={<>删除这条动态？</>}>
             <p className="form-error">删除后不可恢复。</p>
             <div className="form-actions">
               <button type="button" className="ghost-button" onClick={() => setConfirmDelete(false)}>
@@ -492,8 +488,7 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
                 确认删除
               </button>
             </div>
-          </div>
-        </div>
+        </Sheet>
       ) : null}
     </section>
   );

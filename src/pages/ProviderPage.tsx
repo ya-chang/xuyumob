@@ -1,3 +1,4 @@
+import { Sheet } from "../components/Sheet";
 // P12 模型服务页（S2 2L：N1A N2A N3A N4A N5B N6A N7A）。
 // 打开页面零请求零 Token：只读本地 DB（服务商/设置），测试连接是用户主动动作。
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -453,9 +454,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
       </div>
 
       {draftPicking && draft ? (
-        <div className="sheet-mask" data-testid="p12-preset-sheet">
-          <div className="sheet">
-            <h2 className="sheet__title">选择服务商模板</h2>
+        <Sheet onClose={() => setDraftPicking(false)} testId="p12-preset-sheet" closeOnMask={false} title={<>选择服务商模板</>}>
             <div className="preset-grid">
               {PROVIDER_PRESETS.map((p) => (
                 <button
@@ -472,14 +471,11 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
             <button type="button" className="ghost-button" onClick={() => setDraftPicking(false)}>
               取消
             </button>
-          </div>
-        </div>
+        </Sheet>
       ) : null}
 
       {draft && !draftPicking ? (
-        <div className="sheet-mask" data-testid="p12-editor">
-          <div className="sheet sheet--tall">
-            <h2 className="sheet__title">{draft.id ? "编辑服务商" : "添加服务商"}</h2>
+        <Sheet onClose={() => setDraft(null)} testId="p12-editor" tall closeOnMask={false} title={<>{draft.id ? "编辑服务商" : "添加服务商"}</>}>
             <label className="field">
               <span className="field__label">名称</span>
               <input
@@ -639,14 +635,11 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
                 </button>
               ) : null}
             </div>
-          </div>
-        </div>
+        </Sheet>
       ) : null}
 
       {deleting ? (
-        <div className="sheet-mask" data-testid="p12-delete-dialog">
-          <div className="sheet">
-            <h2 className="sheet__title">删除服务商？</h2>
+        <Sheet onClose={() => { setDeleting(null); setDeleteTargets(null); }} testId="p12-delete-dialog" closeOnMask={false} title={<>删除服务商？</>}>
             {deleteQueryFailed ? (
               <p className="form-error" data-testid="p12-delete-query-failed">
                 使用情况查询失败，无法确认是否有朋友正在使用。请重试，避免误删。
@@ -674,8 +667,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
                 确认删除
               </button>
             </div>
-          </div>
-        </div>
+        </Sheet>
       ) : null}
     </section>
   );

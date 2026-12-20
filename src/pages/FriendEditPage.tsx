@@ -1,3 +1,4 @@
+import { Sheet } from "../components/Sheet";
 // P07 朋友编辑页（F1A/F2B/F3C/F4A/F5A/F6B/F7A）：新建与编辑共用。
 // 手动保存；有未保存修改时任何返回（页内返回/系统返回键/侧滑）都先弹三选一弹窗。
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -803,9 +804,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
       </div>
 
       {leaveDialog ? (
-        <div className="sheet-mask" data-testid="p07-leave-dialog">
-          <div className="sheet">
-            <h2 className="sheet__title">还有未保存的修改</h2>
+        <Sheet onClose={() => setLeaveDialog(null)} testId="p07-leave-dialog" closeOnMask={false} title={<>还有未保存的修改</>}>
             <div className="leave-actions">
               <button type="button" className="primary-button" onClick={() => void saveAndExit(leaveDialog)} data-testid="p07-leave-save">
                 保存并退出
@@ -826,14 +825,11 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                 继续编辑
               </button>
             </div>
-          </div>
-        </div>
+        </Sheet>
       ) : null}
 
       {dup ? (
-        <div className="sheet-mask" data-testid="p07-dup-dialog">
-          <div className="sheet">
-            <h2 className="sheet__title">已有同名朋友「{dup.name}」</h2>
+        <Sheet onClose={() => void resolveDup("cancel")} testId="p07-dup-dialog" closeOnMask={false} title={<>已有同名朋友「{dup.name}」</>}>
             <div className="leave-actions">
               <button type="button" className="primary-button" onClick={() => void resolveDup("replace")} data-testid="p07-dup-replace">
                 覆盖（用当前内容替换他）
@@ -845,8 +841,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                 取消
               </button>
             </div>
-          </div>
-        </div>
+        </Sheet>
       ) : null}
 
       {saving ? <div className="saving-tip" data-testid="p07-saving">保存中…</div> : null}
