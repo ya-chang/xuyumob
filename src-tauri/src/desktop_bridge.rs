@@ -92,14 +92,18 @@ pub fn desktop_import(state: State<'_, AppState>, b64: String, mode: String) -> 
         xuyu_engine::backup::ImportMode::Merge
     };
     let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
-    desktop::import_desktop(
+    let report = desktop::import_desktop(
         db.conn(),
         &state.data_dir,
         &bytes,
         import_mode,
         env!("CARGO_PKG_VERSION"),
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    drop(db);
+    // M5 修复轮 P0-6：导入（merge/overwrite）直写库后失效记忆缓存，防旧记忆复活。
+    state.engine.memory.invalidate_all();
+    Ok(report)
 }
 
 /// 导出为桌面版格式（zip；models.yaml 不含 apiKey）。
@@ -120,3 +124,4 @@ pub fn desktop_export(state: State<'_, AppState>) -> Result<DesktopExportResult,
         size_bytes: bytes.len(),
     })
 }
+

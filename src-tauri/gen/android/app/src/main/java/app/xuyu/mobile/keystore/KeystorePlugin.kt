@@ -170,4 +170,29 @@ class KeystorePlugin(private val activity: Activity) : Plugin(activity) {
             invoke.reject(e.message ?: "keystore delete failed")
         }
     }
+
+    /**
+     * M5 修复轮 P0-8：「清空全部数据」用——清空 SharedPreferences 全部密文条目，
+     * 并删除 AndroidKeyStore 主密钥（下次写入时重新生成）。旧实现 wipe 只删文件密钥，
+     * 安卓侧密钥残留可继续解密旧密文，属 P0 级数据安全病灶。
+     */
+    @Command
+    fun wipeAll(invoke: Invoke) {
+        try {
+            val cleared = prefs.edit().clear().commit()
+            if (!cleared) {
+                invoke.reject("failed to clear keystore prefs")
+                return
+            }
+            val keyStore = KeyStore.getInstance(ANDROID_KEYSTORE).apply { load(null) }
+            if (keyStore.containsAlias(MASTER_ALIAS)) {
+                keyStore.deleteEntry(MASTER_ALIAS)
+            }
+            val res = JSObject()
+            res.put("ok", true)
+            invoke.resolve(res)
+        } catch (e: Exception) {
+            invoke.reject(e.message ?: "keystore wipeAll failed")
+        }
+    }
 }

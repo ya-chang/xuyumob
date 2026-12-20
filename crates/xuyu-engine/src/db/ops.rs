@@ -132,11 +132,15 @@ pub struct FriendHit {
 
 /// 朋友级模型绑定（N5B：无全局默认模型，每位朋友单独绑定服务商+模型）。
 /// `context_window` 为该朋友对该模型上下文窗口的覆盖值（P12 可配；None = 用服务商配置）。
+/// 规范口径 camelCase（providerId/model/contextWindow）；alias 兼容 M5 修复轮前的 snake_case 旧数据。
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
 pub struct ModelBinding {
+    #[serde(alias = "provider_id")]
     pub provider_id: String,
+    #[serde(alias = "model")]
     pub model: Option<String>,
+    #[serde(alias = "context_window")]
     pub context_window: Option<i64>,
 }
 
@@ -448,7 +452,10 @@ pub fn friends_using_provider(
          WHERE deleted_at IS NULL
            AND model_binding IS NOT NULL
            AND (model_binding = ?1
-                OR json_extract(CASE WHEN json_valid(model_binding) THEN model_binding ELSE '{}' END, '$.provider_id') = ?1)
+                OR COALESCE(
+                     json_extract(CASE WHEN json_valid(model_binding) THEN model_binding ELSE '{}' END, '$.providerId'),
+                     json_extract(CASE WHEN json_valid(model_binding) THEN model_binding ELSE '{}' END, '$.provider_id')
+                   ) = ?1)
          ORDER BY name ASC",
     )?;
     let rows = stmt
@@ -463,7 +470,8 @@ pub fn friends_using_provider(
     Ok(rows)
 }
 
-/// 设置朋友的模型绑定（JSON {provider_id, model, context_window}；传 None 解绑）。
+/// 设置朋友的模型绑定（JSON {providerId, model, contextWindow}，兼容旧 snake_case；传 None 解绑）。
+/// 返回受影响行数：0 表示朋友不存在或已删除，由调用方报错，不静默成功。
 pub fn set_friend_model_binding(
     conn: &Connection,
     friend_id: &str,
@@ -687,7 +695,8 @@ pub fn find_friend_by_name(
     Ok(row)
 }
 
-/// 删朋友 = 人设/记忆/摘要/世界书/记录全删（软删除逐表落 deleted_at，隔离原语不变）。
+/// 删朋友 = 人设/记忆/摘要/世界书/记录/动态全删（软删除逐表落 deleted_at，隔离原语不变）。
+/// M5 修复轮 P0-7：补齐 moments（软删）与 memory_raw/lorebook_triggers（无 deleted_at，硬删）。
 pub fn purge_friend(conn: &Connection, friend_id: &str, now: i64) -> Result<usize> {
     let tables = [
         "friends",
@@ -696,6 +705,7 @@ pub fn purge_friend(conn: &Connection, friend_id: &str, now: i64) -> Result<usiz
         "memories",
         "summaries",
         "lorebook_entries",
+        "moments",
     ];
     let mut total = 0;
     for t in tables {
@@ -708,6 +718,15 @@ pub fn purge_friend(conn: &Connection, friend_id: &str, now: i64) -> Result<usiz
             params![now, friend_id],
         )?;
     }
+    // P0-7：memory_raw（raw 环形缓冲快照）与 lorebook_triggers（关键词关联）无 deleted_at，硬删。
+    total += conn.execute(
+        "DELETE FROM memory_raw WHERE friend_id = ?1",
+        params![friend_id],
+    )?;
+    total += conn.execute(
+        "DELETE FROM lorebook_triggers WHERE friend_id = ?1",
+        params![friend_id],
+    )?;
     Ok(total)
 }
 

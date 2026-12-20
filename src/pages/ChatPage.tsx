@@ -626,6 +626,8 @@ export function ChatPage({
   };
 
   const retry = async (row: ChatMessageRow) => {
+    // M5 修复轮 P0-4：生成中禁止重试（后端另有原子占位守卫，双守卫）。
+    if (busy) return;
     if (!guardBound()) return;
     if (!row.replyGroupId) return;
     setBusy(true);

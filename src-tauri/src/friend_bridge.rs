@@ -367,6 +367,9 @@ pub fn friend_name_exists(
 pub fn friend_delete(state: State<'_, AppState>, id: String) -> Result<u32, String> {
     let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
     let n = purge_friend(db.conn(), &id, now_ms()).map_err(|e| e.to_string())?;
+    drop(db);
+    // M5 修复轮 P0-6：删朋友后淘汰记忆缓存，防旧记忆被缓存复活回库。
+    state.engine.memory.invalidate_session(&id);
     Ok(n as u32)
 }
 

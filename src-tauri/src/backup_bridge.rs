@@ -136,14 +136,18 @@ pub fn backup_import(state: State<'_, AppState>, b64: String, mode: String) -> R
         ImportMode::Merge
     };
     let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
-    backup::import_backup(
+    let report = backup::import_backup(
         db.conn(),
         &state.data_dir,
         &bytes,
         import_mode,
         env!("CARGO_PKG_VERSION"),
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    drop(db);
+    // M5 修复轮 P0-6：导入（merge/overwrite）直写库后失效记忆缓存，防旧记忆复活。
+    state.engine.memory.invalidate_all();
+    Ok(report)
 }
 
 /// 自动备份（O5A）：本地保留最近 max_copies 份、interval_days 天一次、不上传。
@@ -214,12 +218,17 @@ pub fn backup_rollback(state: State<'_, AppState>, snapshot_name: String) -> Res
     let path = state.data_dir.join("snapshots").join(&snapshot_name);
     let bytes = std::fs::read(&path).map_err(|e| format!("快照读取失败: {e}"))?;
     let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
-    backup::import_backup(
+    let report = backup::import_backup(
         db.conn(),
         &state.data_dir,
         &bytes,
         ImportMode::Overwrite,
         env!("CARGO_PKG_VERSION"),
     )
-    .map_err(|e| e.to_string())
+    .map_err(|e| e.to_string())?;
+    drop(db);
+    // M5 修复轮 P0-6：快照回滚（覆盖式导入）后失效记忆缓存。
+    state.engine.memory.invalidate_all();
+    Ok(report)
 }
+

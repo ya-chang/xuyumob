@@ -21,6 +21,11 @@ pub trait KeyBackend: Send + Sync {
     fn get(&self, key_ref: &str) -> Result<Option<String>>;
     /// 删除。返回是否真的删掉了条目。
     fn delete(&self, key_ref: &str) -> Result<bool>;
+    /// M5 修复轮 P0-8：清空后端保管的全部密钥（含后端自身的加密主密钥）。
+    /// 「清空全部数据」必须连同密钥保管后端一起清干净，默认空实现表示后端无残留。
+    fn wipe_all(&self) -> Result<()> {
+        Ok(())
+    }
 }
 
 /// key_ref 只允许安全字符，避免路径/注入问题（providers.key_ref 存的就是它）。

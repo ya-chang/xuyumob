@@ -124,6 +124,15 @@ mod android {
                 .map_err(|e| EngineError::Keystore(format!("Android Keystore 删除失败: {e}")))?;
             Ok(resp.deleted)
         }
+
+        /// M5 修复轮 P0-8：清空 Android 侧全部密钥（SharedPreferences 密文 + AndroidKeyStore 主密钥）。
+        fn wipe_all(&self) -> Result<()> {
+            let _: serde_json::Value = self
+                .handle
+                .run_mobile_plugin("wipeAll", serde_json::json!({}))
+                .map_err(|e| EngineError::Keystore(format!("Android Keystore 全清失败: {e}")))?;
+            Ok(())
+        }
     }
 
     pub use AndroidVault as Vault;

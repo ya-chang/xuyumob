@@ -337,15 +337,32 @@ pub async fn provider_probe(
 }
 
 /// 解绑/绑定朋友的模型（P07/P06 用；binding_json 为 null 解绑）。
+/// M5 修复轮 P0-1：绑定前校验 JSON 口径（camelCase，兼容旧 snake_case）与朋友存在，
+/// 统一按 camelCase 规范化落库；失败明确报错，不静默写坏数据。
 #[tauri::command]
 pub fn friend_bind_model(
     state: State<'_, AppState>,
     friend_id: String,
     binding_json: Option<String>,
 ) -> Result<(), String> {
+    // 校验并规范化绑定 JSON（None=解绑）
+    let normalized = match binding_json.as_deref() {
+        None => None,
+        Some(raw) => {
+            let binding = xuyu_engine::db::ops::parse_model_binding(Some(raw))
+                .ok_or_else(|| "绑定数据格式不合法（需含 providerId）".to_string())?;
+            if binding.provider_id.trim().is_empty() {
+                return Err("绑定数据格式不合法（providerId 为空）".to_string());
+            }
+            Some(binding.to_json())
+        }
+    };
     let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
-    set_friend_model_binding(db.conn(), &friend_id, binding_json.as_deref(), now_ms())
+    let n = set_friend_model_binding(db.conn(), &friend_id, normalized.as_deref(), now_ms())
         .map_err(|e| e.to_string())?;
+    if n == 0 {
+        return Err("朋友不存在或已删除，绑定未保存".to_string());
+    }
     Ok(())
 }
 

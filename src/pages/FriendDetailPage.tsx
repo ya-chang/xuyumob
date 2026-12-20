@@ -134,14 +134,15 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
       setBindError("请填写或选择模型名");
       return;
     }
+    // M5 修复轮 P0-1：统一 camelCase 口径（与 Rust ModelBinding rename_all 对齐，兼容旧 snake_case 读取）
     const payload = {
-      provider_id: pick.providerId,
+      providerId: pick.providerId,
       model: pick.model.trim(),
-      context_window: pick.contextWindow.trim() ? Number(pick.contextWindow.trim()) : null,
+      contextWindow: pick.contextWindow.trim() ? Number(pick.contextWindow.trim()) : null,
     };
     try {
       await api.friendBindModel(friendId, JSON.stringify(payload));
-      setBinding({ providerId: payload.provider_id, model: payload.model, contextWindow: payload.context_window });
+      setBinding({ providerId: payload.providerId, model: payload.model, contextWindow: payload.contextWindow });
       setBindingOpen(false);
     } catch (e) {
       setBindError(String(e));

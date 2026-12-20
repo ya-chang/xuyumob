@@ -651,3 +651,119 @@ fn snapshot_prune_keeps_latest_only() {
     assert!(!snap_dir.join("pre-migrate-v1-to-v2-1.db").exists());
     assert!(!snap_dir.join("pre-migrate-v1-to-v2-0.db").exists());
 }
+
+// ===== M5 修复轮 P0-1：模型绑定口径统一（camelCase 规范 + 旧 snake_case/裸串兼容） =====
+
+#[test]
+fn model_binding_parses_camel_snake_and_bare() {
+    use xuyu_engine::db::ops::{parse_model_binding, ModelBinding};
+
+    // 规范 camelCase（本轮统一落库口径）
+    let b = parse_model_binding(Some(r#"{"providerId":"p1","model":"m","contextWindow":8192}"#)).unwrap();
+    assert_eq!(b.provider_id, "p1");
+    assert_eq!(b.context_window, Some(8192));
+
+    // 旧 snake_case 数据兼容（修复轮前前端写入）
+    let legacy = parse_model_binding(Some(r#"{"provider_id":"p2","model":"m2","context_window":4096}"#)).unwrap();
+    assert_eq!(legacy.provider_id, "p2");
+    assert_eq!(legacy.model.as_deref(), Some("m2"));
+
+    // M0 裸 provider id 字符串
+    let bare = parse_model_binding(Some("p3")).unwrap();
+    assert_eq!(bare.provider_id, "p3");
+
+    // 非法 JSON 视为未绑定（不 panic）
+    assert!(parse_model_binding(Some("{not-json")).is_none());
+    assert!(parse_model_binding(Some("")).is_none());
+
+    // to_json 规范化输出 camelCase
+    let out = ModelBinding { provider_id: "p".into(), model: None, context_window: None }.to_json();
+    assert!(out.contains("providerId"), "to_json 应输出 camelCase: {out}");
+}
+
+#[test]
+fn friends_using_provider_matches_both_key_styles() {
+    use xuyu_engine::db::ops::{friends_using_provider, set_friend_model_binding};
+
+    let dir = tempdir().unwrap();
+    let mut db = Database::open_in_memory().unwrap();
+    db.migrate(dir.path()).unwrap();
+    let f_new = seed_friend(&db, "新口径");
+    let f_old = seed_friend(&db, "旧口径");
+
+    set_friend_model_binding(db.conn(), &f_new, Some(r#"{"providerId":"pX","model":"m"}"#), now_ms()).unwrap();
+    set_friend_model_binding(db.conn(), &f_old, Some(r#"{"provider_id":"pX"}"#), now_ms()).unwrap();
+
+    let hits = friends_using_provider(db.conn(), "pX").unwrap();
+    let ids: Vec<&str> = hits.iter().map(|h| h.id.as_str()).collect();
+    assert!(ids.contains(&f_new.as_str()), "camelCase 口径应查得到");
+    assert!(ids.contains(&f_old.as_str()), "旧 snake_case 口径应查得到（删服务商提示一致）");
+}
+
+#[test]
+fn set_friend_model_binding_unknown_friend_returns_zero() {
+    use xuyu_engine::db::ops::set_friend_model_binding;
+
+    let dir = tempdir().unwrap();
+    let mut db = Database::open_in_memory().unwrap();
+    db.migrate(dir.path()).unwrap();
+    let n = set_friend_model_binding(db.conn(), "no-such-friend", Some("{}"), now_ms()).unwrap();
+    assert_eq!(n, 0, "朋友不存在必须 0 行，由命令层报错而非静默成功");
+}
+
+#[test]
+fn purge_friend_cascades_moments_memory_raw_triggers() {
+    let dir = tempdir().unwrap();
+    let mut db = Database::open_in_memory().unwrap();
+    db.migrate(dir.path()).unwrap();
+    let fid = seed_friend(&db, "待删");
+    let now = now_ms();
+    let conn = db.conn();
+
+    // 世界书 entry + 关键词关联（lorebook_triggers 无 deleted_at，FK 无级联）。
+    let entry = xuyu_engine::db::ops::LorebookEntry {
+        id: xuyu_engine::time::new_id(),
+        friend_id: fid.clone(),
+        title: "条目".to_string(),
+        keywords: vec!["关键词".to_string()],
+        content: "内容".to_string(),
+        is_constant: true,
+        priority: 1,
+        order_index: 0,
+        enabled: true,
+        created_at: now,
+        updated_at: now,
+    };
+    // replace_lorebook 内部会随 entry 建 keyword→trigger 关联，无需手插。
+    xuyu_engine::db::ops::replace_lorebook(conn, &fid, std::slice::from_ref(&entry), now).unwrap();
+    // 动态（软删表）。
+    conn.execute(
+        "INSERT INTO moments (id, author_type, friend_id, content, images, created_at, updated_at)
+         VALUES ('m1', 'friend', ?1, '动态', '[]', ?2, ?2)",
+        params![fid, now],
+    )
+    .unwrap();
+    // 记忆 raw 快照（无 deleted_at）。
+    conn.execute(
+        "INSERT INTO memory_raw (friend_id, raw_json, updated_at) VALUES (?1, '[]', ?2)",
+        params![fid, now],
+    )
+    .unwrap();
+
+    xuyu_engine::db::ops::purge_friend(conn, &fid, now).unwrap();
+
+    let live: i64 = conn
+        .query_row("SELECT COUNT(*) FROM moments WHERE deleted_at IS NULL", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(live, 0, "P0-7：moments 必须随删朋友清除");
+    let raw: i64 = conn
+        .query_row("SELECT COUNT(*) FROM memory_raw WHERE friend_id = ?1", params![fid], |r| r.get(0))
+        .unwrap();
+    assert_eq!(raw, 0, "P0-7：memory_raw 必须随删朋友清除");
+    let trig: i64 = conn
+        .query_row("SELECT COUNT(*) FROM lorebook_triggers WHERE friend_id = ?1", params![fid], |r| r.get(0))
+        .unwrap();
+    assert_eq!(trig, 0, "P0-7：lorebook_triggers 必须随删朋友清除");
+}
+
+

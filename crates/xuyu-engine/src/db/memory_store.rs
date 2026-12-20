@@ -231,12 +231,17 @@ impl SqliteMemoryStore {
 
 impl MemoryStore for SqliteMemoryStore {
     fn load_session(&self, friend_id: &str) -> SessionMemory {
+        self.load_session_checked(friend_id).0
+    }
+
+    /// M5 修复轮 P0-5：返回加载成败。失败时 caller 不得缓存/回写（防清库）。
+    fn load_session_checked(&self, friend_id: &str) -> (SessionMemory, bool) {
         match self.load_session_inner(friend_id) {
             Ok(mut sess) => {
                 crate::engine::memory::rebuild_index(&mut sess, friend_id);
-                sess
+                (sess, true)
             }
-            Err(_) => SessionMemory::default(),
+            Err(_) => (SessionMemory::default(), false),
         }
     }
 

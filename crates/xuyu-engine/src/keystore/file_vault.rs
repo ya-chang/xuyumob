@@ -42,6 +42,19 @@ impl FileVault {
         &self.root
     }
 
+    /// M5 修复轮 P0-8：清空保管目录并销毁加密主密钥——
+    /// 密文条目全删，主密钥覆盖式重生成（旧主密钥不可恢复，旧密文永久不可解；
+    /// 后端保持可用，供后续写入）。
+    pub fn wipe_all(&self) -> Result<()> {
+        let _ = std::fs::remove_dir_all(self.root.join(ENTRY_DIR));
+        std::fs::create_dir_all(self.root.join(ENTRY_DIR))?;
+        let mut key = [0u8; 32];
+        OsRng.fill_bytes(&mut key);
+        std::fs::write(self.root.join(KEY_FILE), key)?;
+        restrict_permissions(&self.root.join(KEY_FILE));
+        Ok(())
+    }
+
     fn load_key(&self) -> Result<[u8; 32]> {
         let bytes = std::fs::read(self.root.join(KEY_FILE))?;
         if bytes.len() != 32 {
@@ -151,5 +164,37 @@ impl KeyBackend for FileVault {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(false),
             Err(e) => Err(e.into()),
         }
+    }
+
+    /// M5 修复轮 P0-8：FileVault 全清（条目 + 主密钥文件）。
+    fn wipe_all(&self) -> Result<()> {
+        FileVault::wipe_all(self)
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::keystore::KeyBackend;
+
+    /// M5 修复轮 P0-8 回归：wipe_all 必须清空密文条目并销毁加密主密钥（覆盖式重生成）。
+    #[test]
+    fn wipe_all_clears_entries_and_master_key() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let vault = FileVault::open(dir.path().join("vault")).expect("open");
+        vault.put("provider:p1", "secret-a").expect("put");
+        assert!(KeyBackend::get(&vault, "provider:p1").expect("get").is_some());
+        let old_key = std::fs::read(dir.path().join("vault").join(KEY_FILE)).expect("read key");
+
+        KeyBackend::wipe_all(&vault).expect("wipe");
+
+        assert!(
+            KeyBackend::get(&vault, "provider:p1").expect("get after wipe").is_none(),
+            "P0-8：wipe 后密文条目必须清空"
+        );
+        let new_key = std::fs::read(dir.path().join("vault").join(KEY_FILE)).expect("read key2");
+        assert_ne!(old_key, new_key, "P0-8：wipe 后加密主密钥必须销毁（重生成）");
+        // wipe 后可重新写入（后端保持可用）。
+        vault.put("provider:p2", "secret-b").expect("put after wipe");
+        assert!(KeyBackend::get(&vault, "provider:p2").expect("get2").is_some());
     }
 }

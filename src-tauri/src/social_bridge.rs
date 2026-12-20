@@ -263,10 +263,20 @@ pub fn data_wipe_all(state: State<'_, AppState>) -> Result<(), String> {
     }
     // 动态图片文件（目录整体删除，含缩略图）
     let _ = std::fs::remove_dir_all(moments_dir(&state.data_dir));
-    // 密钥库（FileVault 加密 Key 文件）一并清除
+    // M5 修复轮 P0-8：密钥保管后端全清——Android 侧连同 SharedPreferences 密文与
+    // AndroidKeyStore 主密钥一起清；桌面 FileVault 条目与主密钥文件一并删除。
+    if let Ok(backend) = crate::keystore_bridge::backend() {
+        let _ = backend.wipe_all();
+    }
     let _ = std::fs::remove_dir_all(state.data_dir.join("keystore"));
+    // M5 修复轮 P0-8：备份与快照、导出包含全量聊天与人设，wipe 必须一并清除。
+    let _ = std::fs::remove_dir_all(state.data_dir.join("backups"));
+    let _ = std::fs::remove_dir_all(state.data_dir.join("snapshots"));
+    let _ = std::fs::remove_dir_all(state.data_dir.join("exports"));
     // M4 审计⑥ 遗留⑤：已装插件目录一并清除（含主题/表情/提示词包）
     let _ = std::fs::remove_dir_all(state.data_dir.join("plugins"));
+    // M5 修复轮 P0-6：清库后记忆缓存全失效。
+    state.engine.memory.invalidate_all();
     Ok(())
 }
 

@@ -226,6 +226,11 @@ pub struct SessionMemory {
 // ---------------------------------------------------------------------------
 pub trait MemoryStore: Send + Sync {
     fn load_session(&self, friend_id: &str) -> SessionMemory;
+    /// M5 修复轮 P0-5：带成败标志的加载。失败时（false）调用方必须把会话当作
+    /// 「临时/只读」——不得缓存进内存层，也不得回写存储（防一次读失败把持久记忆清库）。
+    fn load_session_checked(&self, friend_id: &str) -> (SessionMemory, bool) {
+        (self.load_session(friend_id), true)
+    }
     fn save_session(&self, friend_id: &str, sess: &SessionMemory);
 }
 
@@ -1378,9 +1383,19 @@ impl Memory {
         F: FnOnce(&mut SessionMemory, &str) -> R,
     {
         let mut map = self.sessions.write().expect("memory sessions RwLock poisoned");
-        let session = map
-            .entry(id.to_string())
-            .or_insert_with(|| self.store.load_session(id));
+        // M5 修复轮 P0-5：加载失败的会话只在临时副本上执行本次操作——
+        // 不进缓存（防空会话在内存层长期占位）、不回写存储（防一次读失败把持久记忆清库）。
+        if !map.contains_key(id) {
+            let (sess, loaded_ok) = self.store.load_session_checked(id);
+            if !loaded_ok {
+                let mut tmp = sess;
+                let result = f(&mut tmp, id);
+                sync_layers(&mut tmp);
+                return result;
+            }
+            map.insert(id.to_string(), sess);
+        }
+        let session = map.get_mut(id).expect("session just inserted");
         let result = f(session, id);
         sync_layers(session);
         self.store.save_session(id, session);
@@ -1484,6 +1499,23 @@ impl Memory {
         }
     }
 
+    /// M5 修复轮 P0-6：外部直写库（删朋友/清库/桌面导入）后淘汰该朋友的内存缓存，
+    /// 否则下一次读取会把旧记忆「复活」回库（sessions 缓存永不淘汰的病灶）。
+    pub fn invalidate_session(&self, id: &str) {
+        self.sessions
+            .write()
+            .expect("memory sessions RwLock poisoned")
+            .remove(id);
+    }
+
+    /// M5 修复轮 P0-6：批量失效（清库/导入等全局直写后）。
+    pub fn invalidate_all(&self) {
+        self.sessions
+            .write()
+            .expect("memory sessions RwLock poisoned")
+            .clear();
+    }
+
     pub fn raw_len(&self, id: &str) -> usize {
         self.with_session(id, |session, _| session.raw.len())
     }
@@ -1544,6 +1576,90 @@ impl Memory {
 
 #[cfg(test)]
 mod tests {
+    use super::*;
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    /// M5 修复轮 P0-5 回归：加载失败的会话不缓存、不回写——
+    /// 一次读失败不得把持久记忆清库；后续加载成功后恢复正常读写。
+    #[test]
+    fn load_failure_never_writes_back_or_caches() {
+        struct FlakyStore {
+            loads: AtomicUsize,
+            saves: Arc<AtomicUsize>,
+        }
+        impl MemoryStore for FlakyStore {
+            fn load_session(&self, _: &str) -> SessionMemory {
+                SessionMemory::default()
+            }
+            fn load_session_checked(&self, _: &str) -> (SessionMemory, bool) {
+                let n = self.loads.fetch_add(1, Ordering::SeqCst);
+                if n == 0 {
+                    // 第一次加载失败。
+                    (SessionMemory::default(), false)
+                } else {
+                    let mut s = SessionMemory::default();
+                    s.persona = "持久人设".to_string();
+                    (s, true)
+                }
+            }
+            fn save_session(&self, _: &str, _: &SessionMemory) {
+                self.saves.fetch_add(1, Ordering::SeqCst);
+            }
+        }
+        let saves = Arc::new(AtomicUsize::new(0));
+        let store = Arc::new(FlakyStore {
+            loads: AtomicUsize::new(0),
+            saves: saves.clone(),
+        });
+        let mem = Memory::with_store(store);
+
+        // 第一次操作：加载失败 → 只读临时副本，禁止回写（否则持久记忆被空会话清库）。
+        mem.mutate_session("f1", |s| s.persona = "临时写入".to_string());
+        assert_eq!(saves.load(Ordering::SeqCst), 0, "加载失败不得回写存储");
+
+        // 第二次操作：加载成功 → 正常进缓存并回写。
+        mem.mutate_session("f1", |s| s.persona = "新写入".to_string());
+        assert_eq!(saves.load(Ordering::SeqCst), 1, "加载成功后应正常回写");
+    }
+
+    /// M5 修复轮 P0-6 回归：invalidate 后旧缓存必须被淘汰（重新加载），
+    /// 不得把删除前的旧记忆「复活」回库。
+    #[test]
+    fn invalidate_evicts_stale_session_cache() {
+        struct CountingStore {
+            loads: AtomicUsize,
+        }
+        impl MemoryStore for CountingStore {
+            fn load_session(&self, _: &str) -> SessionMemory {
+                self.loads.fetch_add(1, Ordering::SeqCst);
+                let mut s = SessionMemory::default();
+                s.persona = "库内人设".to_string();
+                s
+            }
+            fn load_session_checked(&self, friend_id: &str) -> (SessionMemory, bool) {
+                (self.load_session(friend_id), true)
+            }
+            fn save_session(&self, _: &str, _: &SessionMemory) {}
+        }
+        let store = Arc::new(CountingStore {
+            loads: AtomicUsize::new(0),
+        });
+        let loads_ref = Arc::clone(&store);
+        let mem = Memory::with_store(store);
+
+        mem.mutate_session("f1", |_| {});
+        mem.mutate_session("f1", |_| {});
+        assert_eq!(loads_ref.loads.load(Ordering::SeqCst), 1, "缓存命中不应重复加载");
+
+        // 外部直写库（删朋友/导入）后失效缓存 → 下次操作必须重新加载。
+        mem.invalidate_session("f1");
+        mem.mutate_session("f1", |_| {});
+        assert_eq!(loads_ref.loads.load(Ordering::SeqCst), 2, "invalidate 后必须重新加载");
+
+        mem.invalidate_all();
+        mem.mutate_session("f1", |_| {});
+        assert_eq!(loads_ref.loads.load(Ordering::SeqCst), 3, "invalidate_all 后必须重新加载");
+    }
     // ---- M2 审计⑤：600 Token 注入硬上限 + 中文估算口径（回归） ----
 
     #[test]

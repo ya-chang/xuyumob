@@ -149,6 +149,7 @@ fn prepare(
     content: &str,
     quote_content: Option<&str>,
     insert_user_row: bool,
+    exclude_message_id: Option<&str>,
 ) -> Result<Prepared, String> {
     let db = state.db.lock().expect("db mutex poisoned");
     let conn = db.conn();
@@ -183,12 +184,14 @@ fn prepare(
 
     let persona = parse_persona(&friend.persona);
 
-    // 历史（最近 15 条，走消息数组层；不含即将写入的本条）
+    // 历史（最近 15 条，走消息数组层；不含即将写入的本条；
+    // M5 修复轮 P0-3：重试场景排除原用户消息，避免引擎侧重复注入）
     let rows = list_chat_messages(conn, friend_id, HISTORY_LIMIT, None)
         .map_err(|e| format!("读取历史失败: {e}"))?;
     let history: Vec<Value> = rows
         .iter()
         .rev()
+        .filter(|r| Some(r.id.as_str()) != exclude_message_id)
         .map(|r| json!({ "role": r.role, "content": r.content }))
         .collect();
 
@@ -232,7 +235,11 @@ fn prepare(
                 usage_total: None,
                 usage_source: None,
                 model: None,
-                meta: None,
+                // M5 修复轮 P0-3：引用随 meta.quote 落库，重试可恢复。
+                meta: quote_content
+                    .filter(|q| !q.trim().is_empty())
+                    .map(|q| json!({ "quote": q }).to_string())
+                    .as_deref(),
                 created_at: now_ms(),
             },
         )
@@ -442,24 +449,31 @@ pub fn chat_send(
     input: ChatSendInput,
 ) -> Result<(), String> {
     let friend_id = input.friend_id.clone();
-    {
-        let jobs = state.jobs.lock().expect("jobs mutex poisoned");
-        if jobs.contains_key(&friend_id) {
-            return Err("该朋友正在生成中，请先停止或等待完成".to_string());
-        }
+    // M5 修复轮 P0-4：同锁原子占位（前端另有 busy 守卫，双守卫）。
+    if !reserve_slot(state.inner(), &friend_id) {
+        return Err("该朋友正在生成中，请先停止或等待完成".to_string());
     }
     let content = input.content.trim().to_string();
     if content.is_empty() {
+        release_slot(state.inner(), &friend_id);
         return Err("消息内容为空".to_string());
     }
 
-    let mut prepared = prepare(
+    let prepared = match prepare(
         state.inner(),
         &friend_id,
         &content,
         input.quote_content.as_deref(),
         true,
-    )?;
+        None,
+    ) {
+        Ok(p) => p,
+        Err(e) => {
+            release_slot(state.inner(), &friend_id);
+            return Err(e);
+        }
+    };
+    let mut prepared = prepared;
     fill_api_key(state.inner(), &prepared.provider_id, &mut prepared.params);
 
     let group_id = new_id();
@@ -488,34 +502,69 @@ pub fn chat_retry(
     friend_id: String,
     reply_group_id: String,
 ) -> Result<(), String> {
-    {
-        let jobs = state.jobs.lock().expect("jobs mutex poisoned");
-        if jobs.contains_key(&friend_id) {
-            return Err("该朋友正在生成中，请先停止或等待完成".to_string());
-        }
+    // M5 修复轮 P0-4：同锁原子占位（前端另有 busy 守卫，双守卫）。
+    if !reserve_slot(state.inner(), &friend_id) {
+        return Err("该朋友正在生成中，请先停止或等待完成".to_string());
     }
     // 先取组内最早的失败回复时间，据此找它对应的用户消息，再清理组。
-    let (user_message_id, content) = {
+    // M5 修复轮 P0-3：list_chat_messages 返回按时间倒序（新→旧），直接取第一条 user
+    // 即「该回复之前最近的用户消息」；旧实现 .rev() 后取到窗口最旧的 user。
+    let (user_message_id, content, quote) = {
         let db = state.db.lock().expect("db mutex poisoned");
         let conn = db.conn();
-        let group = list_reply_group(conn, &friend_id, &reply_group_id)
-            .map_err(|e| e.to_string())?;
+        let group = match list_reply_group(conn, &friend_id, &reply_group_id) {
+            Ok(g) => g,
+            Err(e) => {
+                drop(db);
+                release_slot(state.inner(), &friend_id);
+                return Err(e.to_string());
+            }
+        };
         if group.is_empty() {
+            drop(db);
+            release_slot(state.inner(), &friend_id);
             return Err("回复已不存在".to_string());
         }
         let first_ts = group[0].created_at;
         let user = list_chat_messages(conn, &friend_id, 30, Some(first_ts))
             .map_err(|e| e.to_string())?
             .into_iter()
-            .rev()
             .find(|r| r.role == "user")
             .ok_or_else(|| "找不到对应的消息，无法重试".to_string())?;
+        // M5 修复轮 P0-3：引用随原消息 meta.quote 落库，重试时恢复（旧实现丢引用）。
+        let quote = user
+            .meta
+            .as_deref()
+            .and_then(|m| serde_json::from_str::<serde_json::Value>(m).ok())
+            .and_then(|v| v.get("quote").and_then(|q| q.as_str()).map(|s| s.to_string()));
         delete_reply_group(conn, &friend_id, &reply_group_id).map_err(|e| e.to_string())?;
-        (user.id, user.content)
+        (user.id, user.content, quote)
     };
-    let _ = user_message_id;
 
-    let mut prepared = prepare(state.inner(), &friend_id, &content, None, false)?;
+    let mut prepared = match prepare(
+        state.inner(),
+        &friend_id,
+        &content,
+        quote.as_deref(),
+        false,
+        Some(&user_message_id),
+    ) {
+        Ok(p) => p,
+        Err(e) => {
+            release_slot(state.inner(), &friend_id);
+            return Err(e);
+        }
+    };
+    // M5 修复轮 P0-3：history 已含本条用户消息（未删），引擎侧会再 push 一次本条正文，
+    // 这里从 history 移除最后一条同文 user 行，避免重复注入。
+    if let Some(pos) = prepared
+        .params
+        .history
+        .iter()
+        .rposition(|m| m.get("role").and_then(|r| r.as_str()) == Some("user") && m.get("content").and_then(|c| c.as_str()) == Some(content.as_str()))
+    {
+        prepared.params.history.remove(pos);
+    }
     fill_api_key(state.inner(), &prepared.provider_id, &mut prepared.params);
 
     let group_id = reply_group_id;
@@ -550,6 +599,34 @@ pub async fn chat_compress(state: State<'_, AppState>, friend_id: String) -> Res
 }
 
 /// 启动生成：内层任务跑引擎管线，外层任务转发流事件、落库分条消息、发 finished。
+/// M5 修复轮 P0-4：单朋友单生成的原子占位——check 与登记在同一把锁内完成，
+/// 杜绝「检查通过后、登记前」的竞态窗口（旧实现两段锁之间可双发）。
+/// 返回 false 表示该朋友已在生成中。start_generation 随后会覆盖占位为真实任务。
+fn reserve_slot(state: &AppState, friend_id: &str) -> bool {
+    let mut jobs = state.jobs.lock().expect("jobs mutex poisoned");
+    if jobs.contains_key(friend_id) {
+        return false;
+    }
+    jobs.insert(
+        friend_id.to_string(),
+        ChatJob {
+            inner: tauri::async_runtime::spawn(async {}),
+            cancelled: Arc::new(AtomicBool::new(false)),
+            partial: Arc::new(Mutex::new(String::new())),
+        },
+    );
+    true
+}
+
+/// M5 修复轮 P0-4：预备失败时释放占位，避免幽灵占用挡住后续发送。
+fn release_slot(state: &AppState, friend_id: &str) {
+    state
+        .jobs
+        .lock()
+        .expect("jobs mutex poisoned")
+        .remove(friend_id);
+}
+
 fn start_generation(
     app: AppHandle,
     state: &AppState,
@@ -597,7 +674,9 @@ fn start_generation(
 
     tauri::async_runtime::spawn(async move {
         let mut accumulated = String::new();
-        let mut final_text: Option<String> = None;
+        // M5 修复轮 P0-2：分条回复逐片收集（replace=true 的每一片都保留）。
+        let reply_parts2: std::sync::Arc<std::sync::Mutex<Vec<String>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let mut usage: Option<xuyu_engine::engine::router::TokenUsage> = None;
         // M2 审计⑥：LLM 摘要调用回执（用量计入汇总；未返回用量也要记账明示）。
         let mut summary_called = false;
@@ -620,8 +699,12 @@ fn start_generation(
                     p.push_str(&event.content);
                 }
             }
-            if event.replace == Some(true) {
-                final_text = Some(event.content.clone());
+            // M5 修复轮 P0-2：分条回复逐片 replace=true——全部片收集后落库，
+            // 不得只留最后一片；单片 replace 视为整段修正（parts 仅一项）。
+            if event.replace == Some(true) && !event.content.is_empty() {
+                if let Ok(mut parts) = reply_parts2.lock() {
+                    parts.push(event.content.clone());
+                }
             }
             if event.usage.is_some() {
                 usage = event.usage.clone();
@@ -644,12 +727,21 @@ fn start_generation(
         // 引擎已收尾（或被中止）：取结果并落库分条消息。
         let result = result_slot2.lock().expect("result slot").take();
         let was_cancelled = cancelled2.load(Ordering::SeqCst);
-        let text = final_text.unwrap_or_else(|| {
-            partial2
-                .lock()
-                .map(|p| p.clone())
-                .unwrap_or_else(|_| accumulated.clone())
-        });
+        // M5 修复轮 P0-2：优先落库全部分片（分条回复逐片保留，引擎已按 split_message 切好），
+        // 其次对整段累积文本按同口径切分。
+        let (text, bubbles): (String, Vec<String>) = {
+            let parts = reply_parts2.lock().map(|p| p.clone()).unwrap_or_default();
+            if !parts.is_empty() {
+                (parts.join("\n"), parts)
+            } else {
+                let t = partial2
+                    .lock()
+                    .map(|p| p.clone())
+                    .unwrap_or_else(|_| accumulated.clone());
+                let b = if t.trim().is_empty() { Vec::new() } else { split_message(&t) };
+                (t, b)
+            }
+        };
 
         let (status, error_kind, error_detail): (&str, Option<String>, Option<String>) = match &result {
             Some(Ok(_)) if was_cancelled => ("stopped", None, None),
@@ -665,7 +757,7 @@ fn start_generation(
             &friend2,
             &conversation_id,
             &group2,
-            &text,
+            &bubbles,
             status,
             usage.as_ref(),
             &model_name,
@@ -755,21 +847,19 @@ fn write_reply_rows(
     friend_id: &str,
     conversation_id: &str,
     group_id: &str,
-    text: &str,
+    bubbles_in: &[String],
     status: &str,
     usage: Option<&xuyu_engine::engine::router::TokenUsage>,
     model: &str,
     error_kind: Option<&str>,
     error_detail: Option<&str>,
 ) -> Vec<ChatMessageRow> {
-    let mut bubbles: Vec<String> = if text.trim().is_empty() {
-        Vec::new()
-    } else {
-        split_message(text)
-            .into_iter()
-            .filter(|b| !b.trim().is_empty())
-            .collect()
-    };
+    // M5 修复轮 P0-2：气泡由调用方预切（引擎分条逐片直传，不再二次切分）。
+    let mut bubbles: Vec<String> = bubbles_in
+        .iter()
+        .filter(|b| !b.trim().is_empty())
+        .cloned()
+        .collect();
     if bubbles.is_empty() && status == "failed" {
         bubbles.push(String::new());
     }
@@ -841,7 +931,7 @@ mod tests {
             "http://api.openai.com/v1",
             r#"{"mode":"structured","fields":{"description":"测试人设"}}"#,
         );
-        let err = prepare(&state, FRIEND, "你好", None, true)
+        let err = prepare(&state, FRIEND, "你好", None, true, None)
             .err()
             .expect("公网 http 必须拒绝，防止 Key 明文发出");
         assert!(err.contains("不安全") || err.contains("https"), "错误文案应说明原因: {err}");
@@ -865,7 +955,7 @@ mod tests {
             provider.meta = "{}".to_string();
             xuyu_engine::db::ops::update_provider(conn, &provider).expect("update meta");
         }
-        let err = prepare(&state, FRIEND, "你好", None, true)
+        let err = prepare(&state, FRIEND, "你好", None, true, None)
             .err()
             .expect("私网 http 未勾选必须拒绝");
         assert!(err.contains("局域网") || err.contains("明文"), "错误文案应说明原因: {err}");
@@ -1210,7 +1300,7 @@ mod tests {
             FRIEND,
             &conversation_id,
             "group-1",
-            "第一条分句。第二条分句！第三条分句。第四条分句？第五条分句。第六条分句！",
+            &split_message("第一条分句。第二条分句！第三条分句。第四条分句？第五条分句。第六条分句！"),
             "done",
             Some(&usage),
             "mock-model",
@@ -1233,7 +1323,7 @@ mod tests {
             FRIEND,
             &conversation_id,
             "group-2",
-            "没有用量的回复。",
+            &split_message("没有用量的回复。"),
             "done",
             None,
             "mock-model",
@@ -1253,6 +1343,127 @@ mod tests {
             assert_eq!(summary.turns, 1);
             assert_eq!(summary.total_tokens, 150);
         }
+    }
+
+    /// M5 修复轮 P0-2：分条回复逐片 replace=true 全部落库，不得只剩最后一片。
+    #[test]
+    fn write_reply_rows_keeps_all_split_parts() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let state = seed(temp.path(), "http://127.0.0.1:0");
+        let conversation_id;
+        {
+            let db = state.db.lock().expect("db");
+            conversation_id = ensure_conversation(db.conn(), FRIEND).expect("conversation");
+        }
+        let parts = vec![
+            "第一片回复。".to_string(),
+            "第二片回复！".to_string(),
+            "第三片回复？".to_string(),
+        ];
+        let rows = write_reply_rows(
+            &state.db,
+            FRIEND,
+            &conversation_id,
+            "group-p02",
+            &parts,
+            "done",
+            None,
+            "mock-model",
+            None,
+            None,
+        );
+        assert_eq!(rows.len(), 3, "三片必须全部落库");
+        assert_eq!(rows[0].content, "第一片回复。");
+        assert_eq!(rows[1].content, "第二片回复！");
+        assert_eq!(rows[2].content, "第三片回复？");
+    }
+
+    /// M5 修复轮 P0-3 回归：重试取目标=回复组前最近 user（非窗口最旧）、引用从 meta 恢复、
+    /// 重试 history 排除原 user 消息（引擎不再重复注入）。
+    #[test]
+    fn retry_targets_latest_user_and_history_excludes_it() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let state = seed(temp.path(), "https://api.example.com");
+        let conversation_id = ensure_conversation(state.db.lock().expect("db").conn(), FRIEND)
+            .expect("conversation");
+
+        let mk = |id: &str, role: &str, content: &str, meta: Option<String>, gid: Option<&str>, ts: i64| {
+            let db = state.db.lock().expect("db");
+            insert_chat_message(
+                db.conn(),
+                &NewChatMessage {
+                    id,
+                    friend_id: FRIEND,
+                    conversation_id: &conversation_id,
+                    role,
+                    content,
+                    status: "done",
+                    reply_group_id: gid,
+                    usage_input: None,
+                    usage_output: None,
+                    usage_total: None,
+                    usage_source: None,
+                    model: None,
+                    meta: meta.as_deref(),
+                    created_at: ts,
+                },
+            )
+            .expect("insert")
+        };
+        mk("u-old", "user", "旧消息", None, None, 1_000);
+        mk("u-target", "user", "重试目标", Some(r#"{"quote":"被引用的话"}"#.into()), None, 2_000);
+        mk("r-g1", "assistant", "失败一", None, Some("g-p03"), 3_000);
+        mk("r-g2", "assistant", "失败二", None, Some("g-p03"), 3_001);
+
+        // ① 目标=组前最近 user（u-target），不是窗口最旧（u-old）。
+        let db = state.db.lock().expect("db");
+        let first_ts = 3_000i64;
+        let picked = list_chat_messages(db.conn(), FRIEND, 30, Some(first_ts))
+            .expect("list")
+            .into_iter()
+            .find(|r| r.role == "user")
+            .expect("user");
+        assert_eq!(picked.id, "u-target", "重试必须取回复组前最近的用户消息");
+        // ② 引用从 meta.quote 恢复。
+        let quote = picked
+            .meta
+            .as_deref()
+            .and_then(|m| serde_json::from_str::<serde_json::Value>(m).ok())
+            .and_then(|v| v.get("quote").and_then(|q| q.as_str()).map(|s| s.to_string()));
+        assert_eq!(quote.as_deref(), Some("被引用的话"), "引用必须随 meta.quote 恢复");
+        drop(db);
+
+        // ③ prepare(exclude=u-target) 的 history 不含 u-target 本条（防重复注入）。
+        let prepared = prepare(&state, FRIEND, "重试目标", quote.as_deref(), false, Some("u-target"))
+            .expect("prepare");
+        let has_target = prepared.params.history.iter().any(|m| {
+            m.get("role").and_then(|r| r.as_str()) == Some("user")
+                && m.get("content").and_then(|c| c.as_str()) == Some("重试目标")
+        });
+        assert!(!has_target, "重试 history 不得重复注入原用户消息");
+        let has_old = prepared.params.history.iter().any(|m| {
+            m.get("content").and_then(|c| c.as_str()) == Some("旧消息")
+        });
+        assert!(has_old, "其余历史消息仍应保留");
+    }
+
+    /// M5 修复轮 P0-4 回归：单朋友单生成原子占位——并发 reserve 只允许一个赢家；
+    /// release 后可重新占位。
+    #[test]
+    fn reserve_slot_is_atomic_single_winner() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let state = std::sync::Arc::new(seed(temp.path(), "https://api.example.com"));
+
+        let mut handles = Vec::new();
+        for _ in 0..8 {
+            let s = state.clone();
+            handles.push(std::thread::spawn(move || reserve_slot(&s, FRIEND)));
+        }
+        let wins: usize = handles.into_iter().map(|h| h.join().unwrap()).filter(|w| *w).count();
+        assert_eq!(wins, 1, "并发 reserve 必须只有一个赢家（单朋友单生成）");
+
+        release_slot(&state, FRIEND);
+        assert!(reserve_slot(&state, FRIEND), "release 后可重新占位");
     }
 
     /// 验收②后半：本地 mock 服务商（SSE 返回 usage）→ 引擎流式 → 落库数值与服务商返回一致。
@@ -1288,7 +1499,7 @@ mod tests {
         let state = seed(temp.path(), &base_url);
 
         let prepared = {
-            let result = prepare(&state, FRIEND, "在吗", None, true);
+            let result = prepare(&state, FRIEND, "在吗", None, true, None);
             result.expect("prepare")
         };
         // 默认 max_tokens 走 P12 设置（默认 1024）；首轮无历史
@@ -1324,7 +1535,7 @@ mod tests {
             FRIEND,
             &prepared.conversation_id,
             "group-mock",
-            &full,
+            &split_message(&full),
             "done",
             Some(&usage),
             &prepared.model_name,
@@ -1370,7 +1581,7 @@ mod tests {
         });
 
         let state = seed(temp.path(), &base_url);
-        let prepared = prepare(&state, FRIEND, "你好", None, true).expect("prepare");
+        let prepared = prepare(&state, FRIEND, "你好", None, true, None).expect("prepare");
         let (tx, mut rx) = stream_channel();
         let send_result = rt.block_on(async { state.engine.send_stream(prepared.params, tx).await });
         let mut usage: Option<TokenUsage> = None;
@@ -1389,7 +1600,7 @@ mod tests {
             FRIEND,
             &prepared.conversation_id,
             "group-nousage",
-            "嗯",
+            &split_message("嗯"),
             "done",
             usage.as_ref(),
             &prepared.model_name,
@@ -1454,7 +1665,7 @@ mod tests {
         let turns = ["今天过得怎么样？", "有点累。", "谢谢你陪着我。"];
         let mut per_turn = Vec::new();
         for (i, text) in turns.iter().enumerate() {
-            let prepared = prepare(&state, FRIEND, text, None, true).expect("prepare");
+            let prepared = prepare(&state, FRIEND, text, None, true, None).expect("prepare");
             assert_eq!(prepared.params.history.len(), i * 2, "第 {} 轮历史应为前几轮 user+assistant", i + 1);
             let (tx, mut rx) = stream_channel();
             let send_result = rt.block_on(async { state.engine.send_stream(prepared.params, tx).await });
@@ -1480,7 +1691,7 @@ mod tests {
                 FRIEND,
                 &prepared.conversation_id,
                 &format!("group-baseline-{i}"),
-                &full,
+                &split_message(&full),
                 "done",
                 Some(&usage),
                 &prepared.model_name,
@@ -1501,3 +1712,5 @@ mod tests {
         );
     }
 }
+
+
