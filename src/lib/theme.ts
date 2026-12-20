@@ -2,7 +2,7 @@
 // 深色三档：跟随系统 / 浅色 / 深色（data-theme）；强调色、圆滑、字号、聊天背景、气泡样式。
 // M4 审计④：主题包变量停用即移除；聊天背景落文件（data URL 静默失败已根治）；
 // 状态栏/导航栏图标明暗随深色。
-import { systemSetAppearance, themeBgLoad, themeBgRemove, themeBgSave } from "./api";
+import { api, systemSetAppearance, themeBgLoad, themeBgRemove, themeBgSave } from "./api";
 import { compressImage } from "./image";
 
 export interface ThemeConfig {
@@ -57,6 +57,9 @@ export function saveTheme(cfg: ThemeConfig): void {
   } catch {
     // 存储满忽略：外观不阻塞主流程
   }
+  // M5 修复轮 P1-33：主题进备份——同步镜像到 settings 表（备份导出含 settings，
+  // 恢复后由启动回填补齐 localStorage；旧主题只存 localStorage 不进备份）。
+  void api.settingSet("xuyu.theme", JSON.stringify(cfg)).catch(() => undefined);
   applyTheme(cfg);
 }
 

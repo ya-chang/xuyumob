@@ -388,6 +388,12 @@ pub fn export_backup(
         image_files = tmp.len();
         files.extend(tmp);
     }
+    if sections.messages {
+        // M5 修复轮 P1-33：聊天背景文件随「聊天记忆」备份往返（旧主题/背景不进备份，恢复即丢）。
+        let mut tmp = Vec::new();
+        collect_dir_files(&data_dir.join("chat-bg"), "chat-bg/", &mut tmp);
+        files.extend(tmp);
+    }
     if sections.plugins {
         if let Ok(rd) = std::fs::read_dir(data_dir.join("plugins")) {
             let mut dirs: Vec<PathBuf> = rd
@@ -721,11 +727,15 @@ pub fn import_backup(
     // 文件阶段：插件文件/图片先解到临时目录，DB 成功后再替换
     let mut image_files: Vec<(String, Vec<u8>)> = Vec::new();
     let mut plugin_files: Vec<(String, Vec<u8>)> = Vec::new();
+    // M5 修复轮 P1-33：聊天背景文件随备份往返（旧：主题/背景不进备份，恢复即丢）。
+    let mut chat_bg_files: Vec<(String, Vec<u8>)> = Vec::new();
     for (name, data) in &entries {
         if let Some(rest) = name.strip_prefix("images/") {
             image_files.push((rest.to_string(), data.clone()));
         } else if let Some(rest) = name.strip_prefix("plugin-files/") {
             plugin_files.push((rest.to_string(), data.clone()));
+        } else if let Some(rest) = name.strip_prefix("chat-bg/") {
+            chat_bg_files.push((rest.to_string(), data.clone()));
         }
     }
 
@@ -776,6 +786,9 @@ pub fn import_backup(
     }
     for (name, data) in &image_files {
         write_entry_file(&data_dir.join("moments"), name, data, &mut file_errors);
+    }
+    for (name, data) in &chat_bg_files {
+        write_entry_file(&data_dir.join("chat-bg"), name, data, &mut file_errors);
     }
     for (rel, data) in &plugin_files {
         let parts: Vec<&str> = rel.splitn(2, '/').collect();

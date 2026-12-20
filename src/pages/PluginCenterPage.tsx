@@ -82,17 +82,57 @@ export function compareSemver(a: string, b: string): number {
   return 0;
 }
 
-/** 主题包启停联动外观（P10 同源）：只写五段白名单变量。 */
+const PACK_VARS_PREFIX = "xuyu.theme.packVars.";
+const PACK_ORDER_KEY = "xuyu.theme.packOrder";
+
+function packOrder(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(PACK_ORDER_KEY) || "[]");
+    return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+/** 主题包启停联动外观（P10 同源）：只写五段白名单变量。
+ *  M5 修复轮 P1-33：多主题包同启用——每包独立保存变量并按启用顺序合并
+ *  （后启用覆盖先启用，停用只移除该包的变量）；旧单槽实现同启用互相覆盖、停用全清。 */
 async function syncThemePack(id: string, enabled: boolean): Promise<void> {
   const cfg = loadTheme();
+  const order = packOrder();
   if (enabled) {
     const vars = await pluginApi.themeVariables(id);
-    cfg.cssVars = vars;
+    try {
+      localStorage.setItem(PACK_VARS_PREFIX + id, JSON.stringify(vars));
+    } catch {
+      // localStorage 满时本次不记（包已安装，仅叠加变量丢失）
+    }
+    if (!order.includes(id)) order.push(id);
     localStorage.setItem(PACK_KEY, id);
-  } else if (localStorage.getItem(PACK_KEY) === id) {
-    cfg.cssVars = {};
-    localStorage.removeItem(PACK_KEY);
+  } else {
+    try {
+      localStorage.removeItem(PACK_VARS_PREFIX + id);
+    } catch {
+      // 忽略
+    }
+    const i = order.indexOf(id);
+    if (i >= 0) order.splice(i, 1);
+    if (localStorage.getItem(PACK_KEY) === id) localStorage.removeItem(PACK_KEY);
   }
+  try {
+    localStorage.setItem(PACK_ORDER_KEY, JSON.stringify(order));
+  } catch {
+    // 忽略
+  }
+  const merged: Record<string, string> = {};
+  for (const pid of order) {
+    try {
+      Object.assign(merged, JSON.parse(localStorage.getItem(PACK_VARS_PREFIX + pid) || "{}"));
+    } catch {
+      // 单包变量损坏不影响其他包
+    }
+  }
+  cfg.cssVars = merged;
   saveTheme(cfg);
   applyTheme(cfg);
 }

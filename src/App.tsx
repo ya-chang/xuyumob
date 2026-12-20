@@ -3,7 +3,7 @@ import { TabBar } from "./components/TabBar";
 import { useKeyboardWatcher } from "./hooks/useKeyboardWatcher";
 import { api, backupApi } from "./lib/api";
 import { TABS, useNav } from "./lib/router";
-import { applyTheme, loadTheme } from "./lib/theme";
+import { applyTheme, loadTheme, saveTheme } from "./lib/theme";
 import { SecondaryPage } from "./pages/SecondaryPage";
 import { TAB_CONTENT } from "./pages/TabPages";
 
@@ -23,6 +23,20 @@ export default function App() {
   useEffect(() => {
     // P10：冷启动恢复主题（设计变量即时生效、持久化不丢）
     applyTheme(loadTheme());
+
+// M5 修复轮 P1-33：主题进备份——settings 表为备份载体；重装/备份恢复后
+// localStorage 为空时从 settings 回填主题（旧主题只存 localStorage，恢复即丢）。
+void api
+  .settingGet("xuyu.theme")
+  .then((raw) => {
+    if (!raw || localStorage.getItem("xuyu.theme")) return;
+    try {
+      saveTheme(JSON.parse(raw));
+    } catch {
+      // 配置损坏忽略
+    }
+  })
+  .catch(() => undefined);
   }, []);
 
   useEffect(() => {

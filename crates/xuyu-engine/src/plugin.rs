@@ -322,7 +322,7 @@ pub fn install(
         "INSERT INTO plugins (id, plugin_id, name, version, kind, enabled, install_path, manifest, installed_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7, ?8, ?8)
          ON CONFLICT(id) DO UPDATE SET name=?3, version=?4, kind=?5, install_path=?6,
-           manifest=?7, updated_at=?8, deleted_at=NULL, enabled=1",
+           manifest=?7, updated_at=?8, deleted_at=NULL",
         rusqlite::params![
             manifest.id,
             manifest.id,
@@ -422,17 +422,34 @@ pub fn set_enabled(conn: &rusqlite::Connection, id: &str, enabled: bool) -> Resu
     Ok(())
 }
 
+/// M5 修复轮 P1-33：递归收集插件目录文件（嵌套子目录可读；深度≤3、条目≤2000 防爆）。
+fn collect_files_recursive(dir: &Path, depth: u32, out: &mut Vec<std::path::PathBuf>) {
+    if depth == 0 || out.len() >= 2000 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut entries: Vec<_> = rd.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+    entries.sort();
+    for p in entries {
+        if p.is_file() {
+            if out.len() < 2000 {
+                out.push(p);
+            }
+        } else if p.is_dir() {
+            collect_files_recursive(&p, depth - 1, out);
+        }
+    }
+}
+
 /// 表情包图片水合为 data URL（P05 表情面板真实可用）。
 pub fn emoji_images(install_root: &Path, id: &str) -> Result<Vec<(String, String)>, DbError> {
     check_plugin_id(id)?;
     let dir = install_root.join(id);
     let mut out = Vec::new();
-    let rd = std::fs::read_dir(&dir).map_err(|e| err(format!("读取插件目录失败：{e}")))?;
-    let mut files: Vec<_> = rd
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.is_file())
-        .collect();
+    let mut files: Vec<_> = Vec::new();
+    collect_files_recursive(&dir, 3, &mut files);
     files.sort();
     for path in files {
         let lower = path.to_string_lossy().to_ascii_lowercase();
@@ -460,17 +477,13 @@ pub fn emoji_images(install_root: &Path, id: &str) -> Result<Vec<(String, String
     Ok(out)
 }
 
-/// 提示词包条目文本（*.txt/*.md 拼接；文件名作标题）。
+/// 提示词包条目文本（*.txt/*.md 拼接；文件名作标题；M5 修复轮 P1-33 嵌套目录可读）。
 pub fn prompt_entries(install_root: &Path, id: &str) -> Result<Vec<(String, String)>, DbError> {
     check_plugin_id(id)?;
     let dir = install_root.join(id);
     let mut out = Vec::new();
-    let rd = std::fs::read_dir(&dir).map_err(|e| err(format!("读取插件目录失败：{e}")))?;
-    let mut files: Vec<_> = rd
-        .filter_map(|e| e.ok())
-        .map(|e| e.path())
-        .filter(|p| p.is_file())
-        .collect();
+    let mut files: Vec<_> = Vec::new();
+    collect_files_recursive(&dir, 3, &mut files);
     files.sort();
     for path in files {
         let lower = path.to_string_lossy().to_ascii_lowercase();
