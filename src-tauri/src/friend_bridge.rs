@@ -129,6 +129,8 @@ pub struct FriendBrief {
     pub wake_start: String,
     pub wake_end: String,
     pub model_bound: bool,
+    /// M5 修复轮 P1-32：分组名随简表返回（旧缺失→通讯录分组失效）。
+    pub group_name: Option<String>,
 }
 
 fn view_of(full: FriendFull, lorebook: Vec<LorebookEntry>) -> FriendView {
@@ -193,6 +195,7 @@ pub fn friend_list(state: State<'_, AppState>) -> Result<Vec<FriendBrief>, Strin
                 wake_start: wake("start"),
                 wake_end: wake("end"),
                 model_bound,
+                group_name: f.group_name,
             }
         })
         .collect())
@@ -409,7 +412,8 @@ pub fn chara_export(state: State<'_, AppState>, friend_id: String) -> Result<Str
             |r| {
                 Ok((
                     r.get(0)?,
-                    r.get(1)?,
+                    // M5 修复轮 P1-32：remark 可为 NULL——旧 get(1)? 直接让整个导出失败。
+                    r.get::<_, String>(1).unwrap_or_default(),
                     r.get(2)?,
                     r.get(3)?,
                     r.get(4).unwrap_or_default(),
@@ -475,14 +479,104 @@ pub fn chara_export(state: State<'_, AppState>, friend_id: String) -> Result<Str
         None
     };
 
+    // M5 修复轮 P1-32：结构化人设导出——旧 get() 只读顶层字符串键，
+    // 移动端口径（mode/fields/text/examples/greeting/systemPromptOverride）全部丢失。
+    let fields_block = {
+        let f = persona.get("fields");
+        let pick = |k: &str| -> String {
+            f.and_then(|v| v.get(k))
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim()
+                .to_string()
+        };
+        let mapping = [
+            ("personality", "性格"),
+            ("background", "背景"),
+            ("speaking", "说话方式"),
+            ("relation", "与用户的关系"),
+            ("bottomLine", "底线"),
+        ];
+        mapping
+            .iter()
+            .filter_map(|(k, label)| {
+                let t = pick(k);
+                if t.is_empty() {
+                    None
+                } else {
+                    Some(format!("{}：{}", label, t))
+                }
+            })
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    let text_desc = persona
+        .get("text")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let description = if !text_desc.is_empty() {
+        text_desc
+    } else if !fields_block.is_empty() {
+        fields_block
+    } else {
+        get(&["description", "desc"])
+    };
+    let personality = persona
+        .get("fields")
+        .and_then(|v| v.get("personality"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let personality = if personality.is_empty() {
+        get(&["personality"])
+    } else {
+        personality
+    };
+    let first_mes = persona
+        .get("greeting")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let first_mes = if first_mes.is_empty() {
+        get(&["first_mes", "firstMes", "greeting", "opening"])
+    } else {
+        first_mes
+    };
+    let mes_example = persona
+        .get("examples")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let mes_example = if mes_example.is_empty() {
+        get(&["mes_example", "exampleDialogue", "example_dialogue"])
+    } else {
+        mes_example
+    };
+    let system_prompt = persona
+        .get("systemPromptOverride")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    let system_prompt = if system_prompt.is_empty() {
+        get(&["system_prompt", "systemPrompt", "prompt"])
+    } else {
+        system_prompt
+    };
+
     let card = xuyu_engine::chara::CharaCard {
         name: if name.is_empty() { remark } else { name },
-        description: get(&["description", "desc"]),
-        personality: get(&["personality"]),
+        description,
+        personality,
         scenario: get(&["scenario"]),
-        first_mes: get(&["first_mes", "firstMes", "greeting", "opening"]),
-        mes_example: get(&["mes_example", "exampleDialogue", "example_dialogue"]),
-        system_prompt: get(&["system_prompt", "systemPrompt", "prompt"]),
+        first_mes,
+        mes_example,
+        system_prompt,
         tags,
         worldbook,
         source_kind: "export".to_string(),

@@ -109,6 +109,13 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
   const [leaveDialog, setLeaveDialog] = useState<LeaveIntent | null>(null);
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<string | null>(null);
+  // M5 修复轮 P1-32：标签输入本地文本态——旧实现每敲一个逗号立即 split 回渲染，
+  // 逗号被吞、无法连续输入；失焦/保存时才解析回 tags。
+  const [tagsText, setTagsText] = useState<string | null>(null);
+  // M5 修复轮 P1-32：世界书关键词同款本地文本态（逗号不被吞）。
+  const [kwText, setKwText] = useState<Record<number, string>>({});
+  const parseTags = (text: string): string[] =>
+    text.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
   const [dup, setDup] = useState<{ id: string; name: string } | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState({ worldbook: false, opening: false, params: false });
   const avatarInput = useRef<HTMLInputElement>(null);
@@ -246,6 +253,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
   /** 保存；返回朋友 id。重名走覆盖/副本/取消弹窗（创建流程 G4A）。 */
   const save = async (): Promise<string | null> => {
     if (!loaded) return null; // 审计⑪：加载完成前不可编辑保存
+    if (saving) return null; // M5 修复轮 P1-32：保存连点防重（旧连点触发两次提交）
     setSaveError(null);
     const name = draft.name.trim();
     if (!name) {
@@ -254,7 +262,12 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
     }
     setSaving(true);
     try {
-      const target: FriendInput = { ...draft, name };
+      const target: FriendInput = {
+        ...draft,
+        name,
+        // 标签输入未失焦时以文本为准（P1-32：逗号不被吞）
+        tags: tagsText !== null ? parseTags(tagsText) : draft.tags,
+      };
       if (isNew) {
         const dupId = await api.friendNameExists(name);
         if (dupId) {
@@ -263,7 +276,11 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
         }
       }
       // 审计⑪：朋友 + 世界书同事务原子落库，失败不留半成品。
-      const saved = await api.friendSaveFull(target, lorebook);
+      // 世界书关键词未失焦的输入同样以文本为准（M5 修复轮 P1-32）
+      const loreMerged = lorebook.map((x, i) =>
+        kwText[i] !== undefined ? { ...x, keywords: parseTags(kwText[i]) } : x,
+      );
+      const saved = await api.friendSaveFull(target, loreMerged);
       setBaseline(JSON.stringify([target, lorebook]));
       setDraft(target);
       return saved.full.id;
@@ -284,14 +301,31 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
     }
     setSaving(true);
     try {
+      // M5 修复轮 P1-32：重名覆盖且编辑页世界书为空时保留原世界书（旧：静默清空）。
+      let lore = lorebook;
+      let keptLorebook = false;
+      if (mode === "replace" && lore.length === 0) {
+        try {
+          const existing = await api.friendGet(dup.id);
+          if (existing && existing.lorebook.length > 0) {
+            lore = existing.lorebook;
+            keptLorebook = true;
+          }
+        } catch {
+          // 拉取失败按当前编辑内容落库
+        }
+      }
       const target: FriendInput =
         mode === "replace"
-          ? { ...draft, id: dup.id, name: dup.name }
-          : { ...draft, id: null, name: `${dup.name}(副本)` };
+          ? { ...draft, id: dup.id, name: dup.name, tags: tagsText !== null ? parseTags(tagsText) : draft.tags }
+          : { ...draft, id: null, name: `${dup.name}(副本)`, tags: tagsText !== null ? parseTags(tagsText) : draft.tags };
       // 审计⑪：原子落库。
-      const saved = await api.friendSaveFull(target, lorebook);
+      const saved = await api.friendSaveFull(target, lore);
       setDup(null);
       setLeaveGuard(null);
+      if (keptLorebook) {
+        setSaveError("已保留原世界书（本次编辑未修改世界书内容）");
+      }
       replaceRoute(`/friend/${saved.full.id}`);
     } catch (e) {
       setSaveError(String(e));
@@ -440,8 +474,14 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
               <span className="field__label">标签（逗号分隔）</span>
               <input
                 className="field__input"
-                value={draft.tags.join(",")}
-                onChange={(e) => setDraft({ ...draft, tags: e.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean) })}
+                value={tagsText ?? draft.tags.join(",")}
+                onChange={(e) => setTagsText(e.target.value)}
+                onBlur={() => {
+                  if (tagsText !== null) {
+                    setDraft({ ...draft, tags: parseTags(tagsText) });
+                    setTagsText(null);
+                  }
+                }}
                 data-testid="p07-tags"
               />
             </label>
@@ -633,8 +673,18 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                       <span className="field__label">触发关键词（逗号分隔；常驻条目可不填）</span>
                       <input
                         className="field__input"
-                        value={e.keywords.join(",")}
-                        onChange={(ev) => setLorebook((list) => list.map((x, j) => (j === i ? { ...x, keywords: ev.target.value.split(/[,，]/).map((s) => s.trim()).filter(Boolean) } : x)))}
+                        value={kwText[i] ?? e.keywords.join(",")}
+                        onChange={(ev) => setKwText((m) => ({ ...m, [i]: ev.target.value }))}
+                        onBlur={() => {
+                          if (kwText[i] !== undefined) {
+                            const kws = parseTags(kwText[i]);
+                            setLorebook((list) => list.map((x, j) => (j === i ? { ...x, keywords: kws } : x)));
+                            setKwText((m) => {
+                              const { [i]: _drop, ...rest } = m;
+                              return rest;
+                            });
+                          }
+                        }}
                         data-testid={`p07-wb-keys-${i}`}
                       />
                     </label>

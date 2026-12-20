@@ -1,4 +1,4 @@
-import { cleanup, render, screen, waitFor } from "@testing-library/react";
+import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { resetRouterForTests, initRouter, setLeaveGuard } from "../lib/router";
@@ -200,5 +200,23 @@ describe("未保存守卫的路由原语", () => {
     forceLeave({ kind: "nav", path: "/contacts" });
     expect(window.location.pathname).toBe("/contacts");
     setLeaveGuard(null);
+  });
+});
+
+
+describe("P07 标签/关键词输入（M5 修复轮 P1-32：逗号不被吞）", () => {
+  beforeEach(() => {
+    vi.clearAllMocks();
+  });
+
+  it("标签输入逗号保留到失焦解析", async () => {
+    render(<FriendEditPage parentTab="contacts" friendId="new" />);
+    const input = (await screen.findByTestId("p07-tags")) as HTMLInputElement;
+    fireEvent.change(input, { target: { value: "猫系, 冷淡," } });
+    expect(input.value).toBe("猫系, 冷淡,");
+    fireEvent.blur(input);
+    await waitFor(() => {
+      expect((screen.getByTestId("p07-tags") as HTMLInputElement).value).toBe("猫系,冷淡");
+    });
   });
 });
