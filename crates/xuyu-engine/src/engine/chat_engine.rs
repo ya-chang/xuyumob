@@ -394,15 +394,18 @@ fn est_tokens(text: &str) -> usize {
 
 impl ChatEngine {
     fn build_system_prompt(&self, params: &SendParams, persona_prompt: &str, emotion: &str) -> String {
-        // 层 1：系统规则 + 当前朋友人设（系统提示词覆盖非空时接管规则段）。
+        // 层 1：系统规则段（「系统提示词覆盖」只接管规则段）+ 角色人设段。
+        // M5 修复轮 P1-31：旧实现 override 非空时人设正文被整体吞掉；现规则与人设分段，
+        // persona（结构化拼接或自由文本）始终注入。
         let mut parts: Vec<String> = vec![match &params.system_prompt_override {
             Some(override_text) if !override_text.trim().is_empty() => override_text.clone(),
-            _ => params
-                .persona
-                .clone()
-                .filter(|text| !text.trim().is_empty())
-                .unwrap_or_else(|| DEFAULT_PERSONA.to_string()),
+            _ => DEFAULT_PERSONA.to_string(),
         }];
+        if let Some(persona_text) = &params.persona {
+            if !persona_text.trim().is_empty() {
+                parts.push(format!("\n=== 角色人设 ===\n{}", persona_text.trim()));
+            }
+        }
 
         // 当前时间：模型自带知识里没有「现在」，问时间/日期/星期几会瞎猜，注入真实本地时间。
         // M5 修复轮 P1-14：时间粒度降到小时（旧精确到秒——system prompt 每条消息都不同，
@@ -952,7 +955,8 @@ mod tests {
         params.system_prompt_override = Some("你是冷面管家，只说短句。".to_string());
         let prompt = engine.build_system_prompt(&params, "", "neutral");
         assert!(prompt.contains("冷面管家"));
-        assert!(!prompt.contains("她叫小雨"));
+        // M5 修复轮 P1-31：override 只接管规则段，人设正文仍注入（旧实现整段吞掉人设）。
+        assert!(prompt.contains("她叫小雨"), "人设正文不得被 override 吞掉");
     }
 
     #[test]

@@ -509,11 +509,28 @@ pub fn import_desktop(
 
         // friends（CharacterConfig → friends + persona/model_binding JSON；apiKey 已丢）
         for cfg in &bundle.characters {
+            // M5 修复轮 P1-31：persona/绑定口径对齐移动端——旧实现 persona 写桌面字段名
+            // （persona/traits/…），parse_persona 按 mode/text/fields 解析为空=人设全丢；
+            // model_binding 写 "provider" 键，与 providerId/provider_id 两种口径都不匹配=绑定丢。
+            let mut text_parts: Vec<String> = Vec::new();
+            if !cfg.persona.trim().is_empty() {
+                text_parts.push(cfg.persona.trim().to_string());
+            }
+            if !cfg.traits.is_empty() {
+                text_parts.push(format!("性格特质：{}", cfg.traits.join("、")));
+            }
+            if let Some(cp) = cfg.catchphrase.as_deref().map(str::trim).filter(|s| !s.is_empty()) {
+                text_parts.push(format!("口头禅：{}", cp));
+            }
             let persona = json!({
-                "persona": cfg.persona,
-                "traits": cfg.traits,
+                "mode": "text",
+                "text": text_parts.join("\n"),
+                "systemPromptOverride": "",
+                "sampling": {
+                    "temperature": cfg.temperature,
+                    "maxReplyTokens": cfg.max_tokens,
+                },
                 "promptPacks": cfg.prompt_packs,
-                "catchphrase": cfg.catchphrase,
                 "tts": {
                     "enabled": cfg.tts_enabled,
                     "voice": cfg.tts_voice,
@@ -528,10 +545,8 @@ pub fn import_desktop(
                 "from": "desktop",
             });
             let model_binding = json!({
-                "provider": cfg.provider,
+                "providerId": cfg.provider,
                 "model": cfg.model,
-                "temperature": cfg.temperature,
-                "maxTokens": cfg.max_tokens,
             });
             conn.execute(
                 "INSERT INTO friends (id, name, avatar_path, signature, tags, persona, model_binding, created_at, updated_at)

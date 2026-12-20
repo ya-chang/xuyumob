@@ -72,7 +72,7 @@ fn parse_persona(raw: &str) -> PersonaParsed {
         return empty;
     };
     let mode = value.get("mode").and_then(Value::as_str).unwrap_or("text");
-    let persona_prompt = if mode == "structured" {
+    let mut persona_prompt = if mode == "structured" {
         let f = value.get("fields");
         let pick = |key: &str| {
             f.and_then(|v| v.get(key))
@@ -104,6 +104,18 @@ fn parse_persona(raw: &str) -> PersonaParsed {
             .trim()
             .to_string()
     };
+    // M5 修复轮 P1-31：示例对话注入（旧 examples 只存不注入，模型口吻无参照）。
+    let examples = value
+        .get("examples")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .trim();
+    if !examples.is_empty() {
+        if !persona_prompt.is_empty() {
+            persona_prompt.push('\n');
+        }
+        persona_prompt.push_str(&format!("示例对话（语气与口吻请参照）：\n{}", examples));
+    }
     PersonaParsed {
         persona_prompt,
         system_prompt_override: value
@@ -425,11 +437,33 @@ fn prepare(
         .flatten()
         .unwrap_or_else(|| "local".to_string());
 
+    // M5 修复轮 P1-31：角色名与作息注入（旧：两者均不进 prompt，模型不知自称与活跃时段）。
+    let mut persona_base = persona.persona_prompt.clone();
+    {
+        let mut head = String::new();
+        if !friend.name.trim().is_empty() {
+            head.push_str(&format!(
+                "角色名字：{}（始终以这个名字自称，不要自称 AI 或其他名字）\n",
+                friend.name.trim()
+            ));
+        }
+        head.push_str(&format!(
+            "作息：通常 {} 到 {} 活跃，其余时间处于休息感（对话氛围可随实际时间略有变化）\n",
+            schedule_start(&friend.schedule),
+            schedule_end(&friend.schedule)
+        ));
+        if persona_base.is_empty() {
+            persona_base = head.trim_end().to_string();
+        } else {
+            persona_base = format!("{}{}", head, persona_base);
+        }
+    }
+
     // M5 修复轮 P1-16：提示词包自动注入块追加到人设后（按生效范围/顺序，见 prompt_pack_block）。
-    let persona_with_packs = match (&pack_block, persona.persona_prompt.is_empty()) {
-        (Some((block, _)), false) => format!("{}{}", persona.persona_prompt, block),
+    let persona_with_packs = match (&pack_block, persona_base.is_empty()) {
+        (Some((block, _)), false) => format!("{}{}", persona_base, block),
         (Some((block, _)), true) => block.clone(),
-        (None, _) => persona.persona_prompt,
+        (None, _) => persona_base,
     };
     let params = SendParams {
         content: content.to_string(),
@@ -1979,4 +2013,15 @@ mod tests {
         );
     }
 }
+
+    /// M5 修复轮 P1-31：examples（示例对话）注入 persona_prompt（旧只存不注入）。
+    #[test]
+    fn persona_injects_examples_into_prompt() {
+        let raw = r#"{"mode":"text","text":"她喜欢雨天","examples":"示例：晚安呀，明天见。"}"#;
+        let p = parse_persona(raw);
+        assert!(p.persona_prompt.contains("示例对话"), "{}", p.persona_prompt);
+        assert!(p.persona_prompt.contains("晚安呀"), "{}", p.persona_prompt);
+        let s = parse_persona(r#"{"mode":"structured","fields":{"personality":"温柔"},"examples":"示例：好呀"}"#);
+        assert!(s.persona_prompt.contains("示例对话") && s.persona_prompt.contains("好呀"));
+    }
 
