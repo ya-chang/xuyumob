@@ -91,6 +91,9 @@ pub struct TokenUsage {
     pub prompt_tokens: u64,
     pub completion_tokens: u64,
     pub total_tokens: u64,
+    /// M5 修复轮 P1-14：解析服务商返回的缓存命中量（prompt_tokens_details.cached_tokens），
+    /// 真实解析、服务商未返回则 None（不估算冒充）。
+    pub cached_tokens: Option<u64>,
 }
 
 fn parse_usage(value: &Value) -> Option<TokenUsage> {
@@ -112,10 +115,18 @@ fn parse_usage(value: &Value) -> Option<TokenUsage> {
     if prompt == 0 && completion == 0 && total == 0 {
         return None;
     }
+    // M5 修复轮 P1-14：缓存命中量真实解析（OpenAI 系 prompt_tokens_details.cached_tokens），
+    // 服务商未返回则 None（不估算冒充）。
+    let cached = usage
+        .get("prompt_tokens_details")
+        .or_else(|| usage.get("input_tokens_details"))
+        .and_then(|d| d.get("cached_tokens"))
+        .and_then(Value::as_u64);
     Some(TokenUsage {
         prompt_tokens: prompt,
         completion_tokens: completion,
         total_tokens: total,
+        cached_tokens: cached,
     })
 }
 

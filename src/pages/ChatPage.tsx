@@ -277,6 +277,10 @@ function MessageBubble({
           {!mine && isGroupLast && row.usageTotal == null && row.usageSource == null && row.status === "done" ? (
             <span className="msg-usage-missing">服务商未返回用量</span>
           ) : null}
+          {/* M5 修复轮 P1-14：真实解析的缓存命中量展示（服务商未返回则不显示，不估算） */}
+          {!mine && isGroupLast && cachedOf(row.meta) != null ? (
+            <span className="msg-usage-cached">缓存命中 {cachedOf(row.meta)} Token</span>
+          ) : null}
         </div>
       </div>
     </div>
@@ -288,6 +292,17 @@ function MessageBubble({
 // ---------------------------------------------------------------------------
 
 /** 失败原因的用户文案（审计⑪：不留「错误」二字裸报错）。 */
+/** M5 修复轮 P1-14：从消息 meta 解析真实缓存命中量（服务商未返回 → null，不估算）。 */
+function cachedOf(metaJson: string | null): number | null {
+  if (!metaJson) return null;
+  try {
+    const v = (JSON.parse(metaJson) as { cachedTokens?: unknown }).cachedTokens;
+    return typeof v === "number" ? v : null;
+  } catch {
+    return null;
+  }
+}
+
 function describeError(metaJson: string | null): string {
   if (!metaJson) return "";
   try {
@@ -1172,6 +1187,13 @@ export function ChatPage({
               <li>
                 近 7 天：合计 {init.usage.last7Days.totalTokens}；近 30 天：合计{" "}
                 {init.usage.last30Days.totalTokens}
+              </li>
+              {/* M5 修复轮 P1-15：daily_warn_tokens（日提醒阈值）旧只存不用，现接线提示 */}
+              <li>
+                今日消耗：{init.usage.todayTokens} Token（日提醒阈值 {init.usage.dailyWarnTokens}）
+                {init.usage.todayTokens >= init.usage.dailyWarnTokens ? (
+                  <span className="msg-usage-warn">已超阈值，注意控制用量</span>
+                ) : null}
               </li>
               {compressResult ? (
                 <li>

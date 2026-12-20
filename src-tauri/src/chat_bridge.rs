@@ -226,7 +226,16 @@ fn prepare(
             }
             cjk + (other + 3) / 4
         };
-        let mut budget = window - reserve;
+        // M5 修复轮 P1-15：Token 预算接线——compress_pct（上下文占用压缩阈值，默认 90%）
+        // 参与裁剪预算（旧实现设置只存不用，形同虚设）。
+        let compress_pct = get_setting(conn, "token.budget.compress_pct")
+            .ok()
+            .flatten()
+            .and_then(|v| v.parse::<i64>().ok())
+            .unwrap_or(90)
+            .clamp(10, 100);
+        let eff_window = window * compress_pct / 100;
+        let mut budget = eff_window - reserve;
         budget -= est(content) as i64;
         budget -= est(&persona.persona_prompt) as i64;
         if let Some(o) = &persona.system_prompt_override {
@@ -395,6 +404,9 @@ pub struct ChatUsageView {
     pub session: UsageSummary,
     pub last_7_days: UsageSummary,
     pub last_30_days: UsageSummary,
+    /// M5 修复轮 P1-15：今日已消耗与日提醒阈值（token.budget.daily_warn_tokens，旧只存不用）。
+    pub today_tokens: i64,
+    pub daily_warn_tokens: i64,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -451,10 +463,28 @@ pub fn chat_init(state: State<'_, AppState>, friend_id: String) -> Result<ChatIn
 
     let now = now_ms();
     let day = 24 * 60 * 60 * 1000;
+    // M5 修复轮 P1-15：今日消耗按本地日界统计；daily_warn_tokens（日提醒阈值）旧只存不用，
+    // 现接线随用量返回，前端据此提示（阈值参与呈现决策）。
+    let today_start = chrono::Local::now()
+        .date_naive()
+        .and_hms_opt(0, 0, 0)
+        .map(|d| d.and_local_timezone(chrono::Local).single().map(|t| t.timestamp_millis()))
+        .flatten()
+        .unwrap_or(now - (now % day));
+    let today_tokens = usage_summary(conn, &friend_id, Some(today_start))
+        .map(|s| s.total_tokens)
+        .unwrap_or(0);
+    let daily_warn_tokens = get_setting(conn, "token.budget.daily_warn_tokens")
+        .ok()
+        .flatten()
+        .and_then(|v| v.trim().parse::<i64>().ok())
+        .unwrap_or(200_000);
     let usage = ChatUsageView {
         session: usage_summary(conn, &friend_id, None).unwrap_or_default(),
         last_7_days: usage_summary(conn, &friend_id, Some(now - 7 * day)).unwrap_or_default(),
         last_30_days: usage_summary(conn, &friend_id, Some(now - 30 * day)).unwrap_or_default(),
+        today_tokens,
+        daily_warn_tokens,
     };
     let generating = state
         .jobs
@@ -473,8 +503,10 @@ pub fn chat_init(state: State<'_, AppState>, friend_id: String) -> Result<ChatIn
         context_window,
         max_output_tokens: setting_u64("token.budget.max_output_tokens", DEFAULT_MAX_OUTPUT_TOKENS),
         summary_mode: setting("chat.summary_mode", "local"),
-        show_token_usage: setting("chat.show_token_usage", "false") == "true",
-        show_thinking: setting("chat.show_thinking", "false") == "true",
+        // M5 修复轮 P1-15：布尔设置统一口径——写入端写 "1"/"0"，旧判 == "true" 永假
+        // （显示用量/思考开关形同虚设）。兼容 "1" 与 "true" 两种历史写法。
+        show_token_usage: matches!(setting("chat.show_token_usage", "0").as_str(), "1" | "true"),
+        show_thinking: matches!(setting("chat.show_thinking", "0").as_str(), "1" | "true"),
         greeting: persona.greeting,
         generating,
         usage,
@@ -932,10 +964,21 @@ fn write_reply_rows(
     let total = bubbles.len();
     for (index, bubble) in bubbles.iter().enumerate() {
         let is_last = index + 1 == total;
-        let meta = if is_last && error_kind.is_some() {
-            Some(json!({ "errorKind": error_kind, "errorDetail": error_detail }).to_string())
-        } else {
+        // M5 修复轮 P1-14：缓存命中量随 meta 落库（真实解析值，服务商未返回不写）。
+        let mut meta_obj = serde_json::Map::new();
+        if is_last && error_kind.is_some() {
+            meta_obj.insert("errorKind".into(), json!(error_kind));
+            meta_obj.insert("errorDetail".into(), json!(error_detail));
+        }
+        if is_last {
+            if let Some(cached) = usage.and_then(|u| u.cached_tokens) {
+                meta_obj.insert("cachedTokens".into(), json!(cached));
+            }
+        }
+        let meta = if meta_obj.is_empty() {
             None
+        } else {
+            Some(serde_json::Value::Object(meta_obj).to_string())
         };
         // usage 只挂组内最后一条；服务商未返回 → 落空（不估算）。
         let (usage_input, usage_output, usage_total, usage_source) = if is_last {
@@ -1355,6 +1398,7 @@ mod tests {
             prompt_tokens: 120,
             completion_tokens: 30,
             total_tokens: 150,
+            cached_tokens: Some(60),
         };
         let rows = write_reply_rows(
             &state.db,
@@ -1374,6 +1418,12 @@ mod tests {
         assert_eq!(last.usage_output, Some(30));
         assert_eq!(last.usage_total, Some(150));
         assert_eq!(last.usage_source.as_deref(), Some("api"));
+        // M5 修复轮 P1-14：缓存命中量随 meta 落库（真实解析值）。
+        let meta_text = last.meta.clone().unwrap_or_default();
+        assert!(
+            meta_text.contains("cachedTokens") && meta_text.contains("60"),
+            "末条 meta 应含 cachedTokens=60，实际 {meta_text}"
+        );
         for row in &rows[..rows.len() - 1] {
             assert!(row.usage_total.is_none(), "非末条不应带 usage");
         }

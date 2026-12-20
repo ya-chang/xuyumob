@@ -761,6 +761,17 @@
   font-size: var(--font-xs);
   color: var(--color-text-3);
 }
+/* M5 修复轮 P1-14/P1-15：缓存命中量展示、日用量超阈值提示 */
+.msg-usage-cached {
+  font-size: var(--font-xs);
+  color: var(--color-text-3);
+  margin: 2px 0 6px;
+}
+.msg-usage-warn {
+  font-size: var(--font-xs);
+  color: var(--color-danger, #d33);
+  margin-left: 6px;
+}
 
 /* —— M5 P05 消息气泡系统（基础样式此前缺失导致裸文本堆叠，逐项补齐）—— */
 .msg-list {

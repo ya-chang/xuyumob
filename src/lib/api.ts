@@ -386,6 +386,9 @@ export interface ChatUsageView {
   session: UsageSummary;
   last7Days: UsageSummary;
   last30Days: UsageSummary;
+  /** M5 修复轮 P1-15：今日消耗与日提醒阈值（旧设置只存不用，现接线） */
+  todayTokens: number;
+  dailyWarnTokens: number;
 }
 
 export interface ChatInitView {

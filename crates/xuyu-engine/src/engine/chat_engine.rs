@@ -405,9 +405,11 @@ impl ChatEngine {
         }];
 
         // 当前时间：模型自带知识里没有「现在」，问时间/日期/星期几会瞎猜，注入真实本地时间。
+        // M5 修复轮 P1-14：时间粒度降到小时（旧精确到秒——system prompt 每条消息都不同，
+        // provider 侧 prompt cache 永不命中）。小时粒度下问「几点」答到小时，语义损失可接受。
         parts.push(format!(
-            "\n## 当前时间\n现在是 {}（用户本地时间）。回答时间、日期、星期几、几点等问题一律以此为准，不要凭训练记忆猜测。",
-            chrono::Local::now().format("%Y-%m-%d %H:%M:%S %A")
+            "\n## 当前时间\n现在是 {}（用户本地时间，精确到小时）。回答时间、日期、星期几、几点等问题一律以此为准，不要凭训练记忆猜测。",
+            chrono::Local::now().format("%Y-%m-%d %H 时 %A")
         ));
 
         if !persona_prompt.is_empty() {
