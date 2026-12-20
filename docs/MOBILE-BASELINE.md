@@ -142,3 +142,32 @@ M2 UI 审计（无头 Chrome + 构造 mock 数据，非业务实测数据）：`
 4. **更新全链路真安装**：本地起静态服务放 `docs/release/version.json` + APK（或发 GitHub Release）→ 检查更新→下载→验签（改 APK 字节应拒）→FileProvider 安装成功→升级后数据（朋友/聊天/记忆）不丢。
 5. **W5A 性能**：冷启动 3 次中位（`scripts/measure-startup.ps1`）、内存（dumpsys meminfo）、返回/侧滑、IME、升级 1000003→1000004 不丢数据——回填本表。
 6. 应用锁指纹真机全链路（M3 欠账一并还）。
+## 十、M5 实测（2026-12-20，versionName 1.0.0 / versionCode 1000005）
+
+### 10.1 安装包（实测，`dist/android/build-m5.log` + aapt2 badging + apksigner）
+
+| 包 | 体积 | SHA-256（文件） |
+|---|---|---|
+| xuyu-1.0.0-arm64-release.apk | 6.48 MB（6,797,245 B，≤20MB 达标） | 6e0e6d79095757c79f5a0dbfb603a01f65f41654fcedc42488b14780437d2572 |
+| xuyu-1.0.0-universal-release.apk | 13.94 MB（14,619,738 B） | 7e362fca6a8630dd2257d74e2efdf5865432a8a5aa49e8187148c58480e89100 |
+
+- badging：package app.xuyu.mobile，versionCode=1000005，versionName=1.0.0，compileSdk 37；native-code universal=arm64-v8a/armeabi-v7a/x86_64（arm64 包=arm64-v8a）。
+- 签名（apksigner 输出口径）：DN: CN=Xuyu Mobile, OU=Xuyu, O=Xuyu, L=Hangzhou, ST=Zhejiang, C=CN；证书 SHA-256 指纹 1316d13faac12a78b4f384714134a46ecc79f0bc32458bad11b7f52ab36c6f98（与 M0 基线一致）。
+- 权限清单（badging 实测，最小化核查）：POST_NOTIFICATIONS、USE_BIOMETRIC、USE_FINGERPRINT + DYNAMIC_RECEIVER_NOT_EXPORTED_PERMISSION（系统注入）。M5 无新增权限。
+- 发布：GitHub Release v1.0.0-beta.5（内测版，prerelease），双资产上传核对 size 一致；更新清单 docs/release/version.json sha256 与 universal 包一致、apkUrl 指向真实资产、versionCode 同批（0.8 清单核对 ✅）。
+
+### 10.2 测试（M5 实测 2026-12-20）
+
+- cargo test -p xuyu-engine：全绿（db_tests 8 + interop 7 + 离线/备份/记忆等 8 套件共 44+，1 ignored=real_desktop 需数据目录）。
+- cargo test -p xuyumob --lib：14/14。
+- vitest：50/50（7 文件）；tsc --noEmit 干净。
+- UI 审计（构造 mock）：ui-audit-m5.json passed=true（15+1 页深浅双主题、360/390/412、触控 0 违规）。
+- 长聊压测（构造 mock 500 条）：longchat-audit.json passed=true（msgNodes=500、scrollHeight=66275px、DOM 5215 节点、无横滚）。
+- 真实桌面导入：real_desktop（脱敏目录 34 文件）→ friends:2/memories:11/messages:195/orphan_friends:5，file_errors=[]。
+
+### 10.3 真机补测清单（M5 口径，**全部未实测**——本机无 adb 真机、BIOS 虚拟化关闭无模拟器；沿用 9.5 步骤，M5 补充）
+
+1. 安装冒烟（M5 最高优先欠账）：装 universal 包→断网冷启动四 Tab 截图→覆盖升级旧包查数据保留；**M5 内测用户首装即为真实冒烟，按《内测分发说明》执行并回收截图**。
+2. 冷启动 3 次中位 ≤1.5s、内存 dumpsys、W5A 帧率：见 9.5-5 步骤。
+3. 应用锁指纹全链路（遮罩行为：取消/失败保持遮罩、点击重弹）：见 9.5-6。
+4. P14 开关逐项真生效、更新真安装（从 v1.0.0-beta.5 起链路可端到端实测）、P13 端上导出/解包/回滚：见 9.5-2/3/4。
