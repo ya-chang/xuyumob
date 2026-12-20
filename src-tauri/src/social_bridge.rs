@@ -142,7 +142,8 @@ fn write_images(
 }
 
 fn read_image_data_url(dir: &PathBuf, name: &str) -> Option<String> {
-    let path = dir.join(name);
+    // M5 修复轮 P1-22：图片文件名防路径穿越（DB/导入数据可含 ../），非法名不读。
+    let path = xuyu_engine::paths::safe_join(dir, name)?;
     let bytes = std::fs::read(path).ok()?;
     Some(format!("data:image/jpeg;base64,{}", B64.encode(bytes)))
 }
@@ -245,10 +246,15 @@ pub fn moment_delete(state: State<'_, AppState>, id: String) -> Result<bool, Str
         row.map(|m| m.images).unwrap_or_default()
     };
     // 审计⑪：删动态同步删图片文件（含派生缩略图），不留孤儿文件
+    // M5 修复轮 P1-22：文件名防路径穿越，非法名跳过（不得删出目录外）。
     let dir = moments_dir(&state.data_dir);
     for name in names {
-        let _ = std::fs::remove_file(dir.join(&name));
-        let _ = std::fs::remove_file(dir.join(thumb_name(&name)));
+        if let Some(path) = xuyu_engine::paths::safe_join(&dir, &name) {
+            let _ = std::fs::remove_file(path);
+        }
+        if let Some(path) = xuyu_engine::paths::safe_join(&dir, &thumb_name(&name)) {
+            let _ = std::fs::remove_file(path);
+        }
     }
     Ok(true)
 }

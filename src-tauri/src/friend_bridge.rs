@@ -460,11 +460,12 @@ pub fn chara_export(state: State<'_, AppState>, friend_id: String) -> Result<Str
     }
 
     // 头像：data URL 直接带出；文件引用读字节转 data URL（≤3MB 防卡死）
+    // M5 修复轮 P1-22：文件名防路径穿越（DB/导入数据可含 ../），非法名不读。
     let avatar = if avatar_path.starts_with("data:image/") {
         Some(avatar_path)
     } else if !avatar_path.is_empty() {
-        std::fs::read(state.data_dir.join(&avatar_path))
-            .ok()
+        xuyu_engine::paths::safe_join_rel(&state.data_dir, &avatar_path)
+            .and_then(|p| std::fs::read(p).ok())
             .filter(|bytes| bytes.len() <= 3 * 1024 * 1024)
             .map(|bytes| {
                 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};

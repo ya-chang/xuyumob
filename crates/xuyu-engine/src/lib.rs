@@ -10,6 +10,7 @@ pub mod desktop;
 pub mod engine;
 pub mod error;
 pub mod keystore;
+pub mod paths;
 pub mod plugin;
 pub mod providers;
 pub mod time;

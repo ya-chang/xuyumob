@@ -979,8 +979,13 @@ pub fn export_desktop(
             if name.starts_with("data:") {
                 images.push(name.clone());
             } else {
-                let raw = std::fs::read(data_dir.join("moments").join(name))
-                    .or_else(|_| std::fs::read(data_dir.join("chat-bg").join(name)))
+                // M5 修复轮 P1-22：图片文件名防路径穿越（DB/导入数据可含 ../），非法名跳过。
+                let raw = crate::paths::safe_join(&data_dir.join("moments"), name)
+                    .and_then(|p| std::fs::read(p).ok())
+                    .or_else(|| {
+                        crate::paths::safe_join(&data_dir.join("chat-bg"), name)
+                            .and_then(|p| std::fs::read(p).ok())
+                    })
                     .unwrap_or_default();
                 if !raw.is_empty() {
                     images.push(format!(
