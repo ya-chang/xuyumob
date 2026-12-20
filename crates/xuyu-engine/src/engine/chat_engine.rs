@@ -157,6 +157,27 @@ impl SendParams {
     }
 }
 
+/// M5 修复轮 P1-13：prompt 输入净化——data URL（表情/图片 base64 整串）替换为占位符，
+/// 防止大段 base64 进上下文（Token 爆炸、污染历史与 prompt cache）。
+pub fn sanitize_prompt_text(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    let mut rest = s;
+    while let Some(pos) = rest.find("data:") {
+        out.push_str(&rest[..pos]);
+        let after = &rest[pos..];
+        let end = after.find(char::is_whitespace).unwrap_or(after.len());
+        let seg = &after[..end];
+        if seg.contains(";base64,") {
+            out.push_str("[表情/图片]");
+        } else {
+            out.push_str(seg);
+        }
+        rest = &after[end..];
+    }
+    out.push_str(rest);
+    out
+}
+
 pub struct ChatEngine {
     pub memory: Arc<Memory>,
     pub emotion: Arc<Emotion>,
@@ -485,18 +506,19 @@ fn build_messages(&self, params: &SendParams, system_prompt: &str) -> Vec<Value>
                 .get("content")
                 .cloned()
                 .unwrap_or_else(|| json!(""));
-            let empty = content
-                .as_str()
-                .map(|text| text.trim().is_empty())
-                .unwrap_or(false);
-            if empty {
+            // M5 修复轮 P1-13：上下文净化——data URL（表情/图片 base64 整串）替换为占位。
+            let text = match content.as_str() {
+                Some(t) => sanitize_prompt_text(t),
+                None => continue,
+            };
+            if text.trim().is_empty() {
                 continue;
             }
-            messages.push(json!({ "role": role, "content": content }));
+            messages.push(json!({ "role": role, "content": text }));
         }
 
         // M5 修复轮 P1-10：引用只在 system prompt 注入一次（旧实现 system + user 前缀双注入）。
-        let user_content = params.content.clone();
+        let user_content = sanitize_prompt_text(&params.content);
         messages.push(json!({ "role": "user", "content": user_content }));
         messages
     }
@@ -728,24 +750,58 @@ fn build_messages(&self, params: &SendParams, system_prompt: &str) -> Vec<Value>
 
         // 7. 模型调用（SSE 流式）：每片 delta 即时推送；思考过程与正文分开透传。
         let (delta_tx, mut delta_rx) = tokio::sync::mpsc::unbounded_channel::<router::ModelDelta>();
+        // M5 修复轮 P1-12：usage 一解析到即透传——记录早期 usage，
+        // 供空正文报错/用户中断等失败路径回传已计费用量（旧只在 Ok 返回值携带，失败全丢）。
+        let early_usage: Arc<Mutex<Option<router::TokenUsage>>> = Arc::new(Mutex::new(None));
+        let early_usage2 = early_usage.clone();
+        let tx2 = tx.clone();
+        let id2 = id.clone();
         let model_future = router::chat_stream(&request, delta_tx);
-        let receive_future = async {
+        let receive_future = async move {
             let mut first_content = true;
             while let Some(delta) = delta_rx.recv().await {
                 match delta {
                     router::ModelDelta::Content(chunk) => {
                         if first_content {
                             first_content = false;
-                            emit_first_token(&tx, &id);
+                            emit_first_token(&tx2, &id2);
                         }
-                        emit(&tx, &id, &chunk, false, None)
+                        emit(&tx2, &id2, &chunk, false, None)
                     }
-                    router::ModelDelta::Reasoning(text) => emit_reasoning(&tx, &id, &text),
+                    router::ModelDelta::Reasoning(text) => emit_reasoning(&tx2, &id2, &text),
+                    router::ModelDelta::Usage(u) => {
+                        if let Ok(mut slot) = early_usage2.lock() {
+                            *slot = Some(u);
+                        }
+                    }
                 }
             }
         };
         let (model_result, ()) = tokio::join!(model_future, receive_future);
-        let (full_content, usage) = model_result?;
+        let (full_content, usage) = match model_result {
+            Ok((content, u)) => (
+                content,
+                u.or_else(|| early_usage.lock().ok().and_then(|s| s.clone())),
+            ),
+            Err(err) => {
+                // M5 修复轮 P1-12：失败也把已计费用量随事件带出（壳层据此入账，不冒充不丢弃）。
+                if let Some(u) = early_usage.lock().ok().and_then(|s| s.clone()) {
+                    let _ = tx.send(StreamEvent {
+                        chunk_id: id.clone(),
+                        content: String::new(),
+                        index: 0,
+                        total: 0,
+                        is_last: false,
+                        replace: None,
+                        usage: Some(u),
+                        reasoning: None,
+                        first_token: None,
+                        summary_call: None,
+                    });
+                }
+                return Err(err);
+            }
+        };
 
         // 8. 质检（只记录，不拦截）。
         let recent = self
@@ -997,5 +1053,17 @@ mod tests {
         assert!(result.is_err());
         // 首次 recv 可能拿到 None（连接失败即刻结束），用 try_recv 语义宽松断言
         let _ = rx.try_recv();
+    }
+
+    /// M5 修复轮 P1-13 回归：prompt 输入净化——data URL（表情/图片 base64 整串）替换成占位，
+    /// 普通文本与非 base64 的 data 片段原样保留。
+    #[test]
+    fn sanitize_prompt_text_replaces_data_urls_only() {
+        let raw = "看这个 data:image/png;base64,iVBORw0KGgoAAAANSUhEUg== 与 data:text/plain,hello 结尾";
+        let out = sanitize_prompt_text(raw);
+        assert!(!out.contains("iVBORw0KGgo"), "base64 整串必须替换");
+        assert!(out.contains("[表情/图片]"), "应替换为占位符");
+        assert!(out.contains("data:text/plain,hello"), "非 base64 data 片段保留");
+        assert!(out.contains("看这个") && out.contains("结尾"), "普通文本不受影响");
     }
 }

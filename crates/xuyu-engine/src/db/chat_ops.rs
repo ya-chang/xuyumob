@@ -204,7 +204,7 @@ pub fn usage_summary(
                 COALESCE(SUM(total_tokens), 0),
                 COALESCE(SUM(CASE WHEN role = 'assistant' THEN 1 ELSE 0 END), 0)
          FROM messages
-         WHERE friend_id = ?1 AND deleted_at IS NULL AND total_tokens IS NOT NULL
+         WHERE friend_id = ?1 AND total_tokens IS NOT NULL
            AND usage_source = 'api'
            AND (?2 IS NULL OR created_at >= ?2)",
         params![friend_id, since_ms],

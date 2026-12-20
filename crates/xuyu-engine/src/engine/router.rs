@@ -85,7 +85,7 @@ fn client() -> Result<Client, String> {
         .map_err(|error| error.to_string())
 }
 
-#[derive(Debug, Clone, Default, Serialize)]
+#[derive(Debug, Clone, Default, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
 pub struct TokenUsage {
     pub prompt_tokens: u64,
@@ -126,6 +126,8 @@ fn parse_usage(value: &Value) -> Option<TokenUsage> {
 pub enum ModelDelta {
     Content(String),
     Reasoning(String),
+    /// M5 修复轮 P1-12：usage 一解析到即透传（空正文报错/用户停止时已计费不丢）。
+    Usage(TokenUsage),
 }
 
 /// 解析一行 SSE 文本；返回 (正文增量, 思考增量, 是否收到 [DONE], token 用量)。
@@ -236,7 +238,10 @@ pub async fn chat_stream(
             buffer.drain(..=index);
             let (delta, reasoning, finished, line_usage) = parse_sse_line(&line);
             if let Some(line_usage) = line_usage {
-                usage = Some(line_usage);
+                usage = Some(line_usage.clone());
+                // M5 修复轮 P1-12：usage 一解析到就立刻随事件带出——
+                // 空正文报错或用户中途停止时已计费用量不再丢失（旧实现只在 Ok 返回值携带）。
+                let _ = tx.send(ModelDelta::Usage(line_usage));
             }
             if finished {
                 done = true;

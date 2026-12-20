@@ -192,7 +192,17 @@ fn prepare(
         .iter()
         .rev()
         .filter(|r| Some(r.id.as_str()) != exclude_message_id)
-        .map(|r| json!({ "role": r.role, "content": r.content }))
+        // M5 修复轮 P1-13：失败/停止的半截回复不进上下文；
+        // 表情/图片 data URL（base64 整串）替换为占位——旧实现整串进 prompt，Token 爆炸并污染历史。
+        .filter(|r| {
+            if r.role == "assistant" && r.status != "done" {
+                return false;
+            }
+            !xuyu_engine::engine::chat_engine::sanitize_prompt_text(&r.content).trim().is_empty()
+        })
+        .map(|r| {
+            json!({ "role": r.role, "content": xuyu_engine::engine::chat_engine::sanitize_prompt_text(&r.content) })
+        })
         .collect();
 
     // M5 修复轮 P1-9：全局注入预算——按绑定/服务商的 context_window 裁剪历史，
@@ -249,8 +259,10 @@ fn prepare(
     if let Some(q) = quote_content {
         trigger_text.push_str(q);
     }
-    for row in rows.iter().rev().take(TRIGGER_HISTORY) {
-        trigger_text.push_str(&row.content);
+    // M5 修复轮 P1-13：取最近几条作触发文本（rows 为倒序，旧实现 rev 后 take 取到的是最旧几条）；
+    // 同口径净化 data URL。
+    for row in rows.iter().take(TRIGGER_HISTORY) {
+        trigger_text.push_str(&xuyu_engine::engine::chat_engine::sanitize_prompt_text(&row.content));
     }
     let lore_entries: Vec<LorebookEntryLite> = list_lorebook(conn, friend_id)
         .map_err(|e| format!("读取世界书失败: {e}"))?

@@ -928,3 +928,45 @@ fn backup_import_rejects_corrupt_table_json() {
         "错误必须明示解析失败，实际: {err}"
     );
 }
+
+/// M5 修复轮 P1-12 回归：usage 账本独立于删除——软删消息的已计费用量仍计入汇总，
+/// 删除聊天记录不改变历史消耗事实（旧实现汇总带已删过滤，删完统计凭空变少）。
+#[test]
+fn usage_summary_counts_soft_deleted_rows() {
+    use xuyu_engine::db::chat_ops::{
+        ensure_conversation, insert_chat_message, soft_delete_chat_message, usage_summary,
+        NewChatMessage,
+    };
+
+    let dir = tempdir().unwrap();
+    let mut db = Database::open_in_memory().unwrap();
+    db.migrate(dir.path()).unwrap();
+    let fid = seed_friend(&db, "账本");
+    let conn = db.conn();
+    let cid = ensure_conversation(conn, &fid).unwrap();
+    for id in ["m1", "m2"] {
+        insert_chat_message(conn, &NewChatMessage {
+            id,
+            friend_id: &fid,
+            conversation_id: &cid,
+            role: "assistant",
+            content: "回复",
+            status: "done",
+            reply_group_id: None,
+            usage_input: Some(10),
+            usage_output: Some(20),
+            usage_total: Some(30),
+            usage_source: Some("api"),
+            model: Some("m"),
+            meta: None,
+            created_at: now_ms(),
+        })
+        .unwrap();
+    }
+    soft_delete_chat_message(conn, &fid, "m1").unwrap();
+    let sum = usage_summary(conn, &fid, None).unwrap();
+    assert_eq!(
+        sum.total_tokens, 60,
+        "删除后账本仍应合计两条已计费用量（旧实现只剩一条）"
+    );
+}
