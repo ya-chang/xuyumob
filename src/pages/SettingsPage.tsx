@@ -123,6 +123,14 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
               onChange={(e) => set(SETTING_KEYS.enterSend, e.target.checked ? "1" : "0")}
             />
           </label>
+          <label className="switch-row" data-testid="p14-humanizer">
+            <span>人味改写（默认关闭，不改动回复正文）</span>
+            <input
+              type="checkbox"
+              checked={toggle(SETTING_KEYS.humanizer, false)}
+              onChange={(e) => set(SETTING_KEYS.humanizer, e.target.checked ? "1" : "0")}
+            />
+          </label>
         </div>
         <div className="form-field">
           <span className="form-label">分条回复节奏（打字节奏）</span>

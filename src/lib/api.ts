@@ -384,6 +384,8 @@ export interface ChatMessageRow {
   model: string | null;
   meta: string | null;
   createdAt: number;
+  /** SQLite rowid（P1-34 复合分页游标） */
+  rowId: number;
 }
 
 export interface ChatUsageView {
@@ -457,8 +459,9 @@ export interface CompressResult {
 
 export const chatApi = {
   init: (friendId: string) => invoke<ChatInitView>("chat_init", { friendId }),
-  messages: (friendId: string, limit?: number, beforeMs?: number) =>
-    invoke<ChatMessageRow[]>("chat_messages", { friendId, limit: limit ?? null, beforeMs: beforeMs ?? null }),
+  // M5 修复轮 P1-34：复合游标 (createdAt, rowId)——同毫秒消息翻页不跳过。
+  messages: (friendId: string, limit?: number, beforeMs?: number, beforeRowId?: number) =>
+    invoke<ChatMessageRow[]>("chat_messages", { friendId, limit: limit ?? null, beforeMs: beforeMs ?? null, beforeRowId: beforeRowId ?? null }),
   deleteMessage: (friendId: string, id: string) => invoke<boolean>("chat_delete_message", { friendId, id }),
   send: (friendId: string, content: string, quoteContent?: string) =>
     invoke<void>("chat_send", { input: { friendId, content, quoteContent: quoteContent ?? null } }),
@@ -493,6 +496,7 @@ export const SETTING_KEYS = {
   showContextBar: "chat.show_context_bar",
   enterSend: "chat.enter_send",
   splitPace: "chat.split_pace", // fast | normal | slow
+  humanizer: "chat.humanizer", // P1-34：人味改写显式开关，1=开，默认 0 不改写正文
   notifyEnabled: "notify.enabled",
   notifyQuietStart: "notify.quiet_start", // HH:mm
   notifyQuietEnd: "notify.quiet_end",

@@ -77,6 +77,8 @@ pub struct SendParams {
     pub max_tokens: u64,
     /// V4：chat.summary_mode（local | llm）。
     pub summary_mode: String,
+    /// M5 修复轮 P1-34：人味改写（错别字/删句/换 emoji）显式开关，默认 false=不改写正文。
+    pub humanize: bool,
     /// 朋友高级页的采样参数覆盖（P07），最后参与融合。
     pub sampling_overrides: Option<sampling::SamplingOverrides>,
 }
@@ -152,6 +154,7 @@ impl SendParams {
             user_name: optional_string(params, "userName"),
             max_tokens,
             summary_mode,
+            humanize: false,
             sampling_overrides,
         })
     }
@@ -829,11 +832,17 @@ fn build_messages(&self, params: &SendParams, system_prompt: &str) -> Vec<Value>
         self.memory.save();
 
         // 9. 人味处理（错别字/emoji/去重）+ 最终分条内容（replace 信号）。
-        let humanized = humanizer::process(&full_content, message_type);
-        let content_changed = humanized.content != full_content;
+        // M5 修复轮 P1-34：人味改写默认关闭（旧默认删句/换 emoji 改写正文且不可关）。
+        // 设置 chat.humanizer=1 显式开启；分条拆分（split_message）不属改写，始终保留。
+        let humanized_content = if params.humanize {
+            humanizer::process(&full_content, message_type).content
+        } else {
+            full_content.clone()
+        };
+        let content_changed = humanized_content != full_content;
         // M2 审计⑩：分条回复打字节奏——按 index/total 逐条呈现（与壳层落库同用
         // humanizer::split_message，口径一致）；每条独立 replace，usage 挂在最后一条。
-        let chunks: Vec<String> = humanizer::split_message(&humanized.content);
+        let chunks: Vec<String> = humanizer::split_message(&humanized_content);
         if chunks.is_empty() {
             emit_with_usage(&tx, &id, "", true, Some(true), usage);
         } else {
@@ -857,7 +866,7 @@ fn build_messages(&self, params: &SendParams, system_prompt: &str) -> Vec<Value>
             self.maybe_llm_summary(&params, &request, &tx).await;
         }
 
-        Ok(humanized.content)
+        Ok(humanized_content)
     }
 }
 
@@ -912,6 +921,7 @@ mod tests {
             user_name: None,
             max_tokens: 1024,
             summary_mode: "local".to_string(),
+        humanize: false,
             sampling_overrides: None,
         }
     }

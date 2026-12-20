@@ -52,6 +52,8 @@ pub struct ChatMessageRow {
     pub model: Option<String>,
     pub meta: Option<String>,
     pub created_at: i64,
+    /// SQLite rowid（M5 修复轮 P1-34：分页复合游标，同毫秒消息不跳过）。
+    pub row_id: i64,
 }
 
 #[derive(Debug, Clone)]
@@ -99,7 +101,7 @@ pub fn insert_chat_message(conn: &Connection, m: &NewChatMessage<'_>) -> Result<
     Ok(())
 }
 
-const CHAT_COLS: &str = "id, friend_id, conversation_id, role, content, content_type, status, reply_group_id, input_tokens, output_tokens, total_tokens, usage_source, model, meta, created_at";
+const CHAT_COLS: &str = "id, friend_id, conversation_id, role, content, content_type, status, reply_group_id, input_tokens, output_tokens, total_tokens, usage_source, model, meta, created_at, rowid";
 
 /// M3 P11：直接写入指定 content_type 的消息（表情/图片等），不走 AI 流程。
 pub fn insert_raw_message(
@@ -137,6 +139,7 @@ fn row_to_chat(row: &rusqlite::Row<'_>) -> rusqlite::Result<ChatMessageRow> {
         model: row.get(12)?,
         meta: row.get(13)?,
         created_at: row.get(14)?,
+        row_id: row.get(15)?,
     })
 }
 
@@ -147,18 +150,20 @@ pub fn list_chat_messages(
     friend_id: &str,
     limit: u32,
     before_ms: Option<i64>,
+    before_rowid: Option<i64>,
 ) -> Result<Vec<ChatMessageRow>> {
     let limit = limit.clamp(1, 500) as i64;
     let mut stmt = conn.prepare(&format!(
         "SELECT {CHAT_COLS} FROM messages
          WHERE friend_id = ?1 AND deleted_at IS NULL
            AND meta NOT LIKE '%\"kind\":\"summary\"%'
-           AND (?2 IS NULL OR created_at < ?2)
+           AND (?2 IS NULL OR created_at < ?2
+                OR (created_at = ?2 AND ?3 IS NOT NULL AND rowid < ?3))
          ORDER BY created_at DESC, rowid DESC
-         LIMIT ?3"
+         LIMIT ?4"
     ))?;
     let rows = stmt
-        .query_map(params![friend_id, before_ms, limit], row_to_chat)?
+        .query_map(params![friend_id, before_ms, before_rowid, limit], row_to_chat)?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(rows)
 }

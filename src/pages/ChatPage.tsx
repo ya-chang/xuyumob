@@ -384,6 +384,14 @@ export function ChatPage({
   const nearBottomRef = useRef(true);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // M5 修复轮 P1-34：load 代次 / 流片去重 / 乐观气泡 id（竞态治理）。
+  const loadSeqRef = useRef(0);
+  const seenChunksRef = useRef<Set<string>>(new Set());
+  const optimisticIdRef = useRef<string | null>(null);
+  const streamBubblesRef = useRef<string[]>([]);
+  useEffect(() => {
+    streamBubblesRef.current = streamBubbles;
+  }, [streamBubbles]);
   const restoredRef = useRef(false);
 
   // 审计⑧（M3）：切换会话时重置草稿恢复标志，防串会话。
@@ -424,13 +432,19 @@ export function ChatPage({
   }, []);
 
   const load = useCallback(async () => {
+    // M5 修复轮 P1-34：load 代次校验——切会话后旧请求返回不得覆盖新会话（串话）；
+    // busy 以后端 generating 为权威（丢 finished 事件不卡死）；切换即清待发草稿定时器。
+    const seq = ++loadSeqRef.current;
+    if (draftTimer.current) clearTimeout(draftTimer.current);
     const view = await chatApi.init(friendId);
+    if (seq !== loadSeqRef.current) return;
     setInit(view);
     setShowThinkingOn(view.showThinking);
     const rows = await chatApi.messages(friendId, 100);
+    if (seq !== loadSeqRef.current) return;
     setBubbles(rows.map(toBubble));
     setHasMore(rows.length >= 100);
-    if (view.generating) setBusy(true);
+    setBusy(view.generating);
     // 草稿恢复（审计⑧：切页/杀进程后回来仍保留；发送成功后端清空）。
     if (!restoredRef.current) {
       restoredRef.current = true;
@@ -530,8 +544,18 @@ export function ChatPage({
 
   // ---- 流式事件（分条打字节奏：index/total 逐条呈现） ----
   useEffect(() => {
+    // M5 修复轮 P1-34：切会话重置流状态/去重集，防上一会话残留串话。
+    setStreamBubbles([]);
+    setStreamReasoning("");
+    setRevealCount(0);
+    seenChunksRef.current = new Set();
     const un1 = onChatEvent<ChatStreamEvent>("chat://stream", (e) => {
       if (e.friendId !== friendId) return;
+      // M5 修复轮 P1-34：同片重复投递（重复订阅/事件重发）去重——幻影重复文本。
+      if (e.chunkId) {
+        if (seenChunksRef.current.has(e.chunkId)) return;
+        seenChunksRef.current.add(e.chunkId);
+      }
       if (e.reasoning) {
         setStreamReasoning((prev) => prev + e.reasoning);
         return;
@@ -547,6 +571,57 @@ export function ChatPage({
     const un2 = onChatEvent<ChatFinishedEvent>("chat://finished", (e) => {
       if (e.friendId !== friendId) return;
       setBusy(false);
+      // M5 修复轮 P1-34：停止保留部分输出并落占位行（旧 reload 把停止瞬间的流式
+      // 输出冲掉、且无任何「已停止」标识）。
+      if (e.status === "stopped") {
+        const kept = streamBubblesRef.current.filter((p) => p);
+        setStreamBubbles([]);
+        setStreamReasoning("");
+        const stamp = Date.now();
+        setBubbles((prev) => [
+          ...prev,
+          ...kept.map((content, i) =>
+            toBubble({
+              id: `stopped-${stamp}-${i}`,
+              friendId,
+              conversationId: "",
+              role: "assistant",
+              content,
+              contentType: "text",
+              status: "done",
+              replyGroupId: null,
+              usageInput: null,
+              usageOutput: null,
+              usageTotal: null,
+              usageSource: null,
+              model: null,
+              meta: null,
+              createdAt: stamp,
+              rowId: 0,
+            }),
+          ),
+          toBubble({
+            id: `stopped-${stamp}`,
+            friendId,
+            conversationId: "",
+            role: "assistant",
+            content: "（已停止生成）",
+            contentType: "text",
+            status: "done",
+            replyGroupId: null,
+            usageInput: null,
+            usageOutput: null,
+            usageTotal: null,
+            usageSource: null,
+            model: null,
+            meta: JSON.stringify({ stopped: true }),
+            createdAt: stamp,
+              rowId: 0,
+          }),
+        ]);
+        scrollToBottom(true);
+        return;
+      }
       setStreamBubbles([]);
       setStreamReasoning("");
       // P14（M4 审计① P1）：提示音与系统通知真实消费（开关/免打扰/权限共同决定行为）。
@@ -639,11 +714,13 @@ export function ChatPage({
     setPanel("none");
     // 审计⑤（M3）：发送时取消待发防抖定时器，防旧草稿把输入框「复活」。
     if (draftTimer.current) clearTimeout(draftTimer.current);
-    // 乐观插入用户气泡
+    // 乐观插入用户气泡（P1-34：记录 id，失败回滚防幻影）
+    const optimisticId = `local-${Date.now()}`;
+    optimisticIdRef.current = optimisticId;
     setBubbles((prev) => [
       ...prev,
       toBubble({
-        id: `local-${Date.now()}`,
+        id: optimisticId,
         friendId,
         conversationId: "",
         role: "user",
@@ -658,6 +735,7 @@ export function ChatPage({
         model: null,
         meta: null,
         createdAt: Date.now(),
+        rowId: 0,
       }),
     ]);
     scrollToBottom(true);
@@ -665,6 +743,10 @@ export function ChatPage({
       await chatApi.send(friendId, text, quoteText ?? undefined);
       void socialApi.conversationSetDraft(friendId, null, null).catch(() => undefined);
     } catch (e) {
+      // M5 修复轮 P1-34：失败回滚乐观气泡（旧：留幻影用户气泡）。
+      const oid = optimisticIdRef.current;
+      optimisticIdRef.current = null;
+      if (oid) setBubbles((prev) => prev.filter((b) => b.row.id !== oid));
       // 失败恢复草稿与引用（审计⑧）
       setBusy(false);
       setInput(text);
@@ -717,7 +799,8 @@ export function ChatPage({
   const loadOlder = async () => {
     const first = bubbles[0]?.row;
     if (!first) return;
-    const rows = await chatApi.messages(friendId, 50, first.createdAt - 1);
+    // M5 修复轮 P1-34：复合游标翻页——旧 createdAt-1 同毫秒消息被跳过。
+    const rows = await chatApi.messages(friendId, 50, first.createdAt, first.rowId);
     if (rows.length === 0) {
       setHasMore(false);
       return;

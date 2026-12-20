@@ -281,7 +281,7 @@ fn prepare(
 
     // 历史（最近 15 条，走消息数组层；不含即将写入的本条；
     // M5 修复轮 P0-3：重试场景排除原用户消息，避免引擎侧重复注入）
-    let rows = list_chat_messages(conn, friend_id, HISTORY_LIMIT, None)
+    let rows = list_chat_messages(conn, friend_id, HISTORY_LIMIT, None, None)
         .map_err(|e| format!("读取历史失败: {e}"))?;
     let mut history: Vec<Value> = rows
         .iter()
@@ -436,6 +436,12 @@ fn prepare(
         .ok()
         .flatten()
         .unwrap_or_else(|| "local".to_string());
+    // M5 修复轮 P1-34：人味改写显式开关（默认关=不改写正文）。
+    let humanize = get_setting(conn, "chat.humanizer")
+        .ok()
+        .flatten()
+        .map(|v| v.trim() == "1")
+        .unwrap_or(false);
 
     // M5 修复轮 P1-31：角色名与作息注入（旧：两者均不进 prompt，模型不知自称与活跃时段）。
     let mut persona_base = persona.persona_prompt.clone();
@@ -489,6 +495,7 @@ fn prepare(
         user_name: None,
         max_tokens,
         summary_mode,
+        humanize,
         sampling_overrides: None,
     };
 
@@ -659,9 +666,11 @@ pub fn chat_messages(
     friend_id: String,
     limit: Option<u32>,
     before_ms: Option<i64>,
+    before_rowid: Option<i64>,
 ) -> Result<Vec<ChatMessageRow>, String> {
     let db = state.db.lock().expect("db mutex poisoned");
-    list_chat_messages(db.conn(), &friend_id, limit.unwrap_or(200), before_ms)
+    // M5 修复轮 P1-34：复合游标 (created_at, rowid)——同毫秒消息翻页不跳过。
+    list_chat_messages(db.conn(), &friend_id, limit.unwrap_or(200), before_ms, before_rowid)
         .map_err(|e| e.to_string())
 }
 
@@ -759,7 +768,7 @@ pub fn chat_retry(
             return Err("回复已不存在".to_string());
         }
         let first_ts = group[0].created_at;
-        let user = list_chat_messages(conn, &friend_id, 30, Some(first_ts))
+        let user = list_chat_messages(conn, &friend_id, 30, Some(first_ts), None)
             .map_err(|e| e.to_string())?
             .into_iter()
             .find(|r| r.role == "user")
@@ -1333,6 +1342,7 @@ mod tests {
                     user_name: None,
                     max_tokens: 256,
                     summary_mode: "local".to_string(),
+                    humanize: false,
                     sampling_overrides: None,
                 }
             };
@@ -1442,7 +1452,7 @@ mod tests {
         assert_eq!(summary.input_tokens, 180);
         assert_eq!(summary.turns, 1, "摘要调用不计入回复轮数");
 
-        let history = list_chat_messages(conn, FRIEND, 10, None).expect("history");
+        let history = list_chat_messages(conn, FRIEND, 10, None, None).expect("history");
         assert!(
             history.iter().all(|r| !r.meta.as_deref().unwrap_or("").contains("summary")),
             "摘要记账行不得出现在聊天列表"
@@ -1669,7 +1679,7 @@ mod tests {
         // ① 目标=组前最近 user（u-target），不是窗口最旧（u-old）。
         let db = state.db.lock().expect("db");
         let first_ts = 3_000i64;
-        let picked = list_chat_messages(db.conn(), FRIEND, 30, Some(first_ts))
+        let picked = list_chat_messages(db.conn(), FRIEND, 30, Some(first_ts), None)
             .expect("list")
             .into_iter()
             .find(|r| r.role == "user")
@@ -1850,7 +1860,7 @@ mod tests {
         // 用户消息行已落库
         {
             let db = state.db.lock().expect("db");
-            let history = list_chat_messages(db.conn(), FRIEND, 10, None).expect("history");
+            let history = list_chat_messages(db.conn(), FRIEND, 10, None, None).expect("history");
             assert!(history.iter().any(|m| m.role == "user" && m.content == "在吗"));
         }
     }
