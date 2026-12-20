@@ -1059,5 +1059,5 @@ pub fn export_desktop(
         .into_bytes(),
     ));
 
-    Ok(backup::write_zip_stored(&files))
+    Ok(backup::write_zip_deflated(&files))
 }

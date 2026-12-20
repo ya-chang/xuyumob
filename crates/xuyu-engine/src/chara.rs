@@ -312,15 +312,28 @@ pub fn parse_chara_bytes(bytes: &[u8]) -> Result<CharaCard, CharaError> {
         let compressed = B64
             .decode(b64_text.trim())
             .map_err(|e| CharaError::Decompress(format!("base64：{e}")))?;
+        // M5 修复轮 P1-23：PNG 卡内嵌数据限额——zlib 解压封顶（防解压炸弹），
+        // 内层 base64 / JSON 解码体量同样封顶，避免小卡图解出超大内容耗尽内存。
+        const MAX_CARD_INFLATED: u64 = 20 * 1024 * 1024;
+        if compressed.len() as u64 > MAX_CARD_INFLATED {
+            return Err(CharaError::Decompress("卡内嵌数据过大".to_string()));
+        }
         let mut inflated = Vec::new();
         ZlibDecoder::new(&compressed[..])
+            .take(MAX_CARD_INFLATED)
             .read_to_end(&mut inflated)
             .map_err(|e| CharaError::Decompress(format!("zlib：{e}")))?;
         let inner_b64 = std::str::from_utf8(&inflated)
             .map_err(|e| CharaError::Decompress(format!("内容不是文本：{e}")))?;
+        if inner_b64.len() as u64 > MAX_CARD_INFLATED {
+            return Err(CharaError::Decompress("卡内嵌文本过大".to_string()));
+        }
         let json_text = B64
             .decode(inner_b64.trim())
             .map_err(|e| CharaError::Decompress(format!("内层 base64：{e}")))?;
+        if json_text.len() as u64 > MAX_CARD_INFLATED {
+            return Err(CharaError::Decompress("卡 JSON 过大".to_string()));
+        }
         let json_text = std::str::from_utf8(&json_text)
             .map_err(|e| CharaError::Decompress(format!("内层不是 UTF-8：{e}")))?;
         let mut card = parse_chara_json(json_text)?;

@@ -19,6 +19,8 @@ type DbError = EngineError;
 const MAX_PACKAGE_BYTES: usize = 50 * 1024 * 1024;
 const MAX_SINGLE_FILE_BYTES: usize = 10 * 1024 * 1024;
 const MAX_ENTRIES: usize = 512;
+/// M5 修复轮 P1-23：zip 炸弹防护——解压总量上限（单文件 10MB×条目数可堆到 GB 级）。
+const MAX_TOTAL_UNCOMPRESSED: usize = 200 * 1024 * 1024;
 
 /// 主题包样式变量白名单（桌面五段）：只允许这五段设计变量，且不允许脚本/网络/外链。
 const THEME_VAR_PREFIXES: [&str; 5] = ["--color-", "--radius-", "--shadow-", "--font-", "--space-"];
@@ -75,6 +77,7 @@ pub fn read_zip_entries(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, DbError>
     }
 
     let mut out: Vec<(String, Vec<u8>)> = Vec::with_capacity(total_entries);
+    let mut total_uncompressed: usize = 0;
     let mut p = cd_offset;
     for _ in 0..total_entries {
         if p + 46 > n || &bytes[p..p + 4] != [0x50, 0x4b, 0x01, 0x02] {
@@ -92,6 +95,11 @@ pub fn read_zip_entries(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, DbError>
 
         if usize_ > MAX_SINGLE_FILE_BYTES {
             return Err(err(format!("插件包内文件过大：{name}")));
+        }
+        // M5 修复轮 P1-23：zip 炸弹防护——高压缩比（>100x）且体量大的条目直接拒绝，
+        // 防止小包解出超大文件耗尽内存；解压总量另有限额（见解压后累计）。
+        if usize_ > 1024 * 1024 && csize > 0 && usize_ / csize.max(1) > 100 {
+            return Err(err(format!("插件包疑似压缩炸弹：{name}")));
         }
         // 只收集文件（目录名以 / 结尾）；解压内容在 local header 之后。
         if !name.ends_with('/') {
@@ -120,6 +128,11 @@ pub fn read_zip_entries(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, DbError>
             };
             if data.len() > MAX_SINGLE_FILE_BYTES {
                 return Err(err(format!("插件包解压后文件过大：{name}")));
+            }
+            total_uncompressed += data.len();
+            // M5 修复轮 P1-23：解压总量限额——多条目各 10MB 可堆到 GB 级（zip 炸弹）。
+            if total_uncompressed > MAX_TOTAL_UNCOMPRESSED {
+                return Err(err("插件包解压总量超上限（疑似压缩炸弹）"));
             }
             out.push((name, data));
         }

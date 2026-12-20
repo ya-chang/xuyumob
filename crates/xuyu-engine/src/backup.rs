@@ -221,6 +221,75 @@ pub fn write_zip_stored(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
     out
 }
 
+/// M5 修复轮 P1-19：备份导出用 deflate 压缩（旧全 stored，备份包=原始文本总量，聊天越多越大）。
+/// 压缩后不小于原条目则回退 stored；解压端（read_zip_entries）两种 method 都兼容。
+pub fn write_zip_deflated(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
+    use std::io::Write as _;
+    let mut out = Vec::new();
+    // (local_off, name, uncompressed_len, compressed_len, crc, method)
+    let mut central: Vec<(u32, String, usize, usize, u32, u16)> = Vec::new();
+    for (name, data) in entries {
+        let offset = out.len() as u32;
+        let name_bytes = name.as_bytes();
+        let crc = crc32(data);
+        let mut enc =
+            flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
+        let _ = enc.write_all(data);
+        let compressed = enc.finish().unwrap_or_default();
+        let (method, payload): (u16, &[u8]) = if compressed.len() < data.len() {
+            (8, &compressed)
+        } else {
+            (0, data)
+        };
+        out.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
+        out.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        out.extend_from_slice(&0u16.to_le_bytes()); // flags
+        out.extend_from_slice(&method.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // time
+        out.extend_from_slice(&0u16.to_le_bytes()); // date
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(payload.len() as u32).to_le_bytes()); // compressed size
+        out.extend_from_slice(&(data.len() as u32).to_le_bytes()); // uncompressed size
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        out.extend_from_slice(name_bytes);
+        out.extend_from_slice(payload);
+        central.push((offset, name.clone(), data.len(), payload.len(), crc, method));
+    }
+    let cd_start = out.len() as u32;
+    for (offset, name, usize_len, csize_len, crc, method) in &central {
+        let name_bytes = name.as_bytes();
+        out.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&20u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&method.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&crc.to_le_bytes());
+        out.extend_from_slice(&(*csize_len as u32).to_le_bytes());
+        out.extend_from_slice(&(*usize_len as u32).to_le_bytes());
+        out.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u16.to_le_bytes());
+        out.extend_from_slice(&0u32.to_le_bytes());
+        out.extend_from_slice(&offset.to_le_bytes());
+        out.extend_from_slice(name_bytes);
+    }
+    let cd_size = out.len() as u32 - cd_start;
+    out.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out.extend_from_slice(&(central.len() as u16).to_le_bytes());
+    out.extend_from_slice(&(central.len() as u16).to_le_bytes());
+    out.extend_from_slice(&cd_size.to_le_bytes());
+    out.extend_from_slice(&cd_start.to_le_bytes());
+    out.extend_from_slice(&0u16.to_le_bytes());
+    out
+}
+
 fn sha256_hex(data: &[u8]) -> String {
     use sha2::Digest;
     let mut hasher = sha2::Sha256::new();
@@ -362,7 +431,7 @@ pub fn export_backup(
         serde_json::to_vec(&Value::Object(manifest)).map_err(|e| err(e.to_string()))?,
     )];
     entries.extend(files);
-    Ok(write_zip_stored(&entries))
+    Ok(write_zip_deflated(&entries))
 }
 
 // ---------------------------------------------------------------------------

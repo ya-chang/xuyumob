@@ -69,14 +69,21 @@ fn backup_roundtrip_keeps_nmafc_memory_and_drops_keys() {
     assert_eq!(preview.providers_need_key, 1, "预览应提示 1 个服务商需重填 Key");
     assert_eq!(preview.counts.get("memories"), Some(&2), "记忆 2 条");
 
-    // 校验失败不动数据：篡改包内文件内容应被拒
-    let mut bad = bytes.clone();
+    // 校验失败不动数据：篡改包内文件内容应被拒。
+    // M5 修复轮 P1-19：导出改 deflate 压缩后内容不再明文可寻，改走「解包→改字节→重打包」
+    // 构造损坏包（manifest 的 sha256 仍指旧内容），验证完整性校验确实拦截内容篡改。
     let needle = "她喜欢雨天".as_bytes();
-    let pos = bad
-        .windows(needle.len())
-        .position(|w| w == needle)
-        .expect("应能在包内定位到记忆内容字节");
-    bad[pos] ^= 0x01;
+    let mut entries = xuyu_engine::plugin::read_zip_entries(&bytes).expect("应能解出备份条目");
+    let mut tampered = false;
+    for (_, data) in entries.iter_mut() {
+        if let Some(pos) = data.windows(needle.len()).position(|w| w == needle) {
+            data[pos] ^= 0x01;
+            tampered = true;
+            break;
+        }
+    }
+    assert!(tampered, "应能在包内条目中定位到记忆内容字节");
+    let bad = write_zip_stored(&entries);
     assert!(preview_backup(&bad).is_err(), "篡改的包必须被完整性校验拒绝");
 
     // 覆盖导入到新库，NMAFC 字段全在
