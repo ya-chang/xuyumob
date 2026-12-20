@@ -1,8 +1,8 @@
 {
   "version": "1.0.0",
-  "versionCode": 1000006,
-  "apkUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.0-beta.5/xuyu-1.0.0-universal-release.apk",
-  "sha256": "c4d7a87ed0e554d1cc8ab4c28d9c821f8f2ac996d97d538694b5bcfc9d645358",
+  "versionCode": 1000007,
+  "apkUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.0-beta.6/xuyu-1.0.0-universal-release.apk",
+  "sha256": "7c3a3ef3e01cbff99cdf49c9467dd937ed645a4a25c4c56bd69facfd9599da08",
   "minSystem": "Android 10 (API 29)",
-  "releaseNotes": "絮语 Xuyu 1.0.0 (1000006) M5 修复轮：四轮审计 P0/P1 全量修复（坏库自愈、更新安装安全、备份劫持防护、聊天状态机竞态、记忆质量六项、人味改写默认关闭等 36 项 P1）、主题与聊天背景进备份、分页复合游标。内测版标识，非正式发布。"
+  "releaseNotes": "絮语 Xuyu 1.0.0 (1000007) M6 UI 重做轮：抽屉冲突根因修复与 34 处 Sheet 统一迁移、一屏三页（备份/设置/外观分段折叠）、聊天页顶栏与上下文进度条重做、表单/搜索/入口卡病灶修复、无障碍 P1 九项（图片兜底、菜单替代长按、键盘可达、字号系统缩放、放开双指缩放等）、三级文字对比度提至 4.5:1 以上、发布门禁五项硬断言。内测版标识，非正式发布。"
 }

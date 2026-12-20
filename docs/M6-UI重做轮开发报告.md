@@ -135,14 +135,26 @@
 
 ---
 
-## 六、出包实录
+## 六、出包实录（versionCode 1000007 / versionName 1.0.0，双包正式签名）
 
-（构建完成后填写：双包路径、apksigner 指纹、versionCode、ABI、16KB 对齐、SHA-256、冒烟结果。）
+| 项 | arm64 包 | universal 包 |
+| --- | --- | --- |
+| 产物 | `dist/android/xuyu-1.0.0-arm64-release.apk`（6.71 MB） | `dist/android/xuyu-1.0.0-universal-release.apk`（14.71 MB） |
+| SHA-256 | `368A1D6610FA605BB5BDD6D6197471833FAA349EEAA2E67CF10BBCBB3C30AF06` | `7C3A3EF3E01CBFF99CDF49C9467DD937ED645A4A25C4C56BD69FCAFD9599DA08` |
+| 签名 | v3，证书 SHA-256 `1316D13F…36C6F98` ✓ 与台账一致 | 同左 ✓ |
+| versionCode | 1000007 ✓ 与 version.json 一致 | 1000007 ✓ |
+| ABI | 仅 arm64-v8a ✓ | arm64-v8a,armeabi-v7a,x86_64 ✓ |
+| 16KB 页对齐 | `zipalign -c -P 16 4` ✓ | ✓ |
+| 前端产物 | assets 单份（index.html + 3 个 js/css，无重复 bundle）✓；打包 CSS 实测含 `#6a6d74`/`#84878e`（对比度修正已进包） | 同左 ✓ |
+| 安装冒烟 | [未实测] 无 adb 设备连接，装机冒烟待真机复核（步骤见 MOBILE-BASELINE） | 同左 |
+
+> 发布门禁五项硬断言在本次出包中全部实跑通过（日志 `tmp/release-m6u.log`）。`docs/release/version.json` 已更新至 1000007（sha256 取 universal 包）；apkUrl 指向 `v1.0.0-beta.6` Release 资产，**上传 GitHub Release 附件后生效**。构建后已按铁律跑 `clean-target.ps1` 清 cargo 缓存（释放 3.15 GB）。
 
 ---
 
 ## 提交记录
 
 - a3e95aa：M6U-A 第一节根因修复（.sheet 冲突 + Sheet 组件统一迁移 34 处）
-- （见 git log）M6U-B 第二节一屏三页与逐页 UI 重做 + 无障碍 P1
-- （见 git log）M6U-C 第三节发布门禁补漏 + 对比度提标 + 出包 1000007
+- 74e4f6c：M6U-B 第二节一屏三页与逐页 UI 重做 + 无障碍 P1（20 files，+719/-281）
+- f2d9927：M6U-C 第三节发布门禁硬断言 + 对比度提标 + README/LICENSE + M6 报告（首版）
+- （本次）M6U-D 出包 1000007 双包 + 台账/报告出包实录更新
