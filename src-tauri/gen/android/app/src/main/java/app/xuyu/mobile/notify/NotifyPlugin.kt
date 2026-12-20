@@ -75,6 +75,9 @@ class NotifyPlugin(private val activity: Activity) : Plugin(activity) {
             .setContentTitle(args.title)
             .setContentText(args.body)
             .setAutoCancel(true)
+            // M5 修复轮 P1-28：聊天通知隐私——锁屏不显示正文（SECRET 连标题一并隐藏，
+            // 防锁屏预览泄露聊天内容；旧实现默认可见。
+            .setVisibility(NotificationCompat.VISIBILITY_SECRET)
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .build()
         NotificationManagerCompat.from(activity).notify(args.tag, 2049, notification)

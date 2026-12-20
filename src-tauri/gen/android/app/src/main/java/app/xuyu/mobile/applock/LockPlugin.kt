@@ -91,6 +91,26 @@ class LockPlugin(private val activity: Activity) : Plugin(activity) {
         overlay = null
     }
 
+    /** 最近一次生物验证成功的时间（M5 修复轮 P1-28）：
+     *  关闭应用锁/撤遮罩必须近期（60s 内）验证过身份，防未鉴权 IPC 直接关锁绕过。 */
+    @Volatile
+    private var authOkAtMs: Long = 0
+
+    private fun markAuthed() {
+        authOkAtMs = android.os.SystemClock.elapsedRealtime()
+    }
+
+    private fun recentlyAuthed(): Boolean =
+        android.os.SystemClock.elapsedRealtime() - authOkAtMs <= 60_000
+
+    private fun canAuth(): Boolean {
+        val biometricManager = BiometricManager.from(activity)
+        return biometricManager.canAuthenticate(
+            BiometricManager.Authenticators.BIOMETRIC_STRONG or
+                BiometricManager.Authenticators.DEVICE_CREDENTIAL
+        ) == BiometricManager.BIOMETRIC_SUCCESS
+    }
+
     private fun config(): Pair<Boolean, String> {
         val enabled = prefs.getBoolean("enabled", false)
         val timing = prefs.getString("timing", TIMING_COLD) ?: TIMING_COLD
@@ -125,6 +145,7 @@ class LockPlugin(private val activity: Activity) : Plugin(activity) {
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
                     prompting = false
+                    markAuthed()
                     removeOverlay() // M5-0.2：验证成功才撤遮罩
                 }
 
@@ -181,6 +202,16 @@ class LockPlugin(private val activity: Activity) : Plugin(activity) {
     @Command
     fun setConfig(invoke: Invoke) {
         val args = invoke.parseArgs(LockConfigArgs::class.java)
+        // M5 修复轮 P1-28：开启前验 canAuth（旧：无生物/锁屏凭据的设备开启后无法解锁=锁死）；
+        // 关闭需 60s 内验证过身份（旧：任意 IPC 调 setConfig(false) 即撤遮罩绕过应用锁）。
+        if (args.enabled && !canAuth()) {
+            invoke.reject("设备未设置锁屏密码或指纹，无法启用应用锁（避免开启后无法解锁）")
+            return
+        }
+        if (!args.enabled && !recentlyAuthed()) {
+            invoke.reject("请先验证身份（指纹/锁屏密码）再关闭应用锁")
+            return
+        }
         prefs.edit()
             .putBoolean("enabled", args.enabled)
             .putString("timing", if (args.timing == TIMING_BACKGROUND) TIMING_BACKGROUND else TIMING_COLD)
@@ -226,6 +257,7 @@ class LockPlugin(private val activity: Activity) : Plugin(activity) {
             ContextCompat.getMainExecutor(activity),
             object : BiometricPrompt.AuthenticationCallback() {
                 override fun onAuthenticationSucceeded(result: BiometricPrompt.AuthenticationResult) {
+                    markAuthed()
                     removeOverlay() // 主动验证成功同样撤遮罩
                     val ret = JSObject()
                     ret.put("ok", true)

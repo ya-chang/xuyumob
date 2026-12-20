@@ -43,12 +43,25 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
     void api.settingSet(key, value).catch(() => undefined);
   };
 
-  /** M4 审计① P1：锁配置写 settings 后镜像到 Kotlin 侧（冷启动/切后台真锁消费）。 */
+  /** M4 审计① P1：锁配置写 settings 后镜像到 Kotlin 侧（冷启动/切后台真锁消费）。
+   *  M5 修复轮 P1-28：关闭应用锁先走生物验证（后端 60s 鉴权窗校验，防未鉴权关锁绕过）。 */
   const setLock = (key: string, value: string) => {
-    set(key, value);
     const enabled = key === SETTING_KEYS.lockEnabled ? value === "1" : fmtToggle(values[SETTING_KEYS.lockEnabled] ?? null, false);
     const timing = key === SETTING_KEYS.lockTiming ? value : values[SETTING_KEYS.lockTiming] || "cold";
-    void appApi.lockSetConfig(enabled, timing === "background" ? "background" : "cold").catch(() => undefined);
+    const apply = () => {
+      set(key, value);
+      void appApi
+        .lockSetConfig(enabled, timing === "background" ? "background" : "cold")
+        .catch((e) => setToast(String(e)));
+    };
+    if (key === SETTING_KEYS.lockEnabled && !enabled) {
+      void appApi
+        .lockAuth("关闭应用锁需验证身份")
+        .then((r) => (r.ok ? apply() : setToast("验证未完成，应用锁保持开启")))
+        .catch((e) => setToast(String(e)));
+    } else {
+      apply();
+    }
   };
 
   const toggle = (key: string, def: boolean) => fmtToggle(values[key] ?? null, def);

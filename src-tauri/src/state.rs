@@ -51,13 +51,17 @@ impl AppState {
     }
 }
 
-/// 日志脱敏：把形似 `sk-xxxx` 的长串替换为 [REDACTED]，日志永不落 Key 明文。
+/// 日志脱敏：永不落 Key 明文。覆盖形态（M5 修复轮 P1-28）：
+/// ① `sk-xxxx` 长串；② `Bearer <token>`（含小写 bearer）；③ 疑似密钥长串
+/// （≥40 位 base64/hex 字符且大小写+数字混合）。普通句子/URL 不受影响。
 pub fn sanitize_log_message(message: &str) -> String {
     let bytes = message.as_bytes();
     let mut out = String::with_capacity(message.len());
     let mut i = 0usize;
+    let is_token_char = |c: u8| c.is_ascii_alphanumeric() || c == b'_' || c == b'-' || c == b'+' || c == b'=' || c == b'/';
     while i < bytes.len() {
         let rest = &message[i..];
+        // ① sk- 前缀
         if rest.starts_with("sk-") {
             let tail = &rest[3..];
             let run = tail
@@ -69,6 +73,40 @@ pub fn sanitize_log_message(message: &str) -> String {
                 i += 3 + run;
                 continue;
             }
+        }
+        // ② Bearer <token>
+        let lower = rest.to_ascii_lowercase();
+        if lower.starts_with("bearer ") {
+            let tail = &rest[7..];
+            let run = tail
+                .chars()
+                .take_while(|c| c.is_ascii_alphanumeric() || *c == '_' || *c == '-' || *c == '.' || *c == '+' || *c == '=' || *c == '/')
+                .count();
+            if run >= 12 {
+                out.push_str("Bearer [REDACTED]");
+                i += 7 + run;
+                continue;
+            }
+        }
+        // ③ 疑似密钥长串：≥40 连续 token 字符且含大小写字母+数字（避免误伤中文/URL 短段）
+        if is_token_char(bytes[i]) {
+            let run = rest
+                .bytes()
+                .take_while(|b| is_token_char(*b))
+                .count();
+            let seg = &rest[..run];
+            let mixed = run >= 40
+                && seg.bytes().any(|b| b.is_ascii_uppercase())
+                && seg.bytes().any(|b| b.is_ascii_lowercase())
+                && seg.bytes().any(|b| b.is_ascii_digit());
+            if mixed {
+                out.push_str("[REDACTED]");
+                i += run;
+                continue;
+            }
+            out.push_str(seg);
+            i += run;
+            continue;
         }
         let ch = rest.chars().next().unwrap();
         out.push(ch);
@@ -340,3 +378,18 @@ mod tests {
         assert!(vault.get("provider:openai").unwrap().as_deref() == Some(secret));
     }
 }
+
+    /// M5 修复轮 P1-28：日志脱敏补 Bearer 与疑似密钥长串（大小写+数字混合 ≥40）。
+    #[test]
+    fn sanitize_log_covers_bearer_and_long_secret() {
+        let bearer = "Authorization: Bearer abcdefghijklmnop123456 ok";
+        let s = sanitize_log_message(bearer);
+        assert!(!s.contains("abcdefghijklmnop123456"), "Bearer token 须脱敏: {s}");
+        assert!(s.contains("Bearer [REDACTED]"), "{s}");
+        let long = "kQ3fRt9xLm2Zp7Wv8Yb4Nc6Hd1Gs5Jf0Aa9Bb8Cc7Dd6Ee5Ff4Gg3Hh2Ii1Jj0Kk9Ll8Mm7Nn";
+        let s2 = sanitize_log_message(&format!("meta={long}"));
+        assert!(!s2.contains(long), "疑似密钥长串须脱敏: {s2}");
+        let plain = "用户在 2026-12-20 12 时发送了一条 normal message with url https://api.example.com/v1 chat";
+        assert_eq!(sanitize_log_message(plain), plain, "普通文本不得误伤");
+        assert!(sanitize_log_message("sk-xuyu-TEST-0123456789abcd").contains("[REDACTED]"));
+    }
