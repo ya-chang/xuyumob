@@ -139,7 +139,8 @@ class UpdatePlugin(private val activity: Activity) : Plugin(activity) {
         ) {
             try {
                 val grant = Intent(
-                    android.provider.Settings.ACTION_MANAGE_APP_UNKNOWN_SOURCE,
+                    // 用常量字符串：部分 compileSdk 无 Settings.ACTION_MANAGE_APP_UNKNOWN_SOURCE
+                    "android.settings.MANAGE_APP_UNKNOWN_SOURCE",
                     android.net.Uri.parse("package:" + activity.packageName)
                 )
                 grant.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
