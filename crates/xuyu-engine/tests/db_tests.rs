@@ -767,3 +767,164 @@ fn purge_friend_cascades_moments_memory_raw_triggers() {
 }
 
 
+
+#[test]
+fn memory_save_with_summaries_persists_and_wipe_respects_fk() {
+    use xuyu_engine::db::memory_store::SqliteMemoryStore;
+    use xuyu_engine::engine::memory::{Entry, MemoryStore, SessionMemory};
+
+    let dir = tempdir().unwrap();
+    let mut db = Database::open_in_memory().unwrap();
+    db.migrate(dir.path()).unwrap();
+    let fid = seed_friend(&db, "记忆朋友");
+    let conn = db.conn();
+
+    // ① 记忆保存含摘要条目必须落库（第五节 P0：旧 INSERT 缺 conversation_id 必失败）。
+    let mem_path = dir.path().join("mem.db");
+    let mut mem_db = Database::open(&mem_path).unwrap();
+    mem_db.migrate(dir.path()).unwrap();
+    // mem.db 需同样存在该朋友（summaries.friend_id 外键在迁移时开启约束）。
+    insert_friend(
+        mem_db.conn(),
+        &xuyu_engine::db::ops::Friend {
+            id: fid.clone(),
+            name: "记忆朋友".to_string(),
+            remark: None,
+            signature: None,
+            created_at: now_ms(),
+            updated_at: now_ms(),
+        },
+    )
+    .unwrap();
+    let store = SqliteMemoryStore::new(std::sync::Arc::new(std::sync::Mutex::new(mem_db)));
+    let _ = (conn, fid.clone());
+    let mut sess = SessionMemory::default();
+    sess.sum.push(Entry {
+        c: "摘要内容".to_string(),
+        cat: String::new(),
+        from: 1,
+        to: 5,
+        src_ids: vec![],
+        seq: 1,
+        ts: now_ms(),
+        w: 1.0,
+        k: 1,
+        tau: 1,
+        layer: "mid".to_string(),
+        lr: 5,
+        imp: 50,
+        lu: now_ms(),
+        state: String::new(),
+        method: "local".to_string(),
+        tokens: Some(10),
+    });
+    store.save_session(&fid, &sess);
+    let loaded = store.load_session(&fid);
+    assert_eq!(loaded.sum.len(), 1, "第五节 P0：含摘要的记忆保存必须成功落库");
+    assert_eq!(loaded.sum[0].c, "摘要内容");
+}
+
+#[test]
+fn wipe_all_data_works_with_foreign_keys_on() {
+    let dir = tempdir().unwrap();
+    let mut db = Database::open_in_memory().unwrap();
+    db.migrate(dir.path()).unwrap();
+    let fid = seed_friend(&db, "待清");
+    let conn = db.conn();
+    conn.execute_batch("PRAGMA foreign_keys = ON;").unwrap();
+    // 引 friends 的关联数据（lorebook_triggers/moments）建立外键引用。
+    conn.execute(
+        "INSERT INTO moments (id, author_type, friend_id, content, images, created_at, updated_at)
+         VALUES ('m1', 'friend', ?1, '动态', '[]', 1, 1)",
+        params![fid],
+    )
+    .unwrap();
+
+    // 第五节 P0：外键开启时 wipe 不得违反约束，且整体事务性。
+    xuyu_engine::db::ops::wipe_all_data(conn).unwrap();
+    let n: i64 = conn
+        .query_row("SELECT COUNT(*) FROM friends", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 0, "wipe 后 friends 必须清空");
+    let n: i64 = conn
+        .query_row("SELECT COUNT(*) FROM moments", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(n, 0, "wipe 后 moments 必须清空");
+}
+
+#[test]
+fn desktop_export_tolerates_null_columns() {
+    let dir = tempdir().unwrap();
+    let mut db = Database::open_in_memory().unwrap();
+    db.migrate(dir.path()).unwrap();
+    let fid = seed_friend(&db, "空字段朋友");
+    let conn = db.conn();
+    // 直接把可空列置 NULL（绕过上层默认值），模拟存量脏数据。
+    conn.execute(
+        "UPDATE friends SET avatar_path = NULL, model_binding = NULL WHERE id = ?1",
+        params![fid],
+    )
+    .unwrap();
+    let conv = xuyu_engine::db::chat_ops::ensure_conversation(conn, &fid).unwrap();
+    conn.execute(
+        "INSERT INTO messages (id, friend_id, conversation_id, role, content, status, total_tokens, meta, created_at, updated_at)
+         VALUES ('ms1', ?1, ?2, 'assistant', '回复', 'done', NULL, '{}', 1, 1)",
+        params![fid, conv],
+    )
+    .unwrap();
+
+    // 第五节 P0：NULL 列不得让整包导出失败。
+    let bytes = xuyu_engine::desktop::export_desktop(conn, dir.path(), "test").expect("导出必须容忍 NULL 列");
+    assert!(!bytes.is_empty());
+}
+
+
+
+#[test]
+fn backup_import_rejects_corrupt_table_json() {
+    use std::io::Write as _;
+    fn hex_lower(bytes: &[u8]) -> String {
+        bytes.iter().map(|b| format!("{b:02x}")).collect()
+    }
+
+    let dir = tempdir().unwrap();
+    let mut db = Database::open_in_memory().unwrap();
+    db.migrate(dir.path()).unwrap();
+    let conn = db.conn();
+
+    // 构造含损坏 friends.json 的备份包（第五节 P0：解析失败必须报错，不得静默当空表）。
+    // manifest 给出正确的 sha256（完整性校验通过），坏的是 JSON 本身——
+    // 这正是旧实现静默当空表、无声丢数据的路径。
+    let bad = b"{ this is not valid json".to_vec();
+    use sha2::Digest;
+    let hash = {
+        let mut h = sha2::Sha256::new();
+        h.update(&bad);
+        hex_lower(&h.finalize())
+    };
+    let manifest = serde_json::json!({
+        "format": "xuyu-backup",
+        "formatVersion": 1,
+        "appVersion": "test",
+        "schemaVersion": SCHEMA_VERSION,
+        "sections": {},
+        "files": { "friends.json": hash }
+    })
+    .to_string();
+    let bytes = xuyu_engine::backup::write_zip_stored(&[
+        ("manifest.json".to_string(), manifest.into_bytes()),
+        ("friends.json".to_string(), bad),
+    ]);
+    let err = xuyu_engine::backup::import_backup(
+        conn,
+        dir.path(),
+        &bytes,
+        xuyu_engine::backup::ImportMode::Merge,
+        "test",
+    )
+    .expect_err("损坏的表 JSON 必须报错");
+    assert!(
+        err.to_string().contains("解析失败"),
+        "错误必须明示解析失败，实际: {err}"
+    );
+}

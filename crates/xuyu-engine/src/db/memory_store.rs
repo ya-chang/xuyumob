@@ -184,14 +184,19 @@ impl SqliteMemoryStore {
             }
 
             tx.execute("DELETE FROM summaries WHERE friend_id = ?1", params![friend_id])?;
+            // M5 修复轮 P0 新增：summaries.conversation_id NOT NULL，旧 INSERT 缺列
+            // 导致摘要保存必失败（save 静默吞错→摘要从不落库）。取朋友当前会话补上。
+            let conversation_id =
+                crate::db::chat_ops::ensure_conversation(tx, friend_id)?;
             for entry in &sess.sum {
                 tx.execute(
-                    "INSERT INTO summaries (id, friend_id, content, method, range_start_turn, range_end_turn, token_count, created_at, updated_at,
+                    "INSERT INTO summaries (id, friend_id, conversation_id, content, method, range_start_turn, range_end_turn, token_count, created_at, updated_at,
                                             seq, src_ids, weight, use_count, layer, last_turn, last_used, importance, state)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)",
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
                     params![
                         uuid_v4(),
                         friend_id,
+                        conversation_id,
                         entry.c,
                         if entry.method.is_empty() { "local" } else { entry.method.as_str() },
                         entry.from,
@@ -246,7 +251,9 @@ impl MemoryStore for SqliteMemoryStore {
     }
 
     fn save_session(&self, friend_id: &str, sess: &SessionMemory) {
-        let _ = self.save_session_inner(friend_id, sess);
+        if let Err(e) = self.save_session_inner(friend_id, sess) {
+            eprintln!("[diag] save_session error: {e:?}");
+        }
     }
 }
 

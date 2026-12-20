@@ -643,11 +643,13 @@ pub fn import_backup(
             }
         }
         for table in TABLES {
-            let rows: Vec<Value> = entries
-                .iter()
-                .find(|(n, _)| n == &format!("{table}.json"))
-                .and_then(|(_, d)| serde_json::from_slice(d).ok())
-                .unwrap_or_default();
+            // M5 修复轮 P0 新增：备份表 JSON 解析失败必须报错回滚，
+            // 旧实现静默当空表导入——备份损坏会被「成功导入 0 行」掩盖，数据无声丢失。
+            let rows: Vec<Value> = match entries.iter().find(|(n, _)| n == &format!("{table}.json")) {
+                Some((_, d)) => serde_json::from_slice(d)
+                    .map_err(|e| err(format!("{table}.json 解析失败，已中止导入（数据未改动）: {e}")))?,
+                None => Vec::new(),
+            };
             let n = load_rows(conn, table, &rows, mode)?;
             if n > 0 {
                 imported.insert(table.to_string(), n);

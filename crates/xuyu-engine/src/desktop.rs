@@ -488,7 +488,20 @@ pub fn import_desktop(
     let mut file_errors: Vec<String> = Vec::new();
     let result = (|| -> Result<(), EngineError> {
         if matches!(mode, ImportMode::Overwrite) {
-            for table in ["friends", "conversations", "messages", "memories", "summaries", "memory_raw", "moments", "providers"] {
+            // M5 修复轮 P0 新增：删序按外键依赖反序——先删被引用侧（引用 friends 的表），
+            // 最后删 friends；旧实现先删 friends 违反外键（lorebook_triggers/moments 引用它）。
+            for table in [
+                "messages",
+                "conversations",
+                "memories",
+                "summaries",
+                "memory_raw",
+                "moments",
+                "lorebook_triggers",
+                "lorebook_entries",
+                "providers",
+                "friends",
+            ] {
                 conn.execute(&format!("DELETE FROM {table}"), [])
                     .map_err(|e| err(e.to_string()))?;
             }
@@ -670,7 +683,9 @@ pub fn import_desktop(
             } else {
                 String::new() // 空=我
             };
-            let author_type = if author.is_empty() { "user" } else { "friend" };
+            // M5 修复轮 P0 新增：moments.author_type CHECK 只允许 'me'/'friend'，
+            // 旧实现写 'user' 违反约束导致含「我」的动态导入必失败。
+            let author_type = if author.is_empty() { "me" } else { "friend" };
             let author_opt = if author.is_empty() { None::<String> } else { Some(author.clone()) };
             conn.execute(
                 "INSERT INTO moments (id, friend_id, author_type, content, images, location, created_at, updated_at)
@@ -766,13 +781,15 @@ pub fn export_desktop(
         .map_err(|e| err(e.to_string()))?;
     let rows = stmt
         .query_map([], |r| {
+            // M5 修复轮 P0 新增：avatar/persona/tags/model_binding 列可 NULL，
+            // 旧实现按 String 读 NULL 整个导出失败；空值按空串/空结构降级。
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
-                r.get::<_, String>(4)?,
-                r.get::<_, String>(5)?,
+                r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                r.get::<_, Option<String>>(3)?.unwrap_or_default(),
+                r.get::<_, Option<String>>(4)?.unwrap_or_default(),
+                r.get::<_, Option<String>>(5)?.unwrap_or_default(),
                 r.get::<_, i64>(6)?,
             ))
         })
@@ -838,12 +855,14 @@ pub fn export_desktop(
             .map_err(|e| err(e.to_string()))?;
         let rows = stmt
             .query_map([friend_id], |r| {
+                // M5 修复轮 P0 新增：total_tokens/meta 可 NULL（usage 未返回/无 meta），
+                // 按 i64/String 硬读会让整包导出失败；空值降级为 0/空串。
                 Ok((
                     r.get::<_, String>(0)?,
                     r.get::<_, String>(1)?,
                     r.get::<_, String>(2)?,
-                    r.get::<_, i64>(3)?,
-                    r.get::<_, String>(4)?,
+                    r.get::<_, Option<i64>>(3)?.unwrap_or(0),
+                    r.get::<_, Option<String>>(4)?.unwrap_or_default(),
                     r.get::<_, i64>(5)?,
                 ))
             })
@@ -998,11 +1017,12 @@ pub fn export_desktop(
         .map_err(|e| err(e.to_string()))?;
     let rows = stmt
         .query_map([], |r| {
+            // M5 修复轮 P0 新增：model/meta 可 NULL，按 String 硬读会让整包导出失败。
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
-                r.get::<_, String>(2)?,
-                r.get::<_, String>(3)?,
+                r.get::<_, Option<String>>(2)?.unwrap_or_default(),
+                r.get::<_, Option<String>>(3)?.unwrap_or_default(),
             ))
         })
         .map_err(|e| err(e.to_string()))?;
