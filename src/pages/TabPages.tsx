@@ -22,8 +22,18 @@ import "../styles/social.css";
 // ---------------------------------------------------------------------------
 
 export function Avatar({ src, name, size = 44 }: { src?: string | null; name: string; size?: number }) {
-  if (src) {
-    return <img src={src} alt="" className="avatar" style={{ width: size, height: size }} />;
+  // UI 重做轮 M6U-B：图片 onError 兜底——加载失败降级为首字占位，不显破图
+  const [broken, setBroken] = useState(false);
+  if (src && !broken) {
+    return (
+      <img
+        src={src}
+        alt=""
+        className="avatar"
+        style={{ width: size, height: size }}
+        onError={() => setBroken(true)}
+      />
+    );
   }
   const ch = name.trim().slice(0, 1) || "友";
   return (
@@ -453,7 +463,10 @@ function MessagesTab() {
                         <span
                           className={`status-dot ${awake ? "status-dot--ok" : ""}`}
                           data-testid={`conv-status-${c.friendId}`}
-                        />
+                        >
+                          {/* UI 重做轮 M6U-B：状态点带文本（读屏可读） */}
+                          <span className="sr-only">{awake ? "清醒" : "休息"}</span>
+                        </span>
                       </span>
                       <span className="conversation-row__text">
                         <span className="conversation-row__top">
@@ -832,10 +845,6 @@ function ContactsTab() {
           </div>
         ) : (
           <>
-            {/* M4 审计⑥：拼音索引口径明示——姓氏映射表覆盖常见姓氏，未收录字降级归 # */}
-            <p className="field-note" data-testid="contacts-pinyin-note">
-              按名称首字母排序；未收录的字会归入「#」组。
-            </p>
             {groups.map(([group, list]) => (
             <section key={group} className="contact-group" data-testid={`contact-group-${group}`}>
               <button
@@ -899,6 +908,20 @@ function ContactsTab() {
                           </span>
                         ) : null}
                       </span>
+                      {/* UI 重做轮 M6U-B：长按菜单的点按替代入口（触控 ≥44dp） */}
+                      <button
+                        type="button"
+                        className="icon-button"
+                        aria-label="朋友操作"
+                        data-testid={`contacts-more-${f.id}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          suppressClickUntil.current = Date.now() + 700;
+                          setActionFor(f);
+                        }}
+                      >
+                        <Icon name="more-horizontal" size={18} />
+                      </button>
                     </div>
                   </div>
                 );
@@ -1173,7 +1196,15 @@ function MomentsTab() {
                 key={m.id}
                 className="moment-card"
                 data-testid={`moment-${m.id}`}
+                role="button"
+                tabIndex={0}
                 onClick={() => navigate(`/moment/${m.id}`)}
+                onKeyDown={(e) => {
+                  if (e.key === "Enter" || e.key === " ") {
+                    e.preventDefault();
+                    navigate(`/moment/${m.id}`);
+                  }
+                }}
                 onContextMenu={(e) => {
                   e.preventDefault();
                   setMenuFor(m);
@@ -1185,13 +1216,35 @@ function MomentsTab() {
                     <span className="moment-card__name">{m.authorName}</span>
                     <span className="moment-card__time">{fmtWhen(m.createdAt)}</span>
                   </div>
+                  {/* UI 重做轮 M6U-B：长按菜单的点按替代入口（触控 ≥44dp，键盘可达） */}
+                  <button
+                    type="button"
+                    className="icon-button moment-card__more"
+                    aria-label="动态操作"
+                    data-testid={`moment-more-${m.id}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setMenuFor(m);
+                    }}
+                  >
+                    <Icon name="more-horizontal" size={18} />
+                  </button>
                 </div>
                 {m.content ? <p className="moment-card__text">{m.content}</p> : null}
                 {(m.thumbs.length ? m.thumbs : m.images).length > 0 ? (
                   // 审计⑪：列表用缩略图渲染（thumbs），不全量读回大图
                   <div className={`moment-grid moment-grid--${Math.min((m.thumbs.length ? m.thumbs : m.images).length, 9)}`}>
                     {(m.thumbs.length ? m.thumbs : m.images).slice(0, 9).map((img, i) => (
-                      <img key={i} src={img} alt="" className="moment-grid__img" />
+                      <img
+                        key={i}
+                        src={img}
+                        alt=""
+                        className="moment-grid__img"
+                        onError={(e) => {
+                          // UI 重做轮 M6U-B：图片 onError 兜底——加载失败隐藏，不显破图
+                          (e.currentTarget as HTMLImageElement).style.display = "none";
+                        }}
+                      />
                     ))}
                   </div>
                 ) : null}

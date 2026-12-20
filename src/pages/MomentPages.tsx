@@ -7,6 +7,7 @@ import { api, socialApi, type FriendListItem, type MomentRow } from "../lib/api"
 import { compressImage } from "../lib/image";
 import { goBack, navigate, useNav } from "../lib/router";
 import { Avatar } from "./TabPages";
+import { hideBrokenImg } from "../lib/img-fallback";
 import "../styles/social.css";
 
 const DRAFT_KEY = "xuyu.moment.draft";
@@ -187,7 +188,7 @@ export function MomentPublishPage(): ReactElement {
         <div className="moment-grid moment-grid--editable">
           {draft.images.map((img, i) => (
             <div className="moment-grid__cell" key={i}>
-              <img src={img.thumb} alt="" className="moment-grid__img" />
+              <img src={img.thumb} alt="" className="moment-grid__img" onError={hideBrokenImg} />
               <button
                 type="button"
                 className="moment-grid__remove"
@@ -422,7 +423,7 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
           role="dialog"
           aria-label="图片预览"
         >
-          <img src={moment.images[preview]} alt="" />
+          <img src={moment.images[preview]} alt="" onError={hideBrokenImg} />
           <div className="moment-preview__nav">
             <button
               type="button"
@@ -545,7 +546,7 @@ export function MomentListPage({ author }: { parentTab?: string; author: string 
                   // 审计⑪：列表用缩略图渲染（thumbs），不全量读回大图
                   <div className={`moment-grid moment-grid--${Math.min((m.thumbs.length ? m.thumbs : m.images).length, 9)}`}>
                     {(m.thumbs.length ? m.thumbs : m.images).slice(0, 9).map((img, i) => (
-                      <img key={i} src={img} alt="" className="moment-grid__img" />
+                      <img key={i} src={img} alt="" className="moment-grid__img" onError={hideBrokenImg} />
                     ))}
                   </div>
                 ) : null}

@@ -205,20 +205,33 @@
 .contacts-actions {
   display: flex;
   gap: 8px;
-  padding: 12px var(--space-4, 16px);
+  padding: 8px var(--space-4, 16px);
 }
+/* UI 重做轮 M6U-B：入口卡紧凑 */
 .contacts-action {
   flex: 1;
   display: flex;
   flex-direction: column;
   align-items: center;
-  gap: 6px;
-  padding: 12px 4px;
+  gap: 2px;
+  padding: 8px 4px;
   border: 1px solid var(--color-border);
   border-radius: var(--radius-md);
   background: var(--color-surface);
   color: var(--color-text-2);
   font-size: var(--font-xs);
+}
+/* UI 重做轮 M6U-B：状态点/装饰元素读屏文本 */
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
 }
 .contact-group__title {
   position: sticky;
@@ -275,7 +288,7 @@
   min-height: 24px;
   border: none;
   background: transparent;
-  font-size: 10px;
+  font-size: calc(10px * var(--font-scale, 1));
   color: var(--color-accent);
   padding: 1px 4px;
   min-width: 20px;
@@ -298,6 +311,10 @@
   align-items: center;
   gap: 10px;
   margin-bottom: 8px;
+}
+/* UI 重做轮 M6U-B：动态卡操作按钮（长按菜单点按替代入口） */
+.moment-card__more {
+  margin-left: auto;
 }
 .moment-card__who {
   display: flex;
@@ -568,7 +585,7 @@
   justify-content: center;
   background: var(--color-accent-soft);
   color: var(--color-accent);
-  font-size: 32px;
+  font-size: calc(32px * var(--font-scale, 1));
 }
 .detail-cover__name {
   font-size: var(--font-title);
@@ -661,19 +678,41 @@
 }
 .chat-topbar__model {
   border: none;
-  background: var(--color-surface-2);
-  border-radius: var(--radius-pill);
-  padding: 4px 10px;
+  background: transparent;
+  border-radius: 0;
+  padding: 0;
   font-size: var(--font-xs);
-  color: var(--color-text-2);
+  color: var(--color-text-3);
 }
 .chat-ctxbar {
   display: flex;
-  align-items: center;
-  justify-content: space-between;
-  padding: 4px var(--space-4, 16px);
+  flex-direction: column;
+  gap: 5px;
+  padding: 8px var(--space-4, 16px);
   font-size: var(--font-xs);
   color: var(--color-text-3);
+  text-align: left;
+}
+/* UI 重做轮 M6U-B：上下文细进度条（70% 黄 90% 红同文案口径） */
+.chat-ctxbar__track {
+  display: block;
+  width: 100%;
+  height: 3px;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-2);
+  overflow: hidden;
+}
+.chat-ctxbar__fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent);
+}
+.chat-ctxbar__fill--warn {
+  background: var(--color-warning);
+}
+.chat-ctxbar__fill--danger {
+  background: var(--color-danger);
 }
 .chat-load-more {
   display: block;
@@ -839,17 +878,19 @@
   min-height: 44px;
 }
 
-/* —— M5 P05 顶栏身份区与发送按钮（基础样式此前缺失） —— */
+/* —— M5 P05 顶栏身份区与发送按钮（基础样式此前缺失） ——
+   UI 重做轮 M6U-B：顶栏去方框——头像+名字+状态点同行、模型名次要行 */
 .chat-topbar__friend {
   display: flex;
   align-items: center;
   gap: 8px;
   min-width: 0;
   flex: 1;
-  padding: 4px 10px 4px 6px;
-  border: 1px solid var(--color-border);
+  padding: 4px;
+  border: none;
   border-radius: var(--radius-md);
-  background: var(--color-surface);
+  background: transparent;
+  color: inherit;
 }
 .chat-topbar__avatar {
   width: 32px;
@@ -885,8 +926,18 @@
   font-size: var(--font-xs);
   color: var(--color-text-3);
 }
+.chat-topbar__namerow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-width: 0;
+}
 .chat-topbar__model {
-  flex-shrink: 0;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  text-align: left;
 }
 .send-button {
   min-height: 44px;
@@ -929,6 +980,60 @@
   background: var(--color-danger);
   color: var(--color-on-accent);
 }
+/* UI 重做轮 M6U-B：消息长按菜单的点按替代入口（触控 ≥44dp，键盘可达） */
+.msg-more {
+  align-self: flex-end;
+  width: 44px;
+  height: 44px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex-shrink: 0;
+  border: none;
+  border-radius: var(--radius-pill);
+  background: transparent;
+  color: var(--color-text-3);
+  opacity: 0.65;
+}
+.msg-more:active {
+  opacity: 1;
+  background: var(--color-surface-2);
+}
+/* UI 重做轮 M6U-B：空会话开场白 */
+.chat-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 8px;
+  padding: 28px 20px;
+}
+.chat-empty__greeting {
+  max-width: 82%;
+  padding: 12px 14px;
+  border-radius: var(--radius-md);
+  background: var(--color-surface);
+  color: var(--color-text-2);
+  font-size: var(--font-sm);
+  line-height: var(--line-height-base);
+}
+.chat-empty__hint {
+  color: var(--color-text-3);
+  font-size: var(--font-sm);
+}
+/* UI 重做轮 M6U-B：未绑模型常驻引导条 */
+.chat-unbound-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 12px;
+  background: var(--color-accent-soft);
+  color: var(--color-text-2);
+  font-size: var(--font-xs);
+}
+.chat-unbound-bar__text {
+  min-width: 0;
+}
 .msg-failed {
   border-color: var(--color-danger);
 }
@@ -968,16 +1073,19 @@
   display: grid;
   grid-template-columns: repeat(8, 1fr);
   gap: 4px;
-  /* M4 审计⑥：面板等高（固定 260px 与键盘 inset 口径一致），内容多时内部滚动不撑高 */
+  /* M4 审计⑥：面板等高（固定 260px 与键盘 inset 口径一致），内容多时内部滚动不撑高
+     UI 重做轮 M6U-B：表情条完整——内滚 + 安全区底距，条目不被底边裁切 */
   height: 260px;
   overflow-y: auto;
+  overscroll-behavior: contain;
   align-content: start;
+  padding-bottom: calc(10px + env(safe-area-inset-bottom, 0px));
 }
 .chat-emoji-panel button {
   padding: 6px;
   border: none;
   background: transparent;
-  font-size: 20px;
+  font-size: calc(20px * var(--font-scale, 1));
 }
 
 /* 底栏消息未读角标 */
@@ -995,7 +1103,7 @@
   border-radius: var(--radius-pill);
   background: var(--color-danger);
   color: var(--color-on-accent);
-  font-size: 10px;
+  font-size: calc(10px * var(--font-scale, 1));
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1133,7 +1241,7 @@
   display: flex;
   gap: 12px;
   padding: 6px 0;
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale, 1));
 }
 .persona-full__label {
   flex: 0 0 60px;
@@ -1154,14 +1262,14 @@
 .conv-swipe__action {
   width: 72px; border: 0; color: #fff;
   background: var(--glass-strong, #8a8f99);
-  font-size: 13px;
+  font-size: calc(13px * var(--font-scale, 1));
 }
 .conv-swipe__action--danger { background: #d64545; }
 .conv-swipe__row { position: relative; background: inherit; transition: transform .18s ease; }
 /* 摘要失败样式 */
 .preview-failed { color: #d64545; }
 /* 搜索命中时间 */
-.search-hit__time { display: block; font-size: 11px; opacity: .6; margin-top: 2px; }
+.search-hit__time { display: block; font-size: calc(11px * var(--font-scale, 1)); opacity: .6; margin-top: 2px; }
 /* 会话分页加载 */
 .conv-loadmore { width: 100%; margin: 8px 0 16px; }
 
@@ -1173,7 +1281,7 @@
   background-size: cover; background-position: center; filter: blur(0px); opacity: .55;
 }
 .moments-cover__who { position: relative; display: flex; align-items: center; gap: 12px; padding: 16px 14px; }
-.moments-cover__name { font-size: 18px; font-weight: 700; color: var(--color-text); }
+.moments-cover__name { font-size: calc(18px * var(--font-scale, 1)); font-weight: 700; color: var(--color-text); }
 /* 宫格：2-3 一行、4 张 2×2、5-9 三列（02 P03） */
 .moment-grid--2, .moment-grid--3 { grid-template-columns: repeat(3, 1fr); }
 .moment-grid--4 { grid-template-columns: repeat(2, 1fr); }
@@ -1248,7 +1356,28 @@
 /* M3 触控目标 ≥44dp 修正（硬规则）：P10/P11/P14 控件与小按钮统一达标 */
 .segmented__item { min-height: 44px; }
 .accent-swatch { width: 44px; height: 44px; }
-.search-bar__input { min-height: 44px; }
+/* UI 重做轮 M6U-B：插件中心搜索——圆角填充 */
+.search-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 0 12px;
+  border-radius: var(--radius-pill);
+  background: var(--color-surface-2);
+}
+.search-bar__input {
+  min-height: 44px;
+  flex: 1;
+  min-width: 0;
+  border: 0;
+  background: transparent;
+  color: var(--color-text);
+  font-size: var(--font-md);
+  outline: none;
+}
+.search-bar__input::placeholder {
+  color: var(--color-text-3);
+}
 .form-field input[type="range"] { height: 44px; }
 .ghost-button--sm, .primary-button--sm, .danger-button--sm { min-height: 44px; min-width: 44px; }
 

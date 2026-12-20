@@ -2,6 +2,7 @@ import { Sheet } from "../components/Sheet";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactElement, ReactNode } from "react";
 import { Icon } from "../components/Icon";
+import { hideBrokenImg } from "../lib/img-fallback";
 import {
   api,
   appApi,
@@ -212,7 +213,7 @@ function MessageBubble({
     >
       {!mine ? (
         bubble.friendAvatar ? (
-          <img src={bubble.friendAvatar} alt="" className="msg-avatar" />
+          <img src={bubble.friendAvatar} alt="" className="msg-avatar" onError={hideBrokenImg} />
         ) : (
           <span className="msg-avatar msg-avatar--placeholder" aria-hidden="true">
             <Icon name="user" size={16} />
@@ -238,7 +239,7 @@ function MessageBubble({
             className={`msg-bubble msg-bubble--emoji ${mine ? "msg-bubble--mine" : "msg-bubble--friend"}`}
             data-testid={`emoji-${row.id}`}
           >
-            <img src={row.content} alt="[表情]" />
+            <img src={row.content} alt="[表情]" onError={hideBrokenImg} />
           </div>
         ) : (
           bubble.chunks.map((chunk, ci) => (
@@ -283,6 +284,16 @@ function MessageBubble({
             <span className="msg-usage-cached">缓存命中 {cachedOf(row.meta)} Token</span>
           ) : null}
         </div>
+        {/* UI 重做轮 M6U-B：长按菜单的点按/键盘替代入口（触控 ≥44dp） */}
+        <button
+          type="button"
+          className="msg-more"
+          aria-label="消息操作"
+          data-testid={`msg-menu-${row.id}`}
+          onClick={() => onLongPress(row)}
+        >
+          <Icon name="more-horizontal" size={16} />
+        </button>
       </div>
     </div>
   );
@@ -840,7 +851,8 @@ export function ChatPage({
 
   return (
     <div className="page chat-page" data-testid="page-chat">
-      {/* 顶栏（审计⑦：头像+名字点进 P06；模型名点开聊天设置；··· 菜单） */}
+      {/* 顶栏（UI 重做轮 M6U-B：去方框——头像+名字+状态点同行、模型名次要行；
+          点名字区进 P06，聊天设置走 ··· 菜单） */}
       <header className="chat-topbar">
         <button type="button" className="icon-button" aria-label="返回" onClick={() => goBack("messages")}>
           <Icon name="chevron-left" size={24} />
@@ -852,27 +864,25 @@ export function ChatPage({
           data-testid="chat-topbar-friend"
         >
           {init.avatar ? (
-            <img src={init.avatar} alt="" className="chat-topbar__avatar" />
+            <img src={init.avatar} alt="" className="chat-topbar__avatar" onError={hideBrokenImg} />
           ) : (
             <span className="chat-topbar__avatar chat-topbar__avatar--placeholder" aria-hidden="true">
               <Icon name="user" size={18} />
             </span>
           )}
           <span className="chat-topbar__text">
-            <span className="chat-topbar__name">{init.name}</span>
-            <span className="chat-topbar__status">
-              <span className={`status-dot ${awake ? "status-dot--ok" : ""}`} />
-              {awake ? "清醒" : "休息"}
+            <span className="chat-topbar__namerow">
+              <span className="chat-topbar__name">{init.name}</span>
+              <span className="chat-topbar__status">
+                <span className={`status-dot ${awake ? "status-dot--ok" : ""}`} aria-hidden="true" />
+                {awake ? "清醒" : "休息"}
+              </span>
+            </span>
+            {/* 模型名次要行（次要信息文本，不抢主层级） */}
+            <span className="chat-topbar__model" data-testid="chat-topbar-model">
+              {init.model ?? "未绑模型"}
             </span>
           </span>
-        </button>
-        <button
-          type="button"
-          className="chat-topbar__model"
-          onClick={() => setSettingsOpen(true)}
-          data-testid="chat-topbar-model"
-        >
-          {init.model ?? "未绑模型"}
         </button>
         <button
           type="button"
@@ -894,6 +904,7 @@ export function ChatPage({
         onClick={() => setUsageOpen(true)}
         data-testid="chat-context-bar"
       >
+        <span className="chat-ctxbar__text">
         {contextEstimate.used == null ? (
           "上下文占用：发送后显示（按服务商真实用量）"
         ) : (
@@ -917,6 +928,29 @@ export function ChatPage({
             {init.promptPackTokens > 0 ? ` · 含提示词包 ${init.promptPackTokens} Token` : ""}· 明细
           </>
         )}
+        </span>
+        {/* UI 重做轮 M6U-B：上下文细进度条（占用明示，含提示词包）；70% 黄 90% 红同文案口径 */}
+        {contextEstimate.used != null && contextEstimate.window ? (
+          <span
+            className="chat-ctxbar__track"
+            role="progressbar"
+            aria-label="上下文占用"
+            aria-valuemin={0}
+            aria-valuemax={contextEstimate.window}
+            aria-valuenow={Math.min(contextEstimate.used, contextEstimate.window)}
+          >
+            <span
+              className={`chat-ctxbar__fill ${
+                contextEstimate.used / contextEstimate.window >= 0.9
+                  ? "chat-ctxbar__fill--danger"
+                  : contextEstimate.used / contextEstimate.window >= 0.7
+                    ? "chat-ctxbar__fill--warn"
+                    : ""
+              }`}
+              style={{ width: `${Math.min(100, Math.round((contextEstimate.used / contextEstimate.window) * 100))}%` }}
+            />
+          </span>
+        ) : null}
       </button>
       ) : null}
 
@@ -936,6 +970,16 @@ export function ChatPage({
           <button type="button" className="chat-load-more" onClick={() => void loadOlder()}>
             加载更早消息
           </button>
+        ) : null}
+        {/* UI 重做轮 M6U-B：空会话开场白（人设开场白优先，否则引导语） */}
+        {!hasMore && bubbles.length === 0 && streamBubbles.length === 0 && !busy ? (
+          <div className="chat-empty" data-testid="chat-empty-greeting">
+            {init.greeting ? (
+              <div className="chat-empty__greeting">{init.greeting}</div>
+            ) : (
+              <p className="chat-empty__hint">和 {init.name} 打个招呼吧</p>
+            )}
+          </div>
         ) : null}
         {bubbles.map((b, i) => {
           const prev = bubbles[i - 1];
@@ -957,14 +1001,14 @@ export function ChatPage({
           );
         })}
         {streamReasoning ? (
-          <div className="msg-thinking msg-thinking--streaming">
+          <div className="msg-thinking msg-thinking--streaming" aria-live="polite" role="status">
             <p className="msg-thinking__body">思考中…{streamReasoning.slice(-80)}</p>
           </div>
         ) : null}
         {streamBubbles.length > 0 ? (
-          <div className="msg-row msg-row--friend" data-testid="stream-bubble">
+          <div className="msg-row msg-row--friend" data-testid="stream-bubble" aria-live="polite" role="status">
             {init.avatar ? (
-              <img src={init.avatar} alt="" className="msg-avatar" />
+              <img src={init.avatar} alt="" className="msg-avatar" onError={hideBrokenImg} />
             ) : (
               <span className="msg-avatar msg-avatar--placeholder" aria-hidden="true">
                 <Icon name="user" size={16} />
@@ -1031,6 +1075,21 @@ export function ChatPage({
         </div>
       ) : null}
 
+      {/* UI 重做轮 M6U-B：未绑模型引导可达（常驻提示 + 去绑定按钮） */}
+      {!init.bound ? (
+        <div className="chat-unbound-bar" data-testid="chat-unbound-bar">
+          <span className="chat-unbound-bar__text">尚未绑定模型，绑定后即可发送消息</span>
+          <button
+            type="button"
+            className="ghost-button ghost-button--sm"
+            data-testid="chat-unbound-bind"
+            onClick={() => setBindGuide(true)}
+          >
+            去绑定
+          </button>
+        </div>
+      ) : null}
+
       {/* 输入栏（审计⑩：附件按钮常驻 + 表情 + 朗读入口在消息菜单） */}
       <div className="chat-inputbar">
         <button
@@ -1045,7 +1104,7 @@ export function ChatPage({
         <textarea
           className="chat-input"
           rows={1}
-          placeholder={init.bound ? "发消息…" : "未绑定模型，暂不能发送"}
+          placeholder={init.bound ? "发消息…" : "未绑定模型"}
           value={input}
           disabled={!init.bound}
           onChange={(e) => setInputPersist(e.target.value)}
@@ -1122,7 +1181,7 @@ export function ChatPage({
                       }
                     }}
                   >
-                    <img src={dataUrl} alt={name} />
+                    <img src={dataUrl} alt={name} onError={hideBrokenImg} />
                   </button>
                 ))}
               </div>

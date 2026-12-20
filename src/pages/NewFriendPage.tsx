@@ -4,6 +4,7 @@ import { Sheet } from "../components/Sheet";
 // 导入内容不带任何 API Key / 模型服务信息。打开页面零 Token。
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "../components/Icon";
+import { hideBrokenImg } from "../lib/img-fallback";
 import { PageHeader } from "../components/ShellParts";
 import { FRIEND_TEMPLATES } from "../data/friendTemplates";
 import {
@@ -216,7 +217,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
             <div className="preview-head">
               <span className="avatar-picker" aria-hidden="true">
                 {preview.card.avatar ? (
-                  <img src={preview.card.avatar} alt="" className="preview-avatar" data-testid="p08-preview-avatar" />
+                  <img src={preview.card.avatar} alt="" className="preview-avatar" data-testid="p08-preview-avatar" onError={hideBrokenImg} />
                 ) : (
                   <Icon name="user" size={26} />
                 )}

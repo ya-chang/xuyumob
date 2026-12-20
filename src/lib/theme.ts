@@ -161,7 +161,11 @@ export function applyTheme(cfg: ThemeConfig): void {
   root.style.setProperty("--radius-tabbar", `${Math.round(Math.min(24, 14 * f))}px`);
 
   // 字号：在系统字体缩放之上按百分比叠加（应用内相对缩放）。
+  // UI 重做轮 M6U-B：字号缩放口径统一——--font-scale 是唯一缩放倍率，
+  // tokens 变量与样式表裸 px 字号（calc(Npx * var(--font-scale))）同源缩放；
+  // 系统放大（WebView textZoom）在此之上再叠加，互不冲突。
   const s = Math.min(130, Math.max(85, cfg.fontScale)) / 100;
+  root.style.setProperty("--font-scale", String(s));
   for (const [k, base] of Object.entries(BASE_FONTS)) {
     root.style.setProperty("--font-size-" + k.slice(2), `${Math.round(base * s)}px`);
     root.style.setProperty(k, `${Math.round(base * s)}px`);

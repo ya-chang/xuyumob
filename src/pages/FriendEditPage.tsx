@@ -3,6 +3,7 @@ import { Sheet } from "../components/Sheet";
 // 手动保存；有未保存修改时任何返回（页内返回/系统返回键/侧滑）都先弹三选一弹窗。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "../components/Icon";
+import { hideBrokenImg } from "../lib/img-fallback";
 import { PageHeader } from "../components/ShellParts";
 import {
   api,
@@ -22,6 +23,7 @@ import {
   type TabKey,
 } from "../lib/router";
 import { takePendingDraft } from "../lib/pendingDraft";
+import { clampNumStr } from "../lib/num";
 
 type EditTab = "basic" | "persona" | "advanced";
 
@@ -412,7 +414,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                 data-testid="p07-avatar"
               >
                 {draft.avatar ? (
-                  <img src={draft.avatar} alt="头像" className="avatar-picker__img" />
+                  <img src={draft.avatar} alt="头像" className="avatar-picker__img" onError={hideBrokenImg} />
                 ) : (
                   <Icon name="user" size={26} />
                 )}
@@ -425,7 +427,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                 data-testid="p07-cover"
               >
                 {draft.cover ? (
-                  <img src={draft.cover} alt="封面" className="cover-picker__img" />
+                  <img src={draft.cover} alt="封面" className="cover-picker__img" onError={hideBrokenImg} />
                 ) : (
                   <span>选封面</span>
                 )}
@@ -525,6 +527,10 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                   max={999}
                   value={draft.age ?? ""}
                   onChange={(e) => setDraft({ ...draft, age: e.target.value === "" ? null : Number(e.target.value) })}
+                  onBlur={(e) => {
+                    const v = clampNumStr(e.target.value, 0, 999);
+                    if (v !== e.target.value) setDraft({ ...draft, age: v === "" ? null : Number(v) });
+                  }}
                   data-testid="p07-age"
                 />
               </label>
@@ -775,6 +781,10 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                       step={step}
                       value={draft.persona.sampling?.[key] ?? ""}
                       onChange={(e) => setSampling({ [key]: e.target.value === "" ? null : Number(e.target.value) } as Partial<SamplingInput>)}
+                      onBlur={(e) => {
+                        const v = clampNumStr(e.target.value, min, max);
+                        if (v !== e.target.value) setSampling({ [key]: v === "" ? null : Number(v) } as Partial<SamplingInput>);
+                      }}
                       data-testid={`p07-sampling-${key}`}
                     />
                   </label>
@@ -786,8 +796,13 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                     type="number"
                     inputMode="numeric"
                     min={1}
+                    max={100000}
                     value={draft.persona.sampling?.maxReplyTokens ?? ""}
                     onChange={(e) => setSampling({ maxReplyTokens: e.target.value === "" ? null : Number(e.target.value) })}
+                    onBlur={(e) => {
+                      const v = clampNumStr(e.target.value, 1, 100000);
+                      if (v !== e.target.value) setSampling({ maxReplyTokens: v === "" ? null : Number(v) });
+                    }}
                     data-testid="p07-max-reply"
                   />
                 </label>

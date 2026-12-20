@@ -1,8 +1,10 @@
 import { Sheet } from "../components/Sheet";
 // P14 设置（M3，R1A–R7A 全 A）：分组列表 / 聊天细节 / 通知 / 语音 / 应用锁 / 语言 / 危险区。
 // 开关与 P05 聊天页同源（settings 表），即时生效；打开页面零 Token。
+// UI 重做轮 M6U-B：分组折叠（FoldSection）+ 设置写失败回滚 + 开发文案清零。
 import { useEffect, useState } from "react";
 import type { ReactElement } from "react";
+import { FoldSection } from "../components/FoldSection";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
 import { SETTING_KEYS, api, appApi, playNotifySound } from "../lib/api";
@@ -39,9 +41,14 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
     })();
   }, []);
 
+  /** 设置写入：乐观更新 + 失败回滚（UI 重做轮 M6U-B：设置竞态回滚——写失败还原旧值并提示）。 */
   const set = (key: string, value: string) => {
+    const prev = values[key] ?? "";
     setValues((v) => ({ ...v, [key]: value }));
-    void api.settingSet(key, value).catch(() => undefined);
+    void api.settingSet(key, value).catch(() => {
+      setValues((v) => ({ ...v, [key]: prev }));
+      setToast("保存失败，已还原上一个值");
+    });
   };
 
   /** M4 审计① P1：锁配置写 settings 后镜像到 Kotlin 侧（冷启动/切后台真锁消费）。
@@ -90,7 +97,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
           ))}
         </div>
 
-        <h3 className="section-title">聊天细节</h3>
+        <FoldSection title="聊天细节" testId="p14-fold-chat">
         <div className="detail-actions detail-actions--switches">
           <label className="switch-row" data-testid="p14-show-thinking">
             <span>显示思考过程（默认开、折叠一行；关闭只隐藏展示）</span>
@@ -155,7 +162,9 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
           </div>
         </div>
 
-        <h3 className="section-title">通知</h3>
+        </FoldSection>
+
+        <FoldSection title="通知" testId="p14-fold-notify">
         <div className="detail-actions detail-actions--switches">
           <label className="switch-row" data-testid="p14-notify">
             <span>新消息提示音（App 内播放；系统通知栏推送受系统权限约束）</span>
@@ -217,7 +226,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
           </div>
         </div>
         <div className="form-field">
-          <span className="form-label">免打扰时段（到点不响提示音；与 P01/P06 单朋友「免打扰」独立：那边只压该朋友未读角标）</span>
+          <span className="form-label">免打扰时段（到点不响提示音；单朋友「免打扰」只压该朋友的未读角标）</span>
           <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
             <input
               className="text-input"
@@ -237,7 +246,9 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
           </div>
         </div>
 
-        <h3 className="section-title">语音</h3>
+        </FoldSection>
+
+        <FoldSection title="语音" testId="p14-fold-tts">
         <label className="form-field">
           <span className="form-label">朗读语速（长按气泡「朗读」使用系统 TTS）</span>
           <input
@@ -252,10 +263,12 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
           <span className="form-label">{Number(values[SETTING_KEYS.ttsRate] || 1) * 100}%</span>
         </label>
         <p className="placeholder-note" data-testid="p14-tts-note">
-          音色跟随系统 TTS；语音输入暂无系统插件支持，未提供入口（不做假按钮）。
+          音色跟随系统 TTS 设置；暂不支持语音输入。
         </p>
 
-        <h3 className="section-title">应用锁</h3>
+        </FoldSection>
+
+        <FoldSection title="应用锁" testId="p14-fold-lock">
         <div className="detail-actions detail-actions--switches">
           <label className="switch-row" data-testid="p14-lock">
             <span>应用锁（使用系统指纹 / PIN 验证，不自设密码）</span>
@@ -287,7 +300,9 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
           </div>
         </div>
 
-        <h3 className="section-title">语言</h3>
+        </FoldSection>
+
+        <FoldSection title="语言" testId="p14-fold-language">
         <div className="form-field">
           <span className="form-label">界面语言</span>
           <div className="segmented" data-testid="p14-language">
@@ -308,11 +323,13 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
             ))}
           </div>
           <p className="placeholder-note" data-testid="p14-language-note">
-            暂未生效（明示）：首版仅简体中文，其他语言翻译未提供，切换此选项不改变界面文本；翻译就绪后此开关才会接线。
+            当前界面文案仅提供简体中文；选择「跟随系统」后，新增语言上线即自动随系统语言切换。
           </p>
         </div>
 
-        <h3 className="section-title">危险区</h3>
+        </FoldSection>
+
+        <FoldSection title="危险区" testId="p14-fold-danger">
         <div className="notice-card notice-card--warn" data-testid="p14-danger">
           <Icon name="circle-alert" size={16} />
           <span>
@@ -328,6 +345,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
             清空全部数据
           </button>
         </div>
+        </FoldSection>
       </div>
 
       {toast ? (

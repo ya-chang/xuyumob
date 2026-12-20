@@ -200,6 +200,42 @@
   box-shadow: 0 0 0 3px var(--color-accent-soft);
 }
 
+/* ============ 通用表单（单列：标签在上、输入整宽；UI 重做轮 M6U-B） ============ */
+.form-field {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  width: 100%;
+  margin: 12px 0;
+}
+.form-label {
+  font-size: var(--font-sm);
+  color: var(--color-text-2);
+}
+/* 裸 textarea 修复：.text-area 与 .text-input 同口径（圆角填充、整宽、占位色一致） */
+.text-area {
+  width: 100%;
+  min-width: 0;
+  min-height: 72px;
+  padding: 10px var(--space-3);
+  border: 1px solid var(--color-border);
+  border-radius: var(--radius-smooth);
+  background: var(--color-surface);
+  color: var(--color-text);
+  font-size: var(--font-md);
+  line-height: var(--line-height-base);
+  resize: vertical;
+  outline: none;
+  font-family: inherit;
+}
+.text-area:focus {
+  border-color: var(--color-accent);
+  box-shadow: 0 0 0 3px var(--color-accent-soft);
+}
+.text-area::placeholder {
+  color: var(--color-text-3);
+}
+
 .keyboard-probe {
   display: flex;
   flex-direction: column;

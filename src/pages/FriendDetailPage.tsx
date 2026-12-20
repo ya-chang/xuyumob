@@ -2,6 +2,8 @@ import { Sheet } from "../components/Sheet";
 // P06 朋友详情完整版（M2-B：封面头 / 关系数据 / 专属模型 / ···菜单）。
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Icon } from "../components/Icon";
+import { hideBrokenImg } from "../lib/img-fallback";
+import { clampNumStr } from "../lib/num";
 import { PageHeader } from "../components/ShellParts";
 import { presetById } from "../data/providerPresets";
 import {
@@ -187,13 +189,13 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
             {/* 封面头（M2-B）：封面渐变 + 头像 + 名字 + 签名 */}
             <div className="detail-cover" data-testid="p06-cover">
               {view.full.coverPath ? (
-                <img src={view.full.coverPath} alt="" className="detail-cover__img" />
+                <img src={view.full.coverPath} alt="" className="detail-cover__img" onError={hideBrokenImg} />
               ) : (
                 <div className="detail-cover__fallback" />
               )}
               <div className="detail-cover__body">
                 {view.full.avatarPath ? (
-                  <img src={view.full.avatarPath} alt={view.full.name} className="detail-cover__avatar" />
+                  <img src={view.full.avatarPath} alt={view.full.name} className="detail-cover__avatar" onError={hideBrokenImg} />
                 ) : (
                   <span className="detail-cover__avatar detail-cover__avatar--placeholder" aria-hidden="true">
                     {view.full.name.slice(0, 1)}
@@ -539,9 +541,14 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                     type="number"
                     inputMode="numeric"
                     min={1}
+                    max={1000000}
                     value={pick.contextWindow}
                     placeholder="留空用服务商配置"
                     onChange={(e) => setPick((s) => ({ ...s, contextWindow: e.target.value }))}
+                    onBlur={(e) => {
+                      const v = clampNumStr(e.target.value, 1, 1000000);
+                      if (v !== e.target.value) setPick((s) => ({ ...s, contextWindow: v }));
+                    }}
                     data-testid="p06-binding-window"
                   />
                 </label>

@@ -25,6 +25,8 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
   const [friends, setFriends] = useState<FriendListItem[]>([]);
   const [bgFriendId, setBgFriendId] = useState<string | null>(null);
   const [bgError, setBgError] = useState<string | null>(null);
+  // UI 重做轮 M6U-B：一屏分段（样式 / 聊天背景 / 气泡与主题包），预览常驻置顶
+  const [seg, setSeg] = useState<"style" | "bg" | "bubble">("style");
   const globalBgRef = useRef<HTMLInputElement>(null);
   const friendBgRef = useRef<HTMLInputElement>(null);
 
@@ -39,6 +41,7 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
     if (hint) {
       delete navHint.appearanceFriend;
       setBgFriendId(hint);
+      setSeg("bg");
     }
   }, []);
 
@@ -83,6 +86,35 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
           </div>
         </div>
 
+        {bgError ? (
+          <p className="form-error" data-testid="p10-chatbg-error">
+            {bgError}
+          </p>
+        ) : null}
+
+        {/* UI 重做轮 M6U-B：一屏分段（样式 / 聊天背景 / 气泡与主题包） */}
+        <div className="segmented" data-testid="p10-tabs">
+          {(
+            [
+              ["style", "样式"],
+              ["bg", "聊天背景"],
+              ["bubble", "气泡与主题包"],
+            ] as const
+          ).map(([v, label]) => (
+            <button
+              key={v}
+              type="button"
+              className={`segmented__item ${seg === v ? "is-active" : ""}`}
+              data-testid={`p10-tab-${v}`}
+              onClick={() => setSeg(v)}
+            >
+              {label}
+            </button>
+          ))}
+        </div>
+
+        {seg === "style" ? (
+          <>
         <h3 className="section-title">深色模式</h3>
         <div className="segmented" role="radiogroup" aria-label="深色模式" data-testid="p10-dark">
           {(
@@ -151,6 +183,11 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
         </label>
         <p className="hint-line">在系统字号之上叠加缩放。</p>
 
+          </>
+        ) : null}
+
+        {seg === "bg" ? (
+          <>
         <h3 className="section-title">聊天背景</h3>
         <div className="notice-card" data-testid="p10-chatbg-global">
           <Icon name="image" size={16} />
@@ -244,12 +281,12 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
           </div>
         ) : null}
 
-        <h3 className="section-title">气泡样式</h3>
-        {bgError ? (
-          <p className="form-error" data-testid="p10-chatbg-error">
-            {bgError}
-          </p>
+          </>
         ) : null}
+
+        {seg === "bubble" ? (
+          <>
+        <h3 className="section-title">气泡样式</h3>
 
         <div className="notice-card" data-testid="p10-bubble-style">
           <Icon name="message-circle" size={16} />
@@ -269,6 +306,8 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
           </span>
           <Icon name="chevron-right" size={18} className="entry-row__chevron" />
         </button>
+          </>
+        ) : null}
       </div>
     </section>
   );

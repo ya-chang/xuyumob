@@ -21,6 +21,8 @@ import { goBack, type TabKey } from "../lib/router";
 import "../styles/social.css";
 
 function fmtBytes(n: number): string {
+  // UI 重做轮 M6U-B：NaN/负数防御（旧版 NaN 直接渲染成「NaN MB」）
+  if (!Number.isFinite(n) || n < 0) return "—";
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
   return `${(n / 1024 / 1024).toFixed(2)} MB`;
@@ -51,6 +53,8 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
   const [snapshots, setSnapshots] = useState<SnapshotItem[]>([]);
   const [dbRecovery, setDbRecovery] = useState<string | null>(null);
   const [desktopOpen, setDesktopOpen] = useState(false);
+  // UI 重做轮 M6U-B：一屏分段（导出/导入/自动/互通）
+  const [seg, setSeg] = useState<"export" | "import" | "auto" | "interop">("export");
   const fileRef = useRef<HTMLInputElement>(null);
 
   const refresh = () => {
@@ -223,217 +227,251 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
           </div>
         )}
 
-        {/* 导出备份（O1B 分项勾选，默认全勾） */}
-        <h3 className="section-title">导出备份</h3>
-        <div className="detail-actions detail-actions--switches" data-testid="p13-export-sections">
+        {/* UI 重做轮 M6U-B：一屏分段（导出/导入/自动/互通），快照与回滚归导入段 */}
+        <div className="segmented" data-testid="p13-tabs">
           {(
             [
-              ["friends", "朋友人设（朋友资料、人设、世界书）"],
-              ["messages", "聊天记忆（会话、消息、长期记忆、摘要）"],
-              ["momentsImages", "动态图片（仅配图文件；动态文字始终随备份恢复）"],
-              ["plugins", "插件设置（已装插件与配置）"],
+              ["export", "导出"],
+              ["import", "导入"],
+              ["auto", "自动"],
+              ["interop", "互通"],
             ] as const
-          ).map(([key, label]) => (
-            <label className="switch-row" key={key} data-testid={`p13-section-${key}`}>
-              <span>{label}</span>
-              <input
-                type="checkbox"
-                checked={sections[key]}
-                onChange={(e) => setSections((s) => ({ ...s, [key]: e.target.checked }))}
-              />
-            </label>
+          ).map(([v, label]) => (
+            <button
+              key={v}
+              type="button"
+              className={`segmented__item ${seg === v ? "is-active" : ""}`}
+              data-testid={`p13-tab-${v}`}
+              onClick={() => setSeg(v)}
+            >
+              {label}
+            </button>
           ))}
         </div>
-        <p className="placeholder-note" data-testid="p13-nokey-note">
-          API Key 永不进备份：服务商地址与模型配置会随备份导出，恢复后请在「模型服务」重填 Key。
-        </p>
-        <div className="form-actions">
-          <button
-            type="button"
-            className="primary-button"
-            data-testid="p13-export"
-            disabled={busy === "export"}
-            onClick={() => void doExport()}
-          >
-            {busy === "export" ? "导出中…" : "导出备份（本地生成，不经服务器）"}
-          </button>
-        </div>
-        {exported ? (
-          <div className="notice-card" data-testid="p13-export-result">
-            <Icon name="check" size={16} />
-            <span>
-              已生成 {exported.fileName}（{fmtBytes(exported.sizeBytes)}），保存于应用私有目录 exports/。
-            </span>
-            <button type="button" className="ghost-button ghost-button--sm" data-testid="p13-share" onClick={() => void shareExport()}>
-              系统分享 / 保存到文件
-            </button>
-          </div>
-        ) : null}
 
-        {/* 导入备份（O2A 先预览 + O3A 冲突二选一） */}
-        <h3 className="section-title">导入备份</h3>
-        <div className="form-actions">
-          <button type="button" className="ghost-button" data-testid="p13-import" onClick={() => fileRef.current?.click()}>
-            选择备份文件（先预览再导入）
-          </button>
-          <input
-            ref={fileRef}
-            type="file"
-            accept=".zip,application/zip"
-            hidden
-            data-testid="p13-import-input"
-            onChange={(e) => {
-              const f = e.target.files?.[0];
-              if (f) void onPickFile(f);
-              e.target.value = "";
-            }}
-          />
-        </div>
-        {report ? (
-          <div className="notice-card" data-testid="p13-import-report">
-            <Icon name="check" size={16} />
-            <span>
-              导入完成（{report.mode === "merge" ? "合并" : "覆盖"}）：{Object.entries(report.imported).map(([t, n]) => `${t} ${n}`).join("、")}
-              {report.migratedFrom != null ? `；已从旧格式 v${report.migratedFrom} 自动迁移` : ""}
-              ；快照已留存，可回滚。
-            </span>
-          </div>
-        ) : null}
-        {report && (report.fileErrors?.length ?? 0) > 0 ? (
-          <div className="notice-card notice-card--warn" data-testid="p13-import-file-errors">
-            <Icon name="alert" size={16} />
-            <span>
-              {report.fileErrors.length} 个文件未能恢复（数据不受影响）：
-              {report.fileErrors.slice(0, 3).join("；")}
-              {report.fileErrors.length > 3 ? " 等" : ""}
-            </span>
-          </div>
-        ) : null}
-
-        {/* 自动备份（O5A） */}
-        <h3 className="section-title">自动备份</h3>
-        <div className="detail-actions detail-actions--switches">
-          <label className="switch-row" data-testid="p13-auto-enabled">
-            <span>开启自动备份（仅存本机，不上传）</span>
-            <input
-              type="checkbox"
-              checked={autoEnabled}
-              onChange={(e) => setAuto("backup.auto_enabled", e.target.checked ? "1" : "0")}
-            />
-          </label>
-        </div>
-        <div className="form-field">
-          <span className="form-label">保留份数</span>
-          <div className="segmented" data-testid="p13-auto-copies">
-            {["1", "3", "5"].map((v) => (
+        {seg === "export" ? (
+          <>
+            {/* 导出备份（O1B 分项勾选，默认全勾） */}
+            <div className="detail-actions detail-actions--switches" data-testid="p13-export-sections">
+              {(
+                [
+                  ["friends", "朋友人设（朋友资料、人设、世界书）"],
+                  ["messages", "聊天记忆（会话、消息、长期记忆、摘要）"],
+                  ["momentsImages", "动态图片（仅配图文件；动态文字始终随备份恢复）"],
+                  ["plugins", "插件设置（已装插件与配置）"],
+                ] as const
+              ).map(([key, label]) => (
+                <label className="switch-row" key={key} data-testid={`p13-section-${key}`}>
+                  <span>{label}</span>
+                  <input
+                    type="checkbox"
+                    checked={sections[key]}
+                    onChange={(e) => setSections((s) => ({ ...s, [key]: e.target.checked }))}
+                  />
+                </label>
+              ))}
+            </div>
+            <p className="placeholder-note" data-testid="p13-nokey-note">
+              API Key 永不进备份：服务商地址与模型配置会随备份导出，恢复后请在「模型服务」重填 Key。
+            </p>
+            <div className="form-actions">
               <button
-                key={v}
                 type="button"
-                className={`segmented__item ${autoCopies === v ? "is-active" : ""}`}
-                onClick={() => setAuto("backup.auto_copies", v)}
+                className="primary-button"
+                data-testid="p13-export"
+                disabled={busy === "export"}
+                onClick={() => void doExport()}
               >
-                {v} 份
+                {busy === "export" ? "导出中…" : "导出备份（本地生成，不经服务器）"}
               </button>
-            ))}
-          </div>
-        </div>
-        <div className="form-field">
-          <span className="form-label">备份间隔</span>
-          <div className="segmented" data-testid="p13-auto-interval">
-            {[
-              ["1", "每天"],
-              ["7", "每周"],
-              ["30", "每月"],
-            ].map(([v, label]) => (
-              <button
-                key={v}
-                type="button"
-                className={`segmented__item ${autoInterval === v ? "is-active" : ""}`}
-                onClick={() => setAuto("backup.auto_interval_days", v)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-        {/* 快照与回滚（导入前自动快照） */}
-        <h3 className="section-title">快照与回滚</h3>
-        {snapshots.length === 0 ? (
-          <p className="placeholder-note" data-testid="p13-snapshots-empty">暂无快照（导入备份前会自动留一份）。</p>
-        ) : (
-          <div className="entry-list" data-testid="p13-snapshots">
-            {snapshots.map((s) => (
-              <div className="provider-row" key={s.name}>
-                <Icon name="history" size={20} />
-                <span className="provider-row__text">
-                  <span className="provider-row__name">快照 {fmtTimeMs(s.atMs)}</span>
-                  <span className="provider-row__meta">{fmtBytes(s.sizeBytes)} · 覆盖式恢复</span>
+            </div>
+            {exported ? (
+              <div className="notice-card" data-testid="p13-export-result">
+                <Icon name="check" size={16} />
+                <span>
+                  已生成 {exported.fileName}（{fmtBytes(exported.sizeBytes)}），保存于应用私有目录 exports/。
                 </span>
-                <button
-                  type="button"
-                  className="ghost-button ghost-button--sm"
-                  data-testid={`p13-rollback-${s.atMs}`}
-                  onClick={() => {
-                    if (!window.confirm("回滚将用该快照覆盖当前数据（回滚前也会自动再留快照），确定？")) return;
-                    void backupApi
-                      .rollback(s.name)
-                      .then((rep) => {
-                        setReport(rep);
-                        setToast("已回滚到该快照");
-                        refresh();
-                      })
-                      .catch((e) => setToast(String(e)));
-                  }}
-                >
-                  回滚
+                <button type="button" className="ghost-button ghost-button--sm" data-testid="p13-share" onClick={() => void shareExport()}>
+                  系统分享 / 保存到文件
                 </button>
               </div>
-            ))}
-          </div>
-        )}
+            ) : null}
+          </>
+        ) : null}
 
-        {/* 桌面互通说明（O6A：文案与真实能力一致） */}
-        <h3 className="section-title">与桌面版互通</h3>
-        <div className="notice-card" data-testid="p13-desktop-note">
-          <Icon name="monitor" size={16} />
-          <span>
-            支持导入桌面版絮语的数据目录导出包（人物、记忆、聊天、动态、模型配置；Key 需重填），
-            也支持把手机数据导出为桌面版可读格式。映射与取舍见导出预览，导入前自动快照可回滚。
-          </span>
-          <button type="button" className="ghost-button ghost-button--sm" data-testid="p13-desktop-entry" onClick={() => setDesktopOpen((v) => !v)}>
-            {desktopOpen ? "收起" : "互通操作"}
-          </button>
-        </div>
-        {desktopOpen ? (
-          <div className="detail-actions" data-testid="p13-desktop-actions">
-            <label className="ghost-button" data-testid="p13-desktop-import">
-              导入桌面版数据（选桌面导出包）
+        {seg === "import" ? (
+          <>
+            {/* 导入备份（O2A 先预览 + O3A 冲突二选一） */}
+            <div className="form-actions">
+              <button type="button" className="ghost-button" data-testid="p13-import" onClick={() => fileRef.current?.click()}>
+                选择备份文件（先预览再导入）
+              </button>
               <input
+                ref={fileRef}
                 type="file"
                 accept=".zip,application/zip"
                 hidden
-                data-testid="p13-desktop-import-input"
+                data-testid="p13-import-input"
                 onChange={(e) => {
                   const f = e.target.files?.[0];
-                  if (f) void onPickDesktopFile(f);
+                  if (f) void onPickFile(f);
                   e.target.value = "";
                 }}
               />
-            </label>
-            <button
-              type="button"
-              className="ghost-button"
-              data-testid="p13-desktop-export"
-              onClick={() => void doDesktopExport()}
-            >
-              导出为桌面版格式
-            </button>
-          </div>
+            </div>
+            {report ? (
+              <div className="notice-card" data-testid="p13-import-report">
+                <Icon name="check" size={16} />
+                <span>
+                  导入完成（{report.mode === "merge" ? "合并" : "覆盖"}）：{Object.entries(report.imported).map(([t, n]) => `${t} ${n}`).join("、")}
+                  {report.migratedFrom != null ? `；已从旧格式 v${report.migratedFrom} 自动迁移` : ""}
+                  ；快照已留存，可回滚。
+                </span>
+              </div>
+            ) : null}
+            {report && (report.fileErrors?.length ?? 0) > 0 ? (
+              <div className="notice-card notice-card--warn" data-testid="p13-import-file-errors">
+                <Icon name="alert" size={16} />
+                <span>
+                  {report.fileErrors.length} 个文件未能恢复（数据不受影响）：
+                  {report.fileErrors.slice(0, 3).join("；")}
+                  {report.fileErrors.length > 3 ? " 等" : ""}
+                </span>
+              </div>
+            ) : null}
+
+            {/* 快照与回滚（导入前自动快照） */}
+            <h3 className="section-title">快照与回滚</h3>
+            {snapshots.length === 0 ? (
+              <p className="placeholder-note" data-testid="p13-snapshots-empty">暂无快照（导入备份前会自动留一份）。</p>
+            ) : (
+              <div className="entry-list" data-testid="p13-snapshots">
+                {snapshots.map((s) => (
+                  <div className="provider-row" key={s.name}>
+                    <Icon name="history" size={20} />
+                    <span className="provider-row__text">
+                      <span className="provider-row__name">快照 {fmtTimeMs(s.atMs)}</span>
+                      <span className="provider-row__meta">{fmtBytes(s.sizeBytes)} · 覆盖式恢复</span>
+                    </span>
+                    <button
+                      type="button"
+                      className="ghost-button ghost-button--sm"
+                      data-testid={`p13-rollback-${s.atMs}`}
+                      onClick={() => {
+                        if (!window.confirm("回滚将用该快照覆盖当前数据（回滚前也会自动再留快照），确定？")) return;
+                        void backupApi
+                          .rollback(s.name)
+                          .then((rep) => {
+                            setReport(rep);
+                            setToast("已回滚到该快照");
+                            refresh();
+                          })
+                          .catch((e) => setToast(String(e)));
+                      }}
+                    >
+                      回滚
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </>
         ) : null}
-        <p className="placeholder-note" data-testid="p13-obl-note">
-          说明：本页不含存储占用/缓存清理功能。
-        </p>
+
+        {seg === "auto" ? (
+          <>
+            {/* 自动备份（O5A） */}
+            <div className="detail-actions detail-actions--switches">
+              <label className="switch-row" data-testid="p13-auto-enabled">
+                <span>开启自动备份（仅存本机，不上传）</span>
+                <input
+                  type="checkbox"
+                  checked={autoEnabled}
+                  onChange={(e) => setAuto("backup.auto_enabled", e.target.checked ? "1" : "0")}
+                />
+              </label>
+            </div>
+            <div className="form-field">
+              <span className="form-label">保留份数</span>
+              <div className="segmented" data-testid="p13-auto-copies">
+                {["1", "3", "5"].map((v) => (
+                  <button
+                    key={v}
+                    type="button"
+                    className={`segmented__item ${autoCopies === v ? "is-active" : ""}`}
+                    onClick={() => setAuto("backup.auto_copies", v)}
+                  >
+                    {v} 份
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="form-field">
+              <span className="form-label">备份间隔</span>
+              <div className="segmented" data-testid="p13-auto-interval">
+                {[
+                  ["1", "每天"],
+                  ["7", "每周"],
+                  ["30", "每月"],
+                ].map(([v, label]) => (
+                  <button
+                    key={v}
+                    type="button"
+                    className={`segmented__item ${autoInterval === v ? "is-active" : ""}`}
+                    onClick={() => setAuto("backup.auto_interval_days", v)}
+                  >
+                    {label}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </>
+        ) : null}
+
+        {seg === "interop" ? (
+          <>
+            {/* 桌面互通说明（O6A：文案与真实能力一致） */}
+            <div className="notice-card" data-testid="p13-desktop-note">
+              <Icon name="monitor" size={16} />
+              <span>
+                支持导入桌面版絮语的数据目录导出包（人物、记忆、聊天、动态、模型配置；Key 需重填），
+                也支持把手机数据导出为桌面版可读格式。映射与取舍见导出预览，导入前自动快照可回滚。
+              </span>
+              <button type="button" className="ghost-button ghost-button--sm" data-testid="p13-desktop-entry" onClick={() => setDesktopOpen((v) => !v)}>
+                {desktopOpen ? "收起" : "互通操作"}
+              </button>
+            </div>
+            {desktopOpen ? (
+              <div className="detail-actions" data-testid="p13-desktop-actions">
+                <label className="ghost-button" data-testid="p13-desktop-import">
+                  导入桌面版数据（选桌面导出包）
+                  <input
+                    type="file"
+                    accept=".zip,application/zip"
+                    hidden
+                    data-testid="p13-desktop-import-input"
+                    onChange={(e) => {
+                      const f = e.target.files?.[0];
+                      if (f) void onPickDesktopFile(f);
+                      e.target.value = "";
+                    }}
+                  />
+                </label>
+                <button
+                  type="button"
+                  className="ghost-button"
+                  data-testid="p13-desktop-export"
+                  onClick={() => void doDesktopExport()}
+                >
+                  导出为桌面版格式
+                </button>
+              </div>
+            ) : null}
+            <p className="placeholder-note" data-testid="p13-obl-note">
+              说明：本页不含存储占用/缓存清理功能。
+            </p>
+          </>
+        ) : null}
       </div>
 
       {/* 导入预览（O2A：内容构成/来源版本/Key 重填明示） */}

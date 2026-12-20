@@ -16,6 +16,7 @@ import {
   type TestResult,
 } from "../lib/api";
 import { goBack, navigate, type TabKey } from "../lib/router";
+import { clampNumStr } from "../lib/num";
 
 type LoadState = "loading" | "ready" | "error";
 
@@ -389,8 +390,13 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
                 type="number"
                 inputMode="numeric"
                 min={1}
+                max={100000}
                 value={budget.maxOutputTokens}
                 onChange={(e) => setBudget({ ...budget, maxOutputTokens: e.target.value })}
+                onBlur={(e) => {
+                  const v = clampNumStr(e.target.value, 1, 100000);
+                  if (v !== e.target.value) setBudget({ ...budget, maxOutputTokens: v });
+                }}
                 data-testid="p12-budget-max-output"
               />
             </label>
@@ -401,8 +407,13 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
                 type="number"
                 inputMode="numeric"
                 min={1}
+                max={10000000}
                 value={budget.dailyWarnTokens}
                 onChange={(e) => setBudget({ ...budget, dailyWarnTokens: e.target.value })}
+                onBlur={(e) => {
+                  const v = clampNumStr(e.target.value, 1, 10000000);
+                  if (v !== e.target.value) setBudget({ ...budget, dailyWarnTokens: v });
+                }}
                 data-testid="p12-budget-daily-warn"
               />
             </label>
@@ -416,6 +427,10 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
                 max={95}
                 value={budget.compressPct}
                 onChange={(e) => setBudget({ ...budget, compressPct: e.target.value })}
+                onBlur={(e) => {
+                  const v = clampNumStr(e.target.value, 50, 95);
+                  if (v !== e.target.value) setBudget({ ...budget, compressPct: v });
+                }}
                 data-testid="p12-budget-compress"
               />
             </label>
@@ -596,9 +611,14 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
                 type="number"
                 inputMode="numeric"
                 min={1}
+                max={1000000}
                 value={draft.contextWindow}
                 placeholder="例如 131072"
                 onChange={(e) => setDraft({ ...draft, contextWindow: e.target.value })}
+                onBlur={(e) => {
+                  const v = clampNumStr(e.target.value, 1, 1000000);
+                  if (v !== e.target.value) setDraft({ ...draft, contextWindow: v });
+                }}
                 data-testid="p12-input-window"
               />
             </label>
