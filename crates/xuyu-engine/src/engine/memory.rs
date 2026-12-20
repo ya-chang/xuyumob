@@ -841,8 +841,7 @@ pub fn local_summary(texts: &[String]) -> String {
 }
 
 fn update_summaries(sess: &mut SessionMemory, sid: &str, cur: i64) {
-    let _ = cur;
-    if sess.sum.is_empty() || sess.sum.len() > 50 {
+    if sess.sum.len() > 50 {
         return;
     }
     let recent: Vec<RawMessage> = sess.raw.iter().rev().take(RECENT).cloned().collect();
@@ -852,6 +851,38 @@ fn update_summaries(sess: &mut SessionMemory, sid: &str, cur: i64) {
     let recent_text: String = recent.iter().map(|m| m.c.as_str()).collect::<Vec<_>>().join(" ");
     let recent_lines: Vec<String> = recent.iter().map(|m| m.c.clone()).collect();
     let new_part = local_summary(&recent_lines);
+
+    // M5 修复轮 P1-11：local 摘要允许新建——旧实现 sum 为空直接 return，
+    // 摘要永不新建（只能在已有摘要上合并），长聊记忆链从第一步就断。
+    if sess.sum.is_empty() {
+        let trimmed = new_part.trim();
+        if !trimmed.is_empty() {
+            let from = recent.iter().map(|m| m.id).min().unwrap_or(0);
+            sess.sum.push(Entry {
+                c: truncate_chars(trimmed, LOCAL_SUMMARY_MAX_CHARS),
+                cat: String::new(),
+                from,
+                to: cur,
+                src_ids: vec![],
+                seq: sess.sum.len(),
+                ts: now(),
+                w: 1.0,
+                k: 0,
+                tau: TAU_ACTIVE,
+                layer: layer_name(TAU_ACTIVE).to_string(),
+                lr: cur,
+                imp: 5,
+                lu: now(),
+                state: "done".to_string(),
+                method: "local".to_string(),
+                tokens: None,
+            });
+            let i = sess.sum.len() - 1;
+            let c = sess.sum[i].c.clone();
+            idx_add(sess, sid, &format!("sum:{i}"), &c);
+        }
+        return;
+    }
 
     for i in 0..sess.sum.len() {
         if sess.sum[i].state != "done" || sess.sum[i].c.chars().count() >= LOCAL_SUMMARY_MAX_CHARS {
@@ -871,7 +902,19 @@ fn update_summaries(sess: &mut SessionMemory, sid: &str, cur: i64) {
         );
         if combined != sess.sum[i].c {
             sess.sum[i].c = combined.clone();
+            // M5 修复轮 P1-11：合并后推进摘要水位（to/lr/lu），否则差值触发每条消息都命中。
+            sess.sum[i].to = cur;
+            sess.sum[i].lr = cur;
+            sess.sum[i].lu = now();
             idx_add(sess, sid, &format!("sum:{}", i), &combined);
+        }
+    }
+    // M5 修复轮 P1-11：即便本轮无内容合并（全部跳过/合并无变化），也推进最新水位到 cur，
+    // 否则差值触发条件恒成立，每条消息都重复尝试摘要。
+    if let Some(s) = sess.sum.iter_mut().max_by_key(|s| s.to) {
+        if s.to < cur {
+            s.to = cur;
+            s.lr = cur;
         }
     }
 }
@@ -1223,7 +1266,11 @@ fn add_text(sess: &mut SessionMemory, sid: &str, role: &str, content: &str) {
         rebuild_index(sess, sid);
     }
 
-    if cur > 0 && cur % SUMMARY_UPDATE_INTERVAL == 0 {
+    // M5 修复轮 P1-11：轮数口径修正——SUMMARY_UPDATE_INTERVAL 的单位是「轮」（1 轮≈2 条消息），
+    // 旧实现按消息条数取模（实际每半数轮次就触发一次，频率翻倍），且精确取模在失败后过号永不补触发。
+    // 改为「距上次摘要水位的新增消息数 ≥ INTERVAL×2」：失败不推进水位，下次自动重试。
+    let last_summary_to = sess.sum.iter().map(|s| s.to).max().unwrap_or(0);
+    if cur > 0 && cur - last_summary_to >= SUMMARY_UPDATE_INTERVAL * 2 {
         update_summaries(sess, sid, cur);
     }
     let count = sess.raw.len();
@@ -1979,6 +2026,40 @@ mod tests {
             keep.iter().any(|(category, content, _)| category == "喜好" && content == "日出"),
             "正常短捕获应保留：{:?}",
             keep
+        );
+    }
+
+    /// M5 修复轮 P1-11 回归：local 摘要允许新建（sum 为空时旧实现直接 return 永不新建）；
+    /// 摘要按「距水位差值 ≥ INTERVAL×2 消息」触发（旧消息条数取模频率翻倍且失败过号不补），
+    /// 水位推进后不重复触发。
+    #[test]
+    fn local_summary_created_and_watermark_gates_retrigger() {
+        let mut sess = SessionMemory::default();
+        let sid = "s-sum";
+        // 前 50 条消息（< INTERVAL×2=100）不应触发摘要。
+        for i in 0..50 {
+            add_text(&mut sess, sid, "user", &format!("消息{}：今天在写絮语安卓版的测试。", i));
+        }
+        assert!(sess.sum.is_empty(), "水位未到不应触发摘要");
+        // 补到 100+ 条达到 INTERVAL×2：触发，且 sum 为空时应新建摘要。
+        for i in 50..110 {
+            add_text(&mut sess, sid, "user", &format!("消息{}：继续写絮语的回归测试用例。", i));
+        }
+        assert!(!sess.sum.is_empty(), "local 摘要应新建");
+        let to1 = sess.sum.iter().map(|s| s.to).max().unwrap();
+        // 再来少量消息（水位差 < INTERVAL×2）不应再次触发。
+        let n = sess.sum.len();
+        for i in 0..20 {
+            add_text(&mut sess, sid, "user", &format!("补充{}：聊点别的，天气不错。", i));
+        }
+        assert_eq!(sess.sum.len(), n, "水位差不足不应重复触发");
+        // 再补足差值应再次触发并推进水位。
+        for i in 0..110 {
+            add_text(&mut sess, sid, "user", &format!("长聊{}：絮语记忆系统的水位推进测试。", i));
+        }
+        assert!(
+            sess.sum.iter().map(|s| s.to).max().unwrap() > to1,
+            "再次触发后摘要水位应推进"
         );
     }
 }

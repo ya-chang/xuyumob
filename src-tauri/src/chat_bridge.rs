@@ -188,12 +188,61 @@ fn prepare(
     // M5 修复轮 P0-3：重试场景排除原用户消息，避免引擎侧重复注入）
     let rows = list_chat_messages(conn, friend_id, HISTORY_LIMIT, None)
         .map_err(|e| format!("读取历史失败: {e}"))?;
-    let history: Vec<Value> = rows
+    let mut history: Vec<Value> = rows
         .iter()
         .rev()
         .filter(|r| Some(r.id.as_str()) != exclude_message_id)
         .map(|r| json!({ "role": r.role, "content": r.content }))
         .collect();
+
+    // M5 修复轮 P1-9：全局注入预算——按绑定/服务商的 context_window 裁剪历史，
+    // 保「系统与人设 + 最近轮次 + 本条 + 输出预留」，从最旧历史丢起，超限不爆上下文。
+    if let Some(window) = binding.context_window.filter(|w| *w > 0) {
+        const OUTPUT_RESERVE: i64 = 1024;
+        // 小窗口下输出预留按比例收缩（最小 64），避免窗口本身小于预留导致历史全丢。
+        let reserve = OUTPUT_RESERVE.min(window / 4).max(64);
+        let est = |s: &str| -> i64 {
+            let mut cjk = 0i64;
+            let mut other = 0i64;
+            for ch in s.chars() {
+                if ch.is_whitespace() {
+                    continue;
+                }
+                if (ch as u32) >= 0x2e80 {
+                    cjk += 1;
+                } else {
+                    other += 1;
+                }
+            }
+            cjk + (other + 3) / 4
+        };
+        let mut budget = window - reserve;
+        budget -= est(content) as i64;
+        budget -= est(&persona.persona_prompt) as i64;
+        if let Some(o) = &persona.system_prompt_override {
+            budget -= est(o) as i64;
+        }
+        if let Some(q) = quote_content {
+            budget -= est(q) as i64;
+        }
+        let mut kept: Vec<Value> = Vec::new();
+        for m in history.iter().rev() {
+            let cost = est(m.get("content").and_then(|c| c.as_str()).unwrap_or("")) + 4;
+            if budget - cost < 0 {
+                break; // 超限：丢掉更旧的，最近轮次与人设保留
+            }
+            budget -= cost;
+            kept.push(m.clone());
+        }
+        // 保底：至少保留最近一条，对话不被裁成无上下文。
+        if kept.is_empty() {
+            if let Some(last) = history.last() {
+                kept.push(last.clone());
+            }
+        }
+        kept.reverse();
+        history = kept;
+    }
 
     // 世界书触发文本：本条 + 引用 + 最近几条
     let mut trigger_text = content.to_string();
@@ -1466,6 +1515,56 @@ mod tests {
         assert!(reserve_slot(&state, FRIEND), "release 后可重新占位");
     }
 
+    /// M5 修复轮 P1-9 回归：按 context_window 裁剪历史——保人设与最近轮次，超限丢最旧。
+    #[test]
+    fn history_trims_to_context_window() {
+        let temp = tempfile::tempdir().expect("tempdir");
+        let state = seed(temp.path(), "https://api.example.com");
+        {
+            let db = state.db.lock().expect("db");
+            let conn = db.conn();
+            let binding_json = format!(
+                r#"{{"providerId":"{}","model":"mock-model","contextWindow":300}}"#,
+                PROVIDER
+            );
+            xuyu_engine::db::ops::set_friend_model_binding(conn, FRIEND, Some(&binding_json), now_ms())
+                .expect("binding");
+            let conversation_id = ensure_conversation(conn, FRIEND).expect("conv");
+            for i in 0..10 {
+                let content = format!("第{i}条历史内容：") + &"甲".repeat(80);
+                insert_chat_message(
+                    conn,
+                    &NewChatMessage {
+                        id: &format!("h{i}"),
+                        friend_id: FRIEND,
+                        conversation_id: &conversation_id,
+                        role: if i % 2 == 0 { "user" } else { "assistant" },
+                        content: &content,
+                        status: "done",
+                        reply_group_id: None,
+                        usage_input: None,
+                        usage_output: None,
+                        usage_total: None,
+                        usage_source: None,
+                        model: None,
+                        meta: None,
+                        created_at: 1_000 + i as i64,
+                    },
+                )
+                .expect("insert");
+            }
+        }
+        let prepared = prepare(&state, FRIEND, "新消息", None, true, None).expect("prepare");
+        assert!(
+            prepared.params.history.len() < 10,
+            "超窗历史必须裁剪，实际保留 {}",
+            prepared.params.history.len()
+        );
+        assert!(prepared.params.history.len() >= 1, "至少保留最近轮次");
+        let last = prepared.params.history.last().unwrap()["content"].as_str().unwrap();
+        assert!(last.contains('9'), "必须优先保留最近消息，实际最后一条: {last}");
+    }
+
     /// 验收②后半：本地 mock 服务商（SSE 返回 usage）→ 引擎流式 → 落库数值与服务商返回一致。
     #[test]
     fn mock_provider_roundtrip_usage_matches_provider_response() {
@@ -1712,5 +1811,4 @@ mod tests {
         );
     }
 }
-
 

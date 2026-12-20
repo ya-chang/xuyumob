@@ -416,12 +416,14 @@ impl ChatEngine {
 
         // 层 3/4：预算内记忆 + 滚动摘要（fit_budget 已按 600 Token 注入上限裁剪；
         // 相关命中单条 120 字、摘要单条 100 字，命中条目永不裁）。
+        // M5 修复轮 P1-10：记忆是「先记后取」，检索可能命中刚写入的本条消息，
+        // 与消息本体注入形成同句双注入——去重（与本条正文完全相同的记忆不注入）。
         let context = self.memory.get_context(&params.content);
-        if !context.relevant_memories.is_empty() {
+        let relevant = Self::dedupe_relevant(&context.relevant_memories, params.content.trim());
+        if !relevant.is_empty() {
             parts.push(format!(
                 "\n## 相关记忆\n{}",
-                context
-                    .relevant_memories
+                relevant
                     .iter()
                     .map(|item| format!("- {}", item))
                     .collect::<Vec<_>>()
@@ -461,7 +463,13 @@ impl ChatEngine {
             .join("\n")
     }
 
-    fn build_messages(&self, params: &SendParams, system_prompt: &str) -> Vec<Value> {
+    /// M5 修复轮 P1-10：记忆「先记后取」会把本条消息检索回来，与消息本体同句双注入。
+/// 与本条正文完全相同的记忆条目不注入（去重）。
+fn dedupe_relevant<'a>(items: &'a [String], current: &str) -> Vec<&'a String> {
+    items.iter().filter(|m| m.trim() != current).collect()
+}
+
+fn build_messages(&self, params: &SendParams, system_prompt: &str) -> Vec<Value> {
         let mut messages: Vec<Value> = vec![json!({ "role": "system", "content": system_prompt })];
         for message in &params.history {
             let raw_role = message
@@ -487,13 +495,8 @@ impl ChatEngine {
             messages.push(json!({ "role": role, "content": content }));
         }
 
-        // 引用内容除了进 system prompt，还要随用户消息本体进上下文。
-        let user_content = match &params.quote_content {
-            Some(quote) if !quote.trim().is_empty() => {
-                format!("（我引用了这句话：「{}」）\n{}", quote.trim(), params.content)
-            }
-            _ => params.content.clone(),
-        };
+        // M5 修复轮 P1-10：引用只在 system prompt 注入一次（旧实现 system + user 前缀双注入）。
+        let user_content = params.content.clone();
         messages.push(json!({ "role": "user", "content": user_content }));
         messages
     }
@@ -524,15 +527,24 @@ impl ChatEngine {
         let turn = self
             .memory
             .mutate_session(&params.friend_id, |sess| crate::engine::memory::current_turn(sess));
-        if turn <= 0 || turn % SUMMARY_UPDATE_INTERVAL != 0 {
+        // M5 修复轮 P1-11：轮数口径修正（INTERVAL 单位是轮≈2 条消息，旧实现消息条数取模频率翻倍），
+        // 且改为水位差值触发——摘要失败不推进水位，下次自动重试（旧精确取模失败后永不触发）。
+        let last_summary_to = self.memory.mutate_session(&params.friend_id, |sess| {
+            sess.sum.iter().map(|s| s.to).max().unwrap_or(0)
+        });
+        if turn <= 0 || turn - last_summary_to < SUMMARY_UPDATE_INTERVAL * 2 {
             return;
         }
+        // M5 修复轮 P1-11：输入截断——逐条与总量双限，50 条全文无界拼接封顶。
         let recent: Vec<String> = self.memory.mutate_session(&params.friend_id, |sess| {
             sess.raw
                 .iter()
                 .rev()
                 .take(50)
-                .map(|m| format!("{}: {}", m.r, m.c))
+                .map(|m| {
+                    let line = format!("{}: {}", m.r, truncate_chars(&m.c, 120));
+                    truncate_chars(&line, 160)
+                })
                 .collect::<Vec<_>>()
                 .into_iter()
                 .rev()
@@ -541,9 +553,18 @@ impl ChatEngine {
         if recent.is_empty() {
             return;
         }
+        const SUMMARY_INPUT_MAX: usize = 2400;
+        let mut input = String::new();
+        for line in &recent {
+            if input.len() + line.len() > SUMMARY_INPUT_MAX {
+                break;
+            }
+            input.push_str(line);
+            input.push('\n');
+        }
         let prompt = format!(
             "把以下对话压缩成一句连贯的长期摘要（≤100字，只保留事实与约定，不要寒暄）：\n{}",
-            recent.join("\n")
+            input
         );
         let mut request = request_base.clone();
         request.messages = vec![json!({ "role": "user", "content": prompt })];
@@ -835,15 +856,16 @@ mod tests {
     }
 
     #[test]
-    fn quote_content_injected_into_user_message() {
+    fn quote_content_injected_once_via_system_not_user_body() {
+        // M5 修复轮 P1-10 口径变更：引用不再拼进 user 本体（旧实现 system+user 双注入），
+        // 由 system prompt 单次注入；user 本体保持纯净。
         let engine = engine();
         let mut params = base_params();
         params.quote_content = Some("一起去海边看日出".to_string());
-        let messages = engine.build_messages(&params, "system");
+        let messages = engine.build_messages(&params, "system 引用段：一起去海边看日出");
         let last = messages.last().unwrap();
         let text = last.get("content").unwrap().as_str().unwrap();
-        assert!(text.contains("一起去海边看日出"));
-        assert!(text.contains("测试消息"));
+        assert_eq!(text, "测试消息", "user 本体必须保持纯净，引用不重复注入");
     }
 
     #[test]
@@ -917,6 +939,39 @@ mod tests {
         assert_eq!(params.provider.as_deref(), Some("deepseek"));
         assert_eq!(params.max_tokens, 2048);
         assert_eq!(params.summary_mode, "llm");
+    }
+
+    /// M5 修复轮 P1-10 回归：引用只注入一次（system 段），user 本体不带引用前缀；
+    /// 与本条同句的记忆条目去重不注入。
+    #[test]
+    fn quote_injected_once_and_current_message_deduped() {
+        // ① 同句去重
+        let items = vec!["独立记忆条目".to_string(), "今天天气不错".to_string()];
+        let kept = ChatEngine::dedupe_relevant(&items, "今天天气不错");
+        assert_eq!(kept.len(), 1, "与本条同句的记忆必须去重");
+        assert_eq!(kept[0], "独立记忆条目");
+
+        // ② 引用单注入：user 本体纯净、system 含引用
+        let engine = ChatEngine::new(
+            Arc::new(Memory::with_store(InMemoryStore::new())),
+            Arc::new(Emotion::default()),
+        );
+        let payload = serde_json::json!({
+            "content": "今天天气不错",
+            "friendId": "f1",
+            "quoteContent": "被引用的话",
+            "persona": "人设"
+        });
+        let params = SendParams::from_value(&payload, "m1".to_string()).unwrap();
+        let messages = engine.build_messages(&params, "SYSTEM 含引用：被引用的话");
+        let user_msg = messages
+            .iter()
+            .find(|m| m["role"] == "user")
+            .expect("user 消息");
+        let user_text = user_msg["content"].as_str().unwrap();
+        assert_eq!(user_text, "今天天气不错", "user 本体不得再带引用前缀（旧双注入）");
+        let system_text = messages[0]["content"].as_str().unwrap();
+        assert!(system_text.contains("被引用的话"), "引用必须在 system 注入一次");
     }
 
     /// 模型返回空正文必须报错（与桌面 router 一致的保护）。

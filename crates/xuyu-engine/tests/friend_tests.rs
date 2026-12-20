@@ -125,7 +125,9 @@ fn purge_friend_cascades_all_tables() {
     )
     .unwrap();
 
-    assert_eq!(purge_friend(db.conn(), &f.id, now_ms()).unwrap(), 6);
+    // M5 修复轮 P0-7：级联补全 moments（软删）与 memory_raw/lorebook_triggers（硬删）后，
+    // 命中行数 = 6 张软删表 + 1 条世界书关键词关联（硬删）。
+    assert_eq!(purge_friend(db.conn(), &f.id, now_ms()).unwrap(), 7);
     assert!(get_friend_full(db.conn(), &f.id).unwrap().is_none());
     assert!(list_lorebook(db.conn(), &f.id).unwrap().is_empty());
     let remaining: i64 = db
