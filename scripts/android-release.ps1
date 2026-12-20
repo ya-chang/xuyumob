@@ -164,7 +164,9 @@ if (-not $SkipRust) {
 # ---- Gradle 组装 + 校验 ----
 $distDir = Join-Path $RepoRoot 'dist\android'
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
-$expectedCertSha256 = ''
+# ---- 发布门禁（M6U-C）：签名证书指纹必须与台账一致（硬断言，防止换机/换证书静默漂移）----
+# 台账：DN CN=Xuyu Mobile, OU=Xuyu, O=Xuyu, L=Hangzhou, ST=Zhejiang, C=CN
+$expectedCertSha256 = '1316D13FAAC12A78B4F384714134A46ECC79F0BC32458BAD11B7F52AB36C6F98'
 
 foreach ($name in $order) {
     $v = $variants[$name]
@@ -203,25 +205,64 @@ foreach ($name in $order) {
     if ($LASTEXITCODE -ne 0) { throw "apksigner 校验失败（$name）`n$($verifyOut -join "`n")" }
     $verifyOut | Where-Object { $_ -match 'Verified using|Signer #1 certificate (DN|SHA-256)' } | ForEach-Object { "  $_" }
 
+    # ---- 发布门禁（M6U-C）硬断言①：签名指纹与台账比对 ----
+    $certLine = $verifyOut | Where-Object { $_ -match 'Signer #1 certificate SHA-256 digest:' } | Select-Object -First 1
+    $actualSha256 = if ($certLine -match 'digest:\s*([0-9a-fA-F:]+)') { $Matches[1].Replace(':', '').ToUpperInvariant() } else { '' }
+    if ($actualSha256 -ne $expectedCertSha256) {
+        throw "签名证书指纹与台账不一致（$name）：实际 $actualSha256，台账 $expectedCertSha256"
+    }
+    Write-Output "  签名指纹: $actualSha256 ✓（与台账一致）"
+
     $aapt2 = Join-Path $buildTools 'aapt2.exe'
     $badging = & $aapt2 dump badging $outApk 2>&1
     $badging | Where-Object { $_ -match '^package:|^sdkVersion:|^targetSdkVersion:|^uses-permission:|^native-code:' } | ForEach-Object { "  $_" }
     if (-not ($badging -match "versionName='$versionName'")) { throw "APK versionName 与 version.json 不一致（$name）" }
+
+    # ---- 发布门禁（M6U-C）硬断言②：versionCode 与 version.json 一致 ----
+    $vcLine = $badging | Where-Object { $_ -match '^package:' } | Select-Object -First 1
+    if ($vcLine -notmatch "versionCode='$versionCode'") { throw "APK versionCode 与 version.json 不一致（$name）：$vcLine" }
+    Write-Output "  versionCode: $versionCode ✓"
+
+    # ---- 发布门禁（M6U-C）硬断言③：native-code 与 variant 的 ABI 集匹配 ----
+    $expectedAbis = ($variants[$name].abis | ForEach-Object { $abiInfo[$_].jni } | Sort-Object)
+    $nativeLine = ($badging | Where-Object { $_ -match '^native-code:' } | Select-Object -First 1) ?? ''
+    $actualAbis = ([regex]::Matches($nativeLine, "'([^']+)'") | ForEach-Object { $_.Groups[1].Value } | Sort-Object)
+    if (($actualAbis -join ',') -ne ($expectedAbis -join ',')) {
+        throw "APK ABI 与 variant 不匹配（$name）：实际 [$($actualAbis -join ',')]，期望 [$($expectedAbis -join ',')]"
+    }
+    Write-Output "  ABI 集: $($actualAbis -join ',') ✓（与 $name variant 匹配）"
+
     if (-not ($badging -match 'debuggable')) {
         # 非 debuggable 正常
     } else {
         throw "APK 带 debuggable 标记，不是正式发布包（$name）"
     }
 
+    # ---- 发布门禁（M6U-C）硬断言④：16KB 页对齐（Google Play 上架要求；共享库 .so 必须对齐）----
+    $zipalign = Join-Path $buildTools 'zipalign.exe'
+    if (-not (Test-Path $zipalign)) { throw "zipalign 缺失：$zipalign（build-tools 需 ≥35 才支持 -P 16）" }
+    & $zipalign -c -P 16 4 $outApk | Out-Null
+    if ($LASTEXITCODE -ne 0) { throw "APK 未通过 16KB 页对齐校验（zipalign -c -P 16 4）：$outApk" }
+    Write-Output "  16KB 页对齐: zipalign -c -P 16 4 ✓"
+
     # ---- M3 审计〇.0：APK 内前端资源清单校验（白屏根因回归防线）----
+    # ---- 发布门禁（M6U-C）硬断言⑤：前端产物单份进包去重 ----
+    # 说明：assets/index.html + assets/assets/<hash>.js|css 是 vite 相对路径布局（单份），
+    # 不是双份副本；此处断言哈希 bundle 唯一，若出现旧哈希残留副本直接失败。
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = [System.IO.Compression.ZipFile]::OpenRead($outApk)
     try {
         $hasIndex = [bool]($zip.Entries | Where-Object { $_.FullName -eq 'assets/index.html' })
-        $jsCount = @($zip.Entries | Where-Object { $_.FullName -match '^assets/.*\.(js|css)$' }).Count
+        $jsEntries = @($zip.Entries | Where-Object { $_.FullName -match '^assets/.*\.(js|css)$' })
+        $jsCount = $jsEntries.Count
+        $jsNames = $jsEntries | ForEach-Object { Split-Path $_.FullName -Leaf }
+        $dupBundles = $jsNames | Group-Object { ($_ -replace '-[A-Za-z0-9_-]{8}\.', '.') } | Where-Object { $_.Count -gt 1 }
     } finally { $zip.Dispose() }
     if (-not $hasIndex -or $jsCount -lt 1) { throw "APK 缺前端资源（index.html=$hasIndex, js/css=$jsCount），正式包会白屏：$outApk" }
-    Write-Output "  前端资源校验: assets/index.html ✓, js/css 文件 $jsCount 个 ✓"
+    if ($dupBundles) {
+        throw "前端产物存在重复 bundle（旧哈希残留/双份进包）：$(($dupBundles | ForEach-Object { $_.Group -join ' & ' }) -join '；')"
+    }
+    Write-Output "  前端资源校验: assets/index.html ✓, js/css $jsCount 个（单份无重复 bundle）✓"
 
     # ---- 安装冒烟测试（有真机/模拟器连接时自动执行；无设备时跳过并提示）----
     $adb = Join-Path $platformTools 'adb.exe'

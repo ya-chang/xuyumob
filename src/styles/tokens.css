@@ -14,7 +14,11 @@
   --color-surface-3: #e2e5e9;
   --color-text: #1c1c1e;
   --color-text-2: #63666d;
-  --color-text-3: #9a9da4;
+  /* UI 重做轮 M6U-B：三级文字提对比（对 #f2f3f5 背景 4.67:1、白底 5.19:1，满足 ≥4.5:1） */
+  --color-text-3: #6a6d74;
+  /* 兼容别名：social.css 等处使用 secondary/tertiary 命名（M6U-B 补齐，避免无效变量回退） */
+  --color-text-secondary: var(--color-text-2);
+  --color-text-tertiary: var(--color-text-3);
   --color-accent: #2f6fed;
   --color-accent-soft: rgba(47, 111, 237, 0.12);
   --color-on-accent: #ffffff;
@@ -100,7 +104,7 @@
     --color-surface-3: #333338;
     --color-text: #f2f2f4;
     --color-text-2: #a4a6ad;
-    --color-text-3: #74767d;
+    --color-text-3: #84878e;
     --color-accent: #5b8df5;
     --color-accent-soft: rgba(91, 141, 245, 0.18);
     --color-on-accent: #0d1424;
@@ -123,7 +127,8 @@
   --color-surface-3: #333338;
   --color-text: #f2f2f4;
   --color-text-2: #a4a6ad;
-  --color-text-3: #74767d;
+  /* UI 重做轮 M6U-B：深色三级文字提对比（对 #1e1e21 表面 4.62:1、对 #121214 背景 5.20:1） */
+  --color-text-3: #84878e;
   --color-accent: #5b8df5;
   --color-accent-soft: rgba(91, 141, 245, 0.18);
   --color-on-accent: #0d1424;

@@ -1,44 +1,46 @@
-# 絮语 Xuyu · 安卓移动端（M0 地基）
+# 絮语 Xuyu · 安卓移动端
 
 本地优先的 AI 朋友通讯社交 App 的安卓端，Tauri 2 壳 + React 19 移动壳 + 共用 Rust 引擎 crate（`crates/xuyu-engine`，SQLite 数据层与 Keystore 抽象）。
 
-> 当前版本 **1.0.0**（versionCode `1000000`）。当前里程碑为 **M0 地基**：只含工程骨架、数据层、Keystore 桥、签名流水线与基线文档，**不含任何 M1+ 业务功能**。
+> 当前版本 **1.0.0**（versionCode `1000007`，以 `version.json` 为准）。M0~M5 全部交付、M5 修复轮（四轮审计 P0/P1 全量修复）已完成，当前为 **M6 UI 重做轮**：抽屉/表单根因修复、一屏三页与逐页 UI 重做、无障碍 P1 补齐、发布门禁补漏。桌面端仓库独立，本仓库零桌面代码。
 
 ## 目录结构
 
 ```
-index.html / src/            移动壳前端（React 19 + TS + Vite）：四 Tab 壳、11 个二级页占位、原版主题 CSS 变量
-src/assets/icons/            从上传的 lucide-static v1.88.0 图标包抽取的 31 个 SVG（ISC 许可）
-crates/xuyu-engine/          共用 Rust 引擎 crate：SQLite schema v1 + FTS5 + 迁移快照 + 事务 + Keystore 抽象
-src-tauri/                   Tauri 2 壳：命令层（app_info / db_status / keystore_* / log_line / system_insets）
-src-tauri/gen/android/       安卓工程（已定制 Manifest、签名配置、Kotlin Keystore / SystemUi 插件）
+index.html / src/            移动壳前端（React 19 + TS + Vite）：四 Tab 壳、P01–P15 页面、设计变量主题（tokens.css）
+src/components/              统一 UI 组件：Sheet（弹层）、FoldSection（折叠分组）、ShellParts、Icon
+src/pages/                   P01–P15 页面与页面级测试（vitest）
+src/assets/icons/            从上传的 lucide-static v1.88.0 图标包抽取的 SVG（ISC 许可）
+crates/xuyu-engine/          共用 Rust 引擎 crate：SQLite schema + FTS5 + 迁移快照 + 事务 + Keystore 抽象
+src-tauri/                   Tauri 2 壳：命令层（聊天/朋友/备份/插件/更新/系统外观等）
+src-tauri/gen/android/       安卓工程（已定制 Manifest、签名配置、Kotlin Keystore / SystemUi / WebView 插件）
 scripts/
   version.mjs                版本号唯一真源 version.json 的校验 / 同步 / 递增
-  android-release.ps1        正式签名 arm64 + universal 双包构建与校验
+  android-release.ps1        正式签名 arm64 + universal 双包构建与校验（发布门禁硬断言见下）
   patch-android-webview.ps1  修复 WebView viewport / textZoom 缩放
   measure-startup.ps1        真机冷启动（am start -W 3 次中位）与内存实测
-  ui-audit.mjs               无头 Chrome 自动量测 360/390/412dp、触控、滚动保留、键盘态并截图
+  ui-audit*.mjs              无头 Chrome 自动量测三档宽度、触控、滚动保留、键盘态并截图（M2–M5 分轮审计）
+  longchat-audit.mjs         长会话滚动/性能审计
 docs/MOBILE-BASELINE.md      移动端基线台账（体积 / 冷启动 / 内存 / 自动化测试）
-docs/M0-ACCEPTANCE.md        M0 验收八项逐项结果与实测数据
+docs/release/version.json    发布台账（versionCode、下载地址、SHA-256、发布说明）
 docs/evidence/               UI 审计 JSON 与三档宽度/键盘态截图
+dist/android/                构建产物（gitignore，含各里程碑开发报告与双包 APK）
 ```
-
-表情包（`表情.zip`）与提示音（`提示音.mp3`）M0 阶段用不上，已按约定搁置，未引入工程。
 
 ## 版本号机制
 
 `version.json` 是唯一真源：
 
 ```json
-{ "versionName": "1.0.0", "versionCode": 1000000 }
+{ "versionName": "1.0.0", "versionCode": 1000007 }
 ```
 
-- `versionCode` 单调递增，M0 规则为每次发版 `+1`（`1000000 → 1000001`），预留语义公式 `major*1000000 + minor*1000 + patch` 作为下限。
+- `versionCode` 单调递增，语义公式 `major*1000000 + minor*1000 + patch` 作为下限，每次发版 `bump +1`。
 - 常用命令：
 
 ```powershell
 node scripts/version.mjs check              # 校验各配置文件版本一致、minSdk=29
-node scripts/version.mjs bump               # versionCode + 1
+node scripts/version.mjs bump               # versionCode + 1（发版前必跑）
 node scripts/version.mjs bump patch         # 1.0.0 → 1.0.1，versionCode 取 max(旧+1, 语义公式)
 node scripts/version.mjs sync               # 把 version.json 同步进 package.json / tauri.conf.json / Cargo.toml 等
 ```
@@ -49,14 +51,14 @@ node scripts/version.mjs sync               # 把 version.json 同步进 package
 
 ```powershell
 npm install
-npm test                                     # Vitest：路由 + 壳（M0 为 17 passed）
-npm run typecheck
+npm test                                     # Vitest：路由 + 壳 + 页面（当前 51 passed）
+npm run typecheck                            # tsc --noEmit 干净
 npm run build:renderer                       # 前端产物 out/renderer
 
 $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 $env:CARGO_TARGET_DIR = 'D:\moli-cargo-target'
-cargo test -p xuyu-engine                    # 数据层 + Keystore 12 passed
-cargo test -p xuyumob --lib                  # 壳状态层 2 passed
+cargo test -p xuyu-engine                    # 数据层 + Keystore（当前 108 passed）
+cargo test -p xuyumob --lib                  # 壳状态层（当前 21 passed）
 
 # 正式签名双包（arm64 + universal），产物在 dist/android/（需先指定仓库外签名配置）
 $env:XUYU_KEYSTORE_PROPERTIES = '<仓库外 keystore.properties 路径>'
@@ -76,6 +78,17 @@ pwsh -NoProfile -File scripts/measure-startup.ps1
 - **保管要求**：密钥与密码必须做**双备份**（例如两份离线加密介质 / 密码管理器 + 离线介质），且密钥与 `keystore.properties` 分开存放；丢失正式密钥将无法对已上架应用发布更新。禁止提交到任何 Git 仓库、云盘公共链接或聊天工具。
 - `version.json` 是 versionCode 唯一来源；`scripts/android-release.ps1` 每次构建会把 `versionName/versionCode` 写入 `src-tauri/gen/android/app/tauri.properties` 供 Gradle 读取，并在构建后用 `aapt2` 与 `apksigner` 回读校验。
 
+## 发布门禁（打包脚本硬断言）
+
+`scripts/android-release.ps1` 在双包构建后逐包执行以下硬断言，任一失败即中止发布：
+
+1. 签名证书 SHA-256 指纹与台账（`1316D13F…36C6F98`）一致；
+2. APK `versionCode` 与 `version.json` 一致；
+3. `native-code` ABI 集与 variant 匹配（arm64 包仅 `arm64-v8a`；universal 包三 ABI）；
+4. `zipalign -c -P 16 4` 通过（16KB 页对齐）；
+5. 前端产物单份进包（`assets/index.html` + `assets/assets/<hash>.js|css` 为 vite 相对路径布局，非双份；重复 bundle 直接失败）；
+6. `apksigner verify` 通过、非 `debuggable`、`assets/index.html` 存在。
+
 ## 安全边界（M0）
 
 - 前端不直连模型 API / 不直连数据库 / 不接触 Key 明文；API Key 由 Android Keystore 主密钥（AES-256-GCM）加密保存，`keystore_get` 只返回掩码状态（`sk-…abcd`），明文不落盘、不进日志；`providers` 表只存 `key_ref`。
@@ -85,6 +98,5 @@ pwsh -NoProfile -File scripts/measure-startup.ps1
 
 ## 未包含（明确边界）
 
-- 不做任何 M1+ 功能：不接模型、不实现聊天、不做朋友 CRUD 业务、不做插件市场。
-- 未触碰延期清单：群聊、AI 互认、主动消息、动态点赞评论、液态玻璃/Lite 主题、AI 生成人设、云同步/账号、实时语音、端侧大模型、能力插件。
-- 桌面端仓库未改动；共用 crate 改动仅新增本次 M0 所需数据层与 Keystore 抽象，桌面回归结果见 `docs/M0-ACCEPTANCE.md`。
+- 延期清单（M6 排期，不触碰）：群聊、云同步/账号、实时语音、主动消息、动态点赞评论、AI 互认、液态玻璃/Lite 主题、AI 生成人设、端侧大模型、能力插件。
+- 桌面端仓库未改动；本仓库只含安卓移动端。
