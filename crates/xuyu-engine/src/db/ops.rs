@@ -758,7 +758,7 @@ pub fn list_lorebook(conn: &Connection, friend_id: &str) -> Result<Vec<LorebookE
                 enabled, created_at, updated_at
          FROM lorebook_entries
          WHERE friend_id = ?1 AND deleted_at IS NULL
-         ORDER BY order_index ASC",
+         ORDER BY priority DESC, order_index ASC",
     )?;
     let rows = stmt
         .query_map(params![friend_id], |row| {
@@ -788,6 +788,10 @@ pub fn replace_lorebook(
     entries: &[LorebookEntry],
     now: i64,
 ) -> Result<()> {
+    // M5 修复轮 P1-35：事务原子保存——旧全量替换无事务，中途失败=旧条目已软删、
+    // 新条目只插一半（半损）；现整体提交或整体回滚。
+    conn.execute("BEGIN IMMEDIATE", [])?;
+    let result = (|| -> Result<()> {
     conn.execute(
         "UPDATE lorebook_entries SET deleted_at = ?1, updated_at = ?1
          WHERE friend_id = ?2 AND deleted_at IS NULL",
@@ -827,6 +831,17 @@ pub fn replace_lorebook(
                  VALUES (?1, ?2, ?3)",
                 params![kw, e.id, friend_id],
             )?;
+        }
+    }
+    Ok(())
+    })();
+    match result {
+        Ok(()) => {
+            conn.execute("COMMIT", [])?;
+        }
+        Err(e) => {
+            let _ = conn.execute("ROLLBACK", []);
+            return Err(e);
         }
     }
     Ok(())

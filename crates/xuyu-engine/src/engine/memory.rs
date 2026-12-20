@@ -784,6 +784,12 @@ fn clean_captured(raw: &str) -> Option<String> {
     Some(cleaned)
 }
 
+/// M5 修复轮 P1-35：前缀否定检测（丢否定造假记忆）。
+fn prefix_ends_with_negation(prefix: &str) -> bool {
+    const NEG: &[&str] = &["不", "没", "没有", "别", "未", "无", "从未", "不再", "不是", "绝非"];
+    NEG.iter().any(|n| prefix.ends_with(n))
+}
+
 pub fn local_extract(texts: &[String]) -> Vec<(String, String, i32)> {
     let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for text in texts {
@@ -791,6 +797,13 @@ pub fn local_extract(texts: &[String]) -> Vec<(String, String, i32)> {
             for pattern in *patterns {
                 if let Ok(re) = Regex::new(pattern) {
                     for captures in re.captures_iter(text) {
+                        // M5 修复轮 P1-35：否定前置检测——「我不喜欢猫」不得抽成「喜欢猫」。
+                        // 命中片段前缀以否定词结尾则整条丢弃（丢弃优于造假记忆）。
+                        if let Some(m0) = captures.get(0) {
+                            if prefix_ends_with_negation(&text[..m0.start()]) {
+                                continue;
+                            }
+                        }
                         for part in captures.iter().skip(1).flatten() {
                             // 回归修复：分词碎片（如「的颜色」「的，对吧。」）不再进压缩记忆桶
                             if let Some(value) = clean_captured(part.as_str()) {
@@ -1500,12 +1513,15 @@ impl Memory {
             } else {
                 (Vec::new(), None)
             };
+            // M5 修复轮 P1-35：召回去重——同一命中/摘要重复注入浪费预算且干扰回答。
+            let mut seen_text: std::collections::HashSet<String> = std::collections::HashSet::new();
             let relevant: Vec<String> = hits
                 .iter()
                 .map(|hit| {
                     let tag = if hit.kind == "raw" { "原文" } else { "压缩" };
                     format!("[{}·活跃{}] {}", tag, hit.k, hit.content)
                 })
+                .filter(|s| seen_text.insert(s.clone()))
                 .collect();
 
             let mut ranked: Vec<(f64, String)> = session
@@ -1519,7 +1535,11 @@ impl Memory {
                 })
                 .collect();
             ranked.sort_by(|a, b| b.0.total_cmp(&a.0));
-            let summaries: Vec<String> = ranked.into_iter().map(|(_, text)| text).collect();
+            let summaries: Vec<String> = ranked
+                .into_iter()
+                .map(|(_, text)| text)
+                .filter(|s| seen_text.insert(s.clone()))
+                .collect();
 
             let recent: Vec<String> = session
                 .raw

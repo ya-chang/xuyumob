@@ -338,6 +338,13 @@ impl DoubaoState {
                 self.stage = "LISTEN".to_string();
                 self.confirmed = false;
             }
+            // M5 修复轮 P1-35：情绪 label 不重置——旧实现强度衰减到阈值只回 LISTEN，
+            // label 保留旧值，共情提示（按 label 注入）永远沿用上一次情绪。
+            // 衰减至阈值即重置 label/valence 回「未知」基线。
+            if self.intensity < 0.06 {
+                self.label = "未知".to_string();
+                self.valence = 0.0;
+            }
         }
 
         self.generate(content, rec)

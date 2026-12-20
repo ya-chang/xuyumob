@@ -617,9 +617,18 @@ fn build_messages(&self, params: &SendParams, system_prompt: &str) -> Vec<Value>
                 let tokens = summary_usage.as_ref().map(|u| u.total_tokens as i64);
                 self.memory.mutate_session(&id, move |sess| {
                     let cur = crate::engine::memory::current_turn(sess);
-                    let from = sess.raw.first().map(|m| m.id).unwrap_or(0);
-                    let to = sess.raw.last().map(|m| m.id).unwrap_or(0);
-                    let src_ids: Vec<i64> = sess.raw.iter().map(|m| m.id).collect();
+                    // M5 修复轮 P1-35：摘要窗口索引——旧 from/to/src_ids 取整个会话首尾，
+                    // 每次摘要的索引都指向全量（梦境整理按索引取原文时错位）。
+                    let last_sum_to = sess.sum.last().map(|e| e.to).unwrap_or(0);
+                    let window: Vec<i64> = sess
+                        .raw
+                        .iter()
+                        .filter(|m| m.id > last_sum_to)
+                        .map(|m| m.id)
+                        .collect();
+                    let from = window.first().copied().unwrap_or(0);
+                    let to = window.last().copied().unwrap_or(0);
+                    let src_ids = window;
                     let seq = sess.sum.len() + 1;
                     let mut entry = Entry::new_summary(&text, from, to, src_ids, seq, cur);
                     entry.method = "llm".to_string();
@@ -650,6 +659,8 @@ fn build_messages(&self, params: &SendParams, system_prompt: &str) -> Vec<Value>
         let id = params.message_id.clone();
 
         // 1. 规则分析：碰一碰 / 意图预判
+        // M5 修复轮 P1-35：短消息/快捷路径也先记后取——旧碰一碰/模板/Skip 短路不写
+        // 3. 记忆（NMAFC 真实实现）：先记后取（user 已在入口记录，P1-35）。
         if let Some(target) = intent::pat_target(&params.content) {
             let response = intent::pat_reply(&target);
             let chunks = splitter::split(&response);
