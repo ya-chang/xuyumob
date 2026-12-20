@@ -8,7 +8,6 @@ import { compressImage } from "../lib/image";
 import { goBack, navigate, useNav } from "../lib/router";
 import { Avatar } from "./TabPages";
 import { hideBrokenImg } from "../lib/img-fallback";
-import "../styles/social.css";
 
 const DRAFT_KEY = "xuyu.moment.draft";
 
@@ -437,7 +436,7 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
             >
               上一张
             </button>
-            <span style={{ color: "#fff", alignSelf: "center" }}>
+            <span className="moment-preview__counter">
               {preview + 1}/{moment.images.length}
             </span>
             <button

@@ -6,7 +6,6 @@ import { socialApi, type MeProfile } from "../lib/api";
 import { compressImage } from "../lib/image";
 import { forceLeave, goBack, setLeaveGuard, type LeaveIntent } from "../lib/router";
 import { Avatar } from "./TabPages";
-import "../styles/social.css";
 
 /** P04 编辑资料（J5A：独立二级页，名字/头像/签名，本地保存零 Token）。 */
 export function MeEditPage(): ReactElement {

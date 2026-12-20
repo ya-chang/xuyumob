@@ -18,7 +18,6 @@ import {
   type SnapshotItem,
 } from "../lib/api";
 import { goBack, type TabKey } from "../lib/router";
-import "../styles/social.css";
 
 function fmtBytes(n: number): string {
   // UI 重做轮 M6U-B：NaN/负数防御（旧版 NaN 直接渲染成「NaN MB」）

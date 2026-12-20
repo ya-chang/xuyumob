@@ -18,7 +18,6 @@ import {
 } from "../lib/theme";
 import { navHint } from "../lib/nav-hint";
 import { Avatar } from "./TabPages";
-import "../styles/social.css";
 
 export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): ReactElement {
   const [cfg, setCfg] = useState<ThemeConfig>(loadTheme);

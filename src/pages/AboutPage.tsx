@@ -10,7 +10,6 @@ import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
 import { appInfo, logTail, updateApi, type AppInfoView } from "../lib/api";
 import { goBack, type TabKey } from "../lib/router";
-import "../styles/social.css";
 
 const UPDATE_MANIFEST = "https://xuyu.lxi.be/mobile/version.json";
 void UPDATE_MANIFEST; // 清单真源由 Rust update_check 维护（xuyu.lxi.be 镜像 + 仓库 raw 兜底）

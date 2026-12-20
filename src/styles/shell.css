@@ -111,6 +111,9 @@
   background: var(--color-surface-2);
 }
 
+.icon-button:disabled {
+  opacity: 0.45;
+}
 .icon {
   display: inline-flex;
   align-items: center;
@@ -151,30 +154,6 @@
   flex-shrink: 0;
 }
 
-/* ============ 搜索占位框 ============ */
-.search-placeholder {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-height: var(--touch-min);
-  padding: 0 var(--space-3);
-  border-radius: var(--radius-smooth);
-  background: var(--color-surface-2);
-  color: var(--color-text-3);
-  min-width: 0;
-}
-
-.search-placeholder__input {
-  flex: 1 1 auto;
-  min-width: 0;
-  height: var(--touch-min);
-  border: 0;
-  background: transparent;
-  color: var(--color-text);
-  font-size: var(--font-md);
-  outline: none;
-}
-
 .search-placeholder__input::placeholder,
 .text-input::placeholder,
 .composer-placeholder__input::placeholder {
@@ -204,20 +183,23 @@
 .form-field {
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  gap: var(--space-2);
   width: 100%;
-  margin: 12px 0;
+  margin: var(--space-3) 0;
 }
 .form-label {
   font-size: var(--font-sm);
   color: var(--color-text-2);
+}
+.form-field input[type="range"] {
+  height: var(--touch-min);
 }
 /* 裸 textarea 修复：.text-area 与 .text-input 同口径（圆角填充、整宽、占位色一致） */
 .text-area {
   width: 100%;
   min-width: 0;
   min-height: 72px;
-  padding: 10px var(--space-3);
+  padding: var(--space-3) var(--space-3);
   border: 1px solid var(--color-border);
   border-radius: var(--radius-smooth);
   background: var(--color-surface);
@@ -236,25 +218,12 @@
   color: var(--color-text-3);
 }
 
-.keyboard-probe {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
-  padding: var(--space-3);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-  min-width: 0;
-}
-
-.keyboard-probe__label {
-  font-size: var(--font-sm);
-  color: var(--color-text-2);
-}
-
 /* ============ 占位说明 ============ */
 .placeholder-note {
   font-size: var(--font-sm);
-  color: var(--color-text-2);
+  color: var(--color-text-3);
+  text-align: center;
+  padding: var(--space-6);
   overflow-wrap: anywhere;
 }
 
@@ -262,7 +231,7 @@
   font-size: var(--font-xs);
   color: var(--color-text-3);
   text-align: center;
-  padding: var(--space-2) 0;
+  padding: var(--space-4) 0 var(--space-6);
 }
 
 /* ============ 入口行 / 入口列表 ============ */
@@ -415,52 +384,6 @@
   background: var(--color-skeleton);
 }
 
-/* ============ 我的页头部占位 ============ */
-.profile-placeholder {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-3);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
-  min-width: 0;
-}
-
-.profile-placeholder__avatar {
-  flex: none;
-  width: var(--touch-key);
-  height: var(--touch-key);
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  border-radius: var(--radius-smooth);
-  background: var(--color-accent-soft);
-  color: var(--color-accent);
-}
-
-.profile-placeholder__text {
-  flex: 1 1 auto;
-  min-width: 0;
-  display: flex;
-  flex-direction: column;
-}
-
-.profile-placeholder__name {
-  font-size: var(--font-lg);
-  font-weight: var(--font-weight-semibold);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
-.profile-placeholder__sub {
-  font-size: var(--font-xs);
-  color: var(--color-text-2);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 /* ============ 二级页（覆盖层，无底栏） ============ */
 .secondary-page {
   position: absolute;
@@ -523,35 +446,6 @@
 
 .ghost-button:active {
   background: var(--color-surface-2);
-}
-
-/* 聊天占位输入栏：键盘弹起时按 --keyboard-inset 上移避让 */
-.composer-placeholder {
-  flex: none;
-  display: flex;
-  align-items: center;
-  gap: var(--space-1);
-  padding: var(--space-2) var(--space-2) calc(var(--space-2) + max(var(--safe-bottom), var(--keyboard-inset)));
-  border-top: 1px solid var(--color-border);
-  background: var(--color-surface);
-  min-width: 0;
-}
-
-.composer-placeholder__input {
-  flex: 1 1 auto;
-  min-width: 0;
-  height: var(--touch-min);
-  padding: 0 var(--space-3);
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-pill);
-  background: var(--color-surface-2);
-  color: var(--color-text);
-  font-size: var(--font-md);
-  outline: none;
-}
-
-.composer-placeholder__input:focus {
-  border-color: var(--color-accent);
 }
 
 /* ============ 底部导航（只在 一级页 渲染） ============ */
@@ -620,4 +514,11 @@
 .tabbar__dot {
   position: absolute; top: 2px; right: -2px; width: 8px; height: 8px;
   border-radius: 50%; background: var(--color-danger); border: 1.5px solid var(--color-bg);
+}
+
+/* M7 内联样式转类：通用水平行（shadcn Field 横排口径） */
+.inline-row {
+  display: flex;
+  gap: var(--space-2);
+  align-items: center;
 }

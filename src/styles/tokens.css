@@ -27,6 +27,24 @@
   --color-danger: #e5484d;
   --color-overlay: rgba(0, 0, 0, 0.32);
 
+  /* 语义状态色（M7 样式治理：chat.css 散落裸色值收编，深浅两套各自可读） */
+  --color-presence-awake: #34c759;
+  --color-presence-rest: #a8956f;
+  --color-warning-bg: #fff7e6;
+  --color-warning-text: #8a5a00;
+  --color-warning-strong: #b45309;
+  --color-danger-bg: #fee2e2;
+  --color-danger-text: #991b1b;
+  --color-danger-strong: #b91c1c;
+  --color-danger-border: #fca5a5;
+
+  --color-success: #2fae5f;
+  --color-danger-soft: rgba(229, 72, 77, 0.1);
+  --color-warning: #d99a2b;
+  --color-on-strong: #ffffff;
+  --color-scrim: rgba(0, 0, 0, 0.9);
+  --color-scrim-btn: rgba(255, 255, 255, 0.18);
+  --color-knob: #ffffff;
   /* 导航栏（底栏 / 顶栏）独立变量：外观调整时必须同步 */
   --color-tabbar-bg: rgba(255, 255, 255, 0.96);
   --color-tab-active: var(--color-accent);
@@ -51,6 +69,7 @@
   --font-family: system-ui, -apple-system, "PingFang SC", "HarmonyOS Sans SC", "Noto Sans SC",
     "Microsoft YaHei", sans-serif;
   --font-xs: 12px;
+  --font-2xs: 10px;
   --font-sm: 13px;
   --font-md: 15px;
   --font-lg: 16px;
@@ -77,6 +96,8 @@
   --topbar-height-primary: 56px;
   --tabbar-height: 58px;
   --touch-min: 44px;
+  /* M7：封面头像上移叠压量（构图常量，与头像尺寸配套） */
+  --cover-avatar-overlap: 42px;
   --touch-key: 48px;
   --content-max-width: 560px;
 
@@ -87,9 +108,17 @@
   --safe-right: env(safe-area-inset-right, 0px);
   --keyboard-inset: 0px;
 
-  /* ---- 动效 ---- */
+  /* ---- 阴影（M7：阴影只用于浮层与可拖起的表面，扁平干净）---- */
+  --shadow-bubble: 0 1px 2px rgba(0, 0, 0, 0.04);
+  --shadow-sheet: 0 -8px 32px rgba(0, 0, 0, 0.12);
+  --shadow-float: 0 4px 16px rgba(0, 0, 0, 0.1);
+
+  --shadow-control: 0 1px 3px rgba(0, 0, 0, 0.08);
+  --shadow-knob: 0 1px 3px rgba(0, 0, 0, 0.2);
+  /* ---- 动效（M7：150-250ms 统一节奏；--dur-slow 用于抽屉/转场）---- */
   --dur-fast: 120ms;
   --dur-base: 200ms;
+  --dur-slow: 250ms;
   --ease-standard: cubic-bezier(0.2, 0, 0, 1);
 }
 
@@ -115,6 +144,18 @@
     --color-header-bg: rgba(18, 18, 20, 0.96);
     --color-skeleton: #2a2a2f;
     --color-skeleton-soft: #222226;
+    --color-presence-awake: #34c759;
+    --color-presence-rest: #a8956f;
+    --color-warning-bg: #3a2f14;
+    --color-warning-text: #e0b25c;
+    --color-warning-strong: #d99a2b;
+    --color-danger-bg: #43201f;
+    --color-danger-text: #f2b8b5;
+    --color-danger-strong: #f2766f;
+    --color-danger-border: #6b2c2c;
+    --color-success: #3ddc72;
+    --color-danger-soft: rgba(229, 72, 77, 0.18);
+    --color-knob: #ffffff;
   }
 }
 
@@ -139,4 +180,30 @@
   --color-header-bg: rgba(18, 18, 20, 0.96);
   --color-skeleton: #2a2a2f;
   --color-skeleton-soft: #222226;
+    --color-presence-awake: #34c759;
+    --color-presence-rest: #a8956f;
+    --color-warning-bg: #3a2f14;
+    --color-warning-text: #e0b25c;
+    --color-warning-strong: #d99a2b;
+    --color-danger-bg: #43201f;
+    --color-danger-text: #f2b8b5;
+    --color-danger-strong: #f2766f;
+    --color-danger-border: #6b2c2c;
+    --color-success: #3ddc72;
+    --color-danger-soft: rgba(229, 72, 77, 0.18);
+    --color-knob: #ffffff;
+}
+/* 减弱动效（M7）：尊重系统设置，动效直出结果，不留半程动画 */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --dur-fast: 1ms;
+    --dur-base: 1ms;
+    --dur-slow: 1ms;
+  }
+  *,
+  *::before,
+  *::after {
+    animation-duration: 1ms !important;
+    transition-duration: 1ms !important;
+  }
 }

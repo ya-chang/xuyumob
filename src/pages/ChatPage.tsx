@@ -1,6 +1,6 @@
 import { Sheet } from "../components/Sheet";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { ReactElement, ReactNode } from "react";
+import type { ReactElement } from "react";
 import { Icon } from "../components/Icon";
 import { hideBrokenImg } from "../lib/img-fallback";
 import {
@@ -23,80 +23,12 @@ import { goBack, navigate, useNav } from "../lib/router";
 import { takeChatAnchor } from "../lib/nav-hint";
 import { chatBgCssAsync, onChatBgChanged } from "../lib/theme";
 import { isAwake } from "../lib/presence";
-import "../styles/chat.css";
+import { STICKERS } from "../lib/stickers";
+import { fmtTime, renderRich } from "../lib/chat-format";
 
 // ---------------------------------------------------------------------------
 // 小工具
 // ---------------------------------------------------------------------------
-
-const EMOTIONS = [
-  "😀", "😄", "😁", "😊", "🥰", "😍", "😘", "😜", "🤔", "😅",
-  "😭", "😢", "😡", "😱", "🥳", "😴", "🤗", "🤭", "🫠", "😇",
-  "❤️", "💔", "👍", "👎", "✨", "🔥", "🎉", "🌹", "🌙", "☕",
-];
-
-function fmtTime(ms: number): string {
-  const d = new Date(ms);
-  const now = new Date();
-  const sameDay = d.toDateString() === now.toDateString();
-  const hh = String(d.getHours()).padStart(2, "0");
-  const mm = String(d.getMinutes()).padStart(2, "0");
-  if (sameDay) return `${hh}:${mm}`;
-  return `${d.getMonth() + 1}月${d.getDate()}日 ${hh}:${mm}`;
-}
-
-/** 轻量富文本：``` 代码块 / 行内 `code` / **粗体** / 换行（审计⑩ Markdown 轻支持）。 */
-function renderRich(text: string): ReactNode[] {
-  const nodes: ReactNode[] = [];
-  const segments = text.split(/```/);
-  segments.forEach((seg, i) => {
-    if (i % 2 === 1) {
-      nodes.push(
-        <pre className="msg-code" key={`code-${i}`}>
-          <code>{seg.replace(/^\w*\n/, "")}</code>
-        </pre>,
-      );
-      return;
-    }
-    seg.split("\n").forEach((line, j) => {
-      const parts: ReactNode[] = [];
-      let rest = line;
-      let key = 0;
-      while (rest.length > 0) {
-        const m = rest.match(/\*\*([^*]+)\*\*|`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|(https?:\/\/[^\s]+)/);
-        if (!m || m.index == null) {
-          parts.push(rest);
-          break;
-        }
-        if (m.index > 0) parts.push(rest.slice(0, m.index));
-        if (m[1] != null) parts.push(<strong key={key++}>{m[1]}</strong>);
-        else if (m[2] != null) parts.push(<code className="msg-inline-code" key={key++}>{m[2]}</code>);
-        else if (m[4] != null) {
-          // 审计⑧（M3）：Markdown 链接渲染为可点链接
-          parts.push(
-            <a className="msg-link" href={m[4]} target="_blank" rel="noreferrer" key={key++} data-testid="msg-link">
-              {m[3]}
-            </a>,
-          );
-        } else {
-          parts.push(
-            <a className="msg-link" href={m[5]} target="_blank" rel="noreferrer" key={key++} data-testid="msg-link">
-              {m[5]}
-            </a>,
-          );
-        }
-        rest = rest.slice(m.index + m[0].length);
-      }
-      nodes.push(
-        <span className="msg-line" key={`t-${i}-${j}`}>
-          {parts}
-          {j < seg.split("\n").length - 1 ? <br /> : null}
-        </span>,
-      );
-    });
-  });
-  return nodes;
-}
 
 function speak(text: string, rate = 1): boolean {
   try {
@@ -1150,14 +1082,16 @@ export function ChatPage({
 
       {panel === "emoji" ? (
         <div className="chat-emoji-panel" data-testid="emoji-panel">
-          {EMOTIONS.map((e) => (
+          {/* M7 表情包（用户素材「表情.zip」60 个 GIF）：点击把对应 Unicode 字符插入输入框 */}
+          {STICKERS.map((s) => (
             <button
               type="button"
-              key={e}
+              key={s.char}
               className="chat-emoji-panel__item"
-              onClick={() => setInputPersist(input + e)}
+              aria-label={`插入表情 ${s.name}`}
+              onClick={() => setInputPersist(input + s.char)}
             >
-              {e}
+              <img src={s.url} alt="" width={32} height={32} loading="lazy" decoding="async" onError={hideBrokenImg} />
             </button>
           ))}
           {/* P11 表情包（安装后在此真实可用）：点击直接发送为表情消息 */}

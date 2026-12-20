@@ -15,7 +15,6 @@ import {
 import { navigate, useNav, type TabKey } from "../lib/router";
 import { navHint } from "../lib/nav-hint";
 import { isAwake } from "../lib/presence";
-import "../styles/social.css";
 
 // ---------------------------------------------------------------------------
 // 共用小组件

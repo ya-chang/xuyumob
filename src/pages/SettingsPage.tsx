@@ -9,7 +9,6 @@ import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
 import { SETTING_KEYS, api, appApi, playNotifySound } from "../lib/api";
 import { goBack, navigate, type TabKey } from "../lib/router";
-import "../styles/social.css";
 
 function fmtToggle(v: string | null, def: boolean): boolean {
   if (v == null) return def;
@@ -227,7 +226,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
         </div>
         <div className="form-field">
           <span className="form-label">免打扰时段（到点不响提示音；单朋友「免打扰」只压该朋友的未读角标）</span>
-          <div style={{ display: "flex", gap: 8, alignItems: "center" }}>
+          <div className="inline-row">
             <input
               className="text-input"
               type="time"

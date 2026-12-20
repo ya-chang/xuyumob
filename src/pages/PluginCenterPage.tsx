@@ -13,7 +13,6 @@ import {
 import { goBack, type TabKey } from "../lib/router";
 import { applyTheme, loadTheme, saveTheme } from "../lib/theme";
 import { hideBrokenImg } from "../lib/img-fallback";
-import "../styles/social.css";
 
 /** 官方市场 registry 三源降级（强制 https）：官网主源 → CDN 备源 → GitHub Release 备源。 */
 const REGISTRY_SOURCES = [
@@ -541,7 +540,8 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                 src={detail.previewUrl}
                 alt={`${detail.name} 预览`}
                 data-testid="p11-detail-preview"
-                style={{ width: "100%", borderRadius: 12, margin: "8px 0" }} onError={hideBrokenImg}
+                className="plugin-detail__preview"
+                onError={hideBrokenImg}
               />
             ) : null}
             {detail.kind === "prompt" ? (
