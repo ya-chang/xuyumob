@@ -1,4 +1,4 @@
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import { TabBar } from "./components/TabBar";
 import { useKeyboardWatcher } from "./hooks/useKeyboardWatcher";
 import { api, backupApi } from "./lib/api";
@@ -10,6 +10,15 @@ import { TAB_CONTENT } from "./pages/TabPages";
 export default function App() {
   useKeyboardWatcher();
   const { route, activeTab } = useNav();
+
+  // M5 修复轮 P1-18：懒挂载——启动只挂载当前 Tab，其余首次进入后保持挂载
+  // （旧启动四 Tab 全挂载，首屏做四个页面的初始化；挂载后保留滚动位置语义不变）。
+  const [visited, setVisited] = useState<Record<string, boolean>>({});
+  useEffect(() => {
+    if (route.kind === "tab") {
+      setVisited((v) => (v[route.tab] ? v : { ...v, [route.tab]: true }));
+    }
+  }, [route]);
 
   useEffect(() => {
     // P10：冷启动恢复主题（设计变量即时生效、持久化不丢）
@@ -49,6 +58,8 @@ export default function App() {
         {TABS.map((tab) => {
           const isActive = route.kind === "tab" && route.tab === tab.key;
           const Content = TAB_CONTENT[tab.key];
+          // M5 修复轮 P1-18：懒挂载——未访问过的 Tab 不渲染（首次进入后保持挂载）。
+          const mounted = isActive || visited[tab.key] === true;
           return (
             <section
               key={tab.key}
@@ -59,7 +70,7 @@ export default function App() {
               // 非激活 Tab 保持挂载（保留滚动位置），用 inert 隔离交互与无障碍树
               inert={isActive ? undefined : true}
             >
-              <Content />
+              {mounted ? <Content /> : null}
             </section>
           );
         })}

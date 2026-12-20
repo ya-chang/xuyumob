@@ -150,31 +150,34 @@ describe("移动壳骨架（M0）", () => {
     expect(screen.getByTestId("tab-messages")).toHaveAttribute("aria-current", "page");
   });
 
-  it("四个 Tab 页面始终挂载，切换时非激活面板不可见但保留实例与滚动位置", () => {
+  it("四 Tab 懒挂载：未访问不渲染，首次进入后保持挂载并保留滚动位置", () => {
     boot();
     const panels = ["messages", "contacts", "moments", "me"].map((key) =>
       document.querySelector(`.tab-panel[data-tab="${key}"]`) as HTMLElement,
     );
     for (const p of panels) expect(p).not.toBeNull();
+    // M5 修复轮 P1-18：启动只挂载当前 Tab（旧四 Tab 全挂载，首屏做四个页面初始化）
+    expect(panels[0].querySelector("h1")).not.toBeNull();
+    expect(panels[1].querySelector("h1")).toBeNull();
 
     const scroll = screen.getByTestId("scroll-messages");
     scroll.scrollTop = 420;
     expect(scroll.scrollTop).toBe(420);
 
     fireEvent.click(screen.getByTestId("tab-contacts"));
-    expect(screen.queryByTestId("tabbar")).toBeInTheDocument();
     expect(screen.getByRole("heading", { level: 1, name: "通讯录" })).toBeInTheDocument();
     expect(panels[0].dataset.active).toBe("false");
-    expect(panels[0].getAttribute("aria-hidden")).toBe("true");
     expect(panels[1].dataset.active).toBe("true");
+    // 首次进入后保持挂载
+    expect(panels[1].querySelector("h1")).not.toBeNull();
 
     fireEvent.click(screen.getByTestId("tab-messages"));
     // 同一 DOM 节点（未卸载重建），scrollTop 保持
     expect(document.querySelector('.tab-panel[data-tab="messages"]')).toBe(panels[0]);
     expect(screen.getByTestId("scroll-messages")).toBe(scroll);
     expect(scroll.scrollTop).toBe(420);
-    // 四个面板都还在 DOM 里，但只有激活面板在无障碍树中可见（每页只有一个标题）
-    expect(document.querySelectorAll("h1")).toHaveLength(4);
+    // 已访问的两个面板保留内容，未访问的 moments/me 不渲染（每页只有一个可见标题）
+    expect(document.querySelectorAll("h1")).toHaveLength(2);
     expect(screen.getAllByRole("heading", { level: 1 })).toHaveLength(1);
     expect(panels.filter((p) => p.getAttribute("aria-hidden") !== "true")).toHaveLength(1);
   });
@@ -277,6 +280,8 @@ describe("移动壳骨架（M0）", () => {
       (id) => screen.getByTestId(id).querySelector(".tabbar__label")?.textContent,
     );
     expect(labels).toEqual(["消息", "通讯录", "动态", "我的"]);
+    // M5 修复轮 P1-18：懒挂载——先切到「我的」再断言其内容
+    fireEvent.click(screen.getByTestId("tab-me"));
     const meScroll = screen.getByTestId("scroll-me");
     expect(meScroll.textContent).toContain("主题外观");
     expect(meScroll.textContent).toContain("插件中心");

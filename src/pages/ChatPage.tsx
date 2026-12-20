@@ -343,6 +343,8 @@ export function ChatPage({
   const [input, setInput] = useState("");
   const [quote, setQuote] = useState<string | null>(null);
   const [panel, setPanel] = useState<"none" | "emoji" | "attach">("none");
+  // M5 修复轮 P1-18：表情包按需加载标记（首次打开面板时才读取）。
+  const [emojiLoaded, setEmojiLoaded] = useState(false);
   // P11 插件：提示词包 chips（生效范围明示）与表情包分组（P05 真实可用）
   const [packPrompts, setPackPrompts] = useState<Array<{ packName: string; scope: string; label: string; text: string }>>([]);
   const [packEmojis, setPackEmojis] = useState<Array<{ packName: string; items: Array<[string, string]> }>>([]);
@@ -481,6 +483,20 @@ export function ChatPage({
           }
         }
         setPackPrompts(prompts);
+      } catch {
+        // 插件读取失败不阻塞聊天
+      }
+    })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [friendId]);
+
+  // M5 修复轮 P1-18：表情包 base64 按需加载——打开表情面板时才读取
+  // （旧进聊天页即预载全部表情 data URL，拖慢聊天打开）。
+  useEffect(() => {
+    if (panel !== "emoji" || emojiLoaded) return;
+    void (async () => {
+      try {
+        const packs = await pluginApi.list();
         const emojis: typeof packEmojis = [];
         for (const p of packs.filter((x) => x.kind === "emoji" && x.enabled)) {
           const items = await pluginApi.emojiImages(p.id).catch(() => [] as Array<[string, string]>);
@@ -489,10 +505,12 @@ export function ChatPage({
         setPackEmojis(emojis);
       } catch {
         // 插件读取失败不阻塞聊天
+      } finally {
+        setEmojiLoaded(true);
       }
     })();
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [friendId]);
+  }, [panel, emojiLoaded]);
 
   // ---- 流式事件（分条打字节奏：index/total 逐条呈现） ----
   useEffect(() => {

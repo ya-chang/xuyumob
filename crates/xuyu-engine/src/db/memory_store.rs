@@ -160,67 +160,176 @@ impl SqliteMemoryStore {
         let mut db = self.db.lock().expect("db mutex poisoned");
         let now = now_ms();
         db.with_transaction(|tx| {
-            tx.execute("DELETE FROM memories WHERE friend_id = ?1", params![friend_id])?;
-            for entry in &sess.mem {
-                tx.execute(
-                    "INSERT INTO memories (id, friend_id, content, layer, weight, importance, last_turn, source_message_ids, created_at, updated_at, category, use_count, last_used)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
-                    params![
-                        uuid_v4(),
-                        friend_id,
-                        entry.c,
-                        entry.tau as i64,
-                        entry.w,
-                        entry.imp as f64,
-                        entry.lr,
-                        serde_json::to_string(&entry.src_ids).unwrap_or_else(|_| "[]".to_string()),
-                        entry.ts,
-                        now,
-                        entry.cat,
-                        entry.k as i64,
-                        entry.lu,
-                    ],
+            // M5 修复轮 P1-17：增量同步——旧实现每轮 DELETE 全表重插全部条目（写放大，
+            // 长聊记忆越大越慢）。按内容匹配：仅插入新增、删除消失、元数据变化才 UPDATE。
+            let mut existing_mem: std::collections::HashMap<
+                String,
+                (String, f64, f64, i64, i64, i64, i64),
+            > = std::collections::HashMap::new();
+            {
+                let mut stmt = tx.prepare(
+                    "SELECT id, content, weight, importance, last_turn, use_count, last_used, layer
+                     FROM memories WHERE friend_id = ?1",
                 )?;
+                let rows = stmt.query_map(params![friend_id], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, f64>(2)?,
+                        row.get::<_, f64>(3)?,
+                        row.get::<_, i64>(4)?,
+                        row.get::<_, i64>(5)?,
+                        row.get::<_, i64>(6)?,
+                        row.get::<_, i64>(7)?,
+                    ))
+                })?;
+                for row in rows {
+                    let (id, content, w, imp, lr, k, lu, tau) = row?;
+                    existing_mem.insert(content, (id, w, imp, lr, k, lu, tau));
+                }
+            }
+            let keep_mem: std::collections::HashSet<String> =
+                sess.mem.iter().map(|e| e.c.clone()).collect();
+            for entry in &sess.mem {
+                match existing_mem.get(&entry.c) {
+                    Some((id, w, imp, lr, k, lu, tau)) => {
+                        let changed = *w != entry.w
+                            || *imp != entry.imp as f64
+                            || *lr != entry.lr
+                            || *k != entry.k as i64
+                            || *lu != entry.lu
+                            || *tau != entry.tau as i64;
+                        if changed {
+                            tx.execute(
+                                "UPDATE memories SET weight = ?1, importance = ?2, last_turn = ?3,
+                                        use_count = ?4, last_used = ?5, layer = ?6, updated_at = ?7
+                                 WHERE id = ?8",
+                                params![
+                                    entry.w,
+                                    entry.imp as f64,
+                                    entry.lr,
+                                    entry.k as i64,
+                                    entry.lu,
+                                    entry.tau as i64,
+                                    now,
+                                    id
+                                ],
+                            )?;
+                        }
+                    }
+                    None => {
+                        tx.execute(
+                            "INSERT INTO memories (id, friend_id, content, layer, weight, importance, last_turn, source_message_ids, created_at, updated_at, category, use_count, last_used)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                            params![
+                                uuid_v4(),
+                                friend_id,
+                                entry.c,
+                                entry.tau as i64,
+                                entry.w,
+                                entry.imp as f64,
+                                entry.lr,
+                                serde_json::to_string(&entry.src_ids).unwrap_or_else(|_| "[]".to_string()),
+                                entry.ts,
+                                now,
+                                entry.cat,
+                                entry.k as i64,
+                                entry.lu,
+                            ],
+                        )?;
+                    }
+                }
+            }
+            for (content, (id, ..)) in &existing_mem {
+                if !keep_mem.contains(content) {
+                    tx.execute("DELETE FROM memories WHERE id = ?1", params![id])?;
+                }
             }
 
-            tx.execute("DELETE FROM summaries WHERE friend_id = ?1", params![friend_id])?;
+            // M5 修复轮 P1-17：摘要同样增量同步（旧每轮 DELETE 全表重插）。
             // M5 修复轮 P0 新增：summaries.conversation_id NOT NULL，旧 INSERT 缺列
             // 导致摘要保存必失败（save 静默吞错→摘要从不落库）。取朋友当前会话补上。
             let conversation_id =
                 crate::db::chat_ops::ensure_conversation(tx, friend_id)?;
-            for entry in &sess.sum {
-                tx.execute(
-                    "INSERT INTO summaries (id, friend_id, conversation_id, content, method, range_start_turn, range_end_turn, token_count, created_at, updated_at,
-                                            seq, src_ids, weight, use_count, layer, last_turn, last_used, importance, state)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
-                    params![
-                        uuid_v4(),
-                        friend_id,
-                        conversation_id,
-                        entry.c,
-                        if entry.method.is_empty() { "local" } else { entry.method.as_str() },
-                        entry.from,
-                        entry.to,
-                        // M2 审计⑥：llm 摘要只认真实 usage（未返回 → NULL 落库不估算）；
-                        // 本地抽取摘要无 API 调用，保留粗略估算作为参考值。
-                        if entry.method == "llm" {
-                            entry.tokens
-                        } else {
-                            entry.tokens.or(Some(Self::est_tokens(&entry.c)))
-                        },
-                        entry.ts,
-                        now,
-                        entry.seq as i64,
-                        serde_json::to_string(&entry.src_ids).unwrap_or_else(|_| "[]".to_string()),
-                        entry.w,
-                        entry.k as i64,
-                        entry.tau as i64,
-                        entry.lr,
-                        entry.lu,
-                        entry.imp as f64,
-                        entry.state,
-                    ],
+            let mut existing_sum: std::collections::HashMap<String, (String, f64, i64, i64, String)> =
+                std::collections::HashMap::new();
+            {
+                let mut stmt = tx.prepare(
+                    "SELECT id, content, weight, last_turn, last_used, state
+                     FROM summaries WHERE friend_id = ?1",
                 )?;
+                let rows = stmt.query_map(params![friend_id], |row| {
+                    Ok((
+                        row.get::<_, String>(0)?,
+                        row.get::<_, String>(1)?,
+                        row.get::<_, f64>(2)?,
+                        row.get::<_, i64>(3)?,
+                        row.get::<_, i64>(4)?,
+                        row.get::<_, String>(5)?,
+                    ))
+                })?;
+                for row in rows {
+                    let (id, content, w, lr, lu, state) = row?;
+                    existing_sum.insert(content, (id, w, lr, lu, state));
+                }
+            }
+            let keep_sum: std::collections::HashSet<String> =
+                sess.sum.iter().map(|e| e.c.clone()).collect();
+            for entry in &sess.sum {
+                let method = if entry.method.is_empty() { "local" } else { entry.method.as_str() };
+                let token_count = if entry.method == "llm" {
+                    entry.tokens
+                } else {
+                    entry.tokens.or(Some(Self::est_tokens(&entry.c)))
+                };
+                match existing_sum.get(&entry.c) {
+                    Some((id, w, lr, lu, state)) => {
+                        let changed = *w != entry.w
+                            || *lr != entry.lr
+                            || *lu != entry.lu
+                            || *state != entry.state;
+                        if changed {
+                            tx.execute(
+                                "UPDATE summaries SET weight = ?1, last_turn = ?2, last_used = ?3,
+                                        state = ?4, updated_at = ?5 WHERE id = ?6",
+                                params![entry.w, entry.lr, entry.lu, entry.state, now, id],
+                            )?;
+                        }
+                    }
+                    None => {
+                        tx.execute(
+                            "INSERT INTO summaries (id, friend_id, conversation_id, content, method, range_start_turn, range_end_turn, token_count, created_at, updated_at,
+                                                    seq, src_ids, weight, use_count, layer, last_turn, last_used, importance, state)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+                            params![
+                                uuid_v4(),
+                                friend_id,
+                                conversation_id,
+                                entry.c,
+                                method,
+                                entry.from,
+                                entry.to,
+                                token_count,
+                                entry.ts,
+                                now,
+                                entry.seq as i64,
+                                serde_json::to_string(&entry.src_ids).unwrap_or_else(|_| "[]".to_string()),
+                                entry.w,
+                                entry.k as i64,
+                                entry.tau as i64,
+                                entry.lr,
+                                entry.lu,
+                                entry.imp as f64,
+                                entry.state,
+                            ],
+                        )?;
+                    }
+                }
+            }
+            for (content, (id, ..)) in &existing_sum {
+                if !keep_sum.contains(content) {
+                    tx.execute("DELETE FROM summaries WHERE id = ?1", params![id])?;
+                }
             }
 
             let raw_json = serde_json::to_string(&sess.raw).unwrap_or_else(|_| "[]".to_string());
