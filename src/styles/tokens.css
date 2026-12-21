@@ -1,87 +1,66 @@
-/*
- * 絮语移动端 · 原版主题设计变量（唯一主题）
- * 规则：所有页面样式只引用变量，禁止写死颜色 / 圆角 / 字号 / 间距；
- * 后续主题包（P10/M3）只需覆盖这些变量即可整体换肤，导航栏同步跟随。
- */
+/* ========================================================================
+   絮语 Xuyu · M8 前端重构轮 · 设计 Token（源：交接包 06-定版Demo.html :root 全量复刻）
+   ======================================================================== */
+
 :root {
-  color-scheme: light;
+  /* 基础表面 */
+  --bg: #f2f3f5;
+  --surface: #ffffff;
+  --surface-2: #f7f8fa;
+  --glass: rgba(255, 255, 255, 0.86);
+  --surface-3: #eef0f3;
 
-  /* ---- 颜色（原版：灰白克制、单一强调色）---- */
-  --color-bg: #f2f3f5;
-  --color-bg-elevated: #ffffff;
-  --color-surface: #ffffff;
-  --color-surface-2: #eceef1;
-  --color-surface-3: #e2e5e9;
-  --color-text: #1c1c1e;
-  --color-text-2: #63666d;
-  /* UI 重做轮 M6U-B：三级文字提对比（对 #f2f3f5 背景 4.67:1、白底 5.19:1，满足 ≥4.5:1） */
-  --color-text-3: #6a6d74;
-  /* 兼容别名：social.css 等处使用 secondary/tertiary 命名（M6U-B 补齐，避免无效变量回退） */
-  --color-text-secondary: var(--color-text-2);
-  --color-text-tertiary: var(--color-text-3);
-  --color-accent: #2f6fed;
-  --color-accent-soft: rgba(47, 111, 237, 0.12);
-  --color-on-accent: #ffffff;
-  --color-border: rgba(60, 60, 67, 0.14);
-  --color-border-strong: rgba(60, 60, 67, 0.24);
-  --color-danger: #e5484d;
-  --color-overlay: rgba(0, 0, 0, 0.32);
+  /* 文本 */
+  --text: #1c1c1e;
+  --text-2: #63666d;
+  --text-3: #8e9197;
+  --text-4: #b6b9be;
+  --on-accent: #ffffff;
+  --text-hairline: rgba(0, 0, 0, 0.08);
 
-  /* 语义状态色（M7 样式治理：chat.css 散落裸色值收编，深浅两套各自可读） */
-  --color-presence-awake: #34c759;
-  --color-presence-rest: #a8956f;
-  --color-warning-bg: #fff7e6;
-  --color-warning-text: #8a5a00;
-  --color-warning-strong: #b45309;
-  --color-danger-bg: #fee2e2;
-  --color-danger-text: #991b1b;
-  --color-danger-strong: #b91c1c;
-  --color-danger-border: #fca5a5;
+  /* 边框 */
+  --hairline: rgba(0, 0, 0, 0.08);
+  --hairline-strong: rgba(0, 0, 0, 0.14);
 
-  --color-success: #2fae5f;
-  --color-danger-soft: rgba(229, 72, 77, 0.1);
-  --color-warning: #d99a2b;
-  --color-on-strong: #ffffff;
-  --color-scrim: rgba(0, 0, 0, 0.9);
-  --color-scrim-btn: rgba(255, 255, 255, 0.18);
-  --color-knob: #ffffff;
-  /* 导航栏（底栏 / 顶栏）独立变量：外观调整时必须同步 */
-  --color-tabbar-bg: rgba(255, 255, 255, 0.96);
-  --color-tab-active: var(--color-accent);
-  --color-tab-inactive: #8b8e95;
-  --color-header-bg: rgba(242, 243, 245, 0.96);
+  /* 品牌 */
+  --accent: #2f6fed;
+  --accent-soft: rgba(47, 111, 237, 0.11);
+  --accent-2: #6d5cff;
+  --accent-2-soft: rgba(109, 92, 255, 0.12);
 
-  /* 占位骨架 */
-  --color-skeleton: #e3e6ea;
-  --color-skeleton-soft: #eef0f2;
+  /* 状态 */
+  --ok: #34c759;
+  --ok-soft: rgba(52, 199, 89, 0.14);
+  --ok-hairline: rgba(52, 199, 89, 0.35);
+  --idle: #9aa0a6;
+  --idle-soft: rgba(154, 160, 166, 0.16);
+  --idle-hairline: rgba(154, 160, 166, 0.32);
+  --warning: #d99a2b;
+  --warning-soft: rgba(217, 154, 43, 0.13);
+  --danger: #e5484d;
+  --danger-soft: rgba(229, 72, 77, 0.13);
+  --danger-hairline: rgba(229, 72, 77, 0.35);
 
-  /* ---- 圆角 ---- */
-  --radius-xs: 6px;
-  --radius-sm: 10px;
-  --radius-md: 14px;
+  /* 气泡 */
+  --bubble-me: #c7e2c9;
+  --bubble-me-text: #1c1c1e;
+  --bubble-them: #ffffff;
+  --bubble-them-text: #1c1c1e;
+
+  /* 遮罩与玻璃 */
+  --glass-blur: 18px;
+  --glass-strong: rgba(255, 255, 255, 0.93);
+  --glass-border: rgba(255, 255, 255, 0.5);
+  --mask: rgba(12, 13, 15, 0.45);
+
+  /* 布局 */
+  --radius-xs: 8px;
+  --radius-sm: 12px;
+  --radius-md: 16px;
   --radius-lg: 20px;
+  --radius-xl: 24px;
+  --radius-2xl: 28px;
   --radius-pill: 999px;
-  /* 圆滑程度（对应 P10 滑杆，全局含导航栏与搜索框） */
-  --radius-smooth: 14px;
-  --radius-tabbar: 0px;
-
-  /* ---- 字体与字号（M5 字阶：大标题 28 / 页标题 20 / 正文 15-16 / 次要 13 / 说明 12）---- */
-  --font-family: system-ui, -apple-system, "PingFang SC", "HarmonyOS Sans SC", "Noto Sans SC",
-    "Microsoft YaHei", sans-serif;
-  --font-xs: 12px;
-  --font-2xs: 10px;
-  --font-sm: 13px;
-  --font-md: 15px;
-  --font-lg: 16px;
-  --font-title: 20px;
-  --font-xl: 28px;
-  --font-weight-regular: 400;
-  --font-weight-medium: 500;
-  --font-weight-semibold: 600;
-  --font-weight-bold: 700;
-  --line-height-base: 1.45;
-
-  /* ---- 间距刻度 ---- */
   --space-1: 4px;
   --space-2: 8px;
   --space-3: 12px;
@@ -89,121 +68,136 @@
   --space-5: 20px;
   --space-6: 24px;
   --space-8: 32px;
-  --page-padding: 16px;
 
-  /* ---- 尺寸 ---- */
-  --topbar-height: 52px;
-  --topbar-height-primary: 56px;
-  --tabbar-height: 58px;
-  --touch-min: 44px;
-  /* M7：封面头像上移叠压量（构图常量，与头像尺寸配套） */
-  --cover-avatar-overlap: 42px;
-  --touch-key: 48px;
-  --content-max-width: 560px;
+  /* 字号 */
+  --font-2xs: 10px;
+  --font-xs: 11px;
+  --font-sm: 12px;
+  --font-base: 13px;
+  --font-md: 14px;
+  --font-lg: 15px;
+  --font-xl: 17px;
+  --font-title: 20px;
 
-  /* ---- 安全区（刘海 / 挖孔 / 手势条）---- */
+  /* 动效 */
+  --dur-fast: 120ms;
+  --dur: 200ms;
+  --dur-slow: 250ms;
+  --ease: cubic-bezier(0.33, 1, 0.68, 1);
+  --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+
+  /* 阴影 */
+  --shadow-float: 0 8px 24px rgba(0, 0, 0, 0.12), 0 2px 6px rgba(0, 0, 0, 0.08);
+  --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.18), 0 4px 12px rgba(0, 0, 0, 0.08);
+
+  /* 布局常量 */
+  --topbar-h: 56px;
+  --tabbar-h: 56px;
+  --composer-min: 56px;
+  --page-pad: 16px;
+  --radius-bubble-in: 18px;
+  --radius-bubble-out: 18px;
+  --bubble-radius: 18px;
+  --bubble-radius-me: 18px;
+
+  /* 安全区 */
   --safe-top: env(safe-area-inset-top, 0px);
   --safe-bottom: env(safe-area-inset-bottom, 0px);
   --safe-left: env(safe-area-inset-left, 0px);
   --safe-right: env(safe-area-inset-right, 0px);
   --keyboard-inset: 0px;
+  --tabbar-inset: var(--tabbar-h);
 
-  /* ---- 阴影（M7：阴影只用于浮层与可拖起的表面，扁平干净）---- */
-  --shadow-bubble: 0 1px 2px rgba(0, 0, 0, 0.04);
-  --shadow-sheet: 0 -8px 32px rgba(0, 0, 0, 0.12);
-  --shadow-float: 0 4px 16px rgba(0, 0, 0, 0.1);
+  /* 触控 */
+  --touch-min: 44px;
 
-  --shadow-control: 0 1px 3px rgba(0, 0, 0, 0.08);
-  --shadow-knob: 0 1px 3px rgba(0, 0, 0, 0.2);
-  /* ---- 动效（M7：150-250ms 统一节奏；--dur-slow 用于抽屉/转场）---- */
-  --dur-fast: 120ms;
-  --dur-base: 200ms;
-  --dur-slow: 250ms;
-  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  /* M7 构图常量保留：封面头像叠压 */
+  --cover-avatar-overlap: 42px;
+
+  /* 兼容别名（旧页面逐步迁移期保留，避免遗漏崩样式） */
+  --page-padding: var(--page-pad);
+  --color-bg: var(--bg);
+  --color-bg-elevated: var(--surface);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-text: var(--text);
+  --color-text-2: var(--text-2);
+  --color-text-3: var(--text-3);
+  --color-border: var(--hairline);
+  --color-accent: var(--accent);
+  --color-danger: var(--danger);
+  --color-warning: var(--warning);
+  --color-on-strong: var(--on-accent);
+  --color-presence-awake: var(--ok);
+  --color-presence-rest: var(--idle);
+  --font-scale: 1;
+
+  /* 数据模型迁移（M6U-1 P0.3）：朋友持久化字段（移除演示字段） */
+  --friend-model-migrated: 1;
+  --friend-group-migrated: 1;
 }
 
-/* 深色模式：跟随系统（data-theme="system"）或强制深色（data-theme="dark"） */
-@media (prefers-color-scheme: dark) {
-  :root:not([data-theme="light"]) {
-    color-scheme: dark;
-    --color-bg: #121214;
-    --color-bg-elevated: #1c1c1f;
-    --color-surface: #1e1e21;
-    --color-surface-2: #28282c;
-    --color-surface-3: #333338;
-    --color-text: #f2f2f4;
-    --color-text-2: #a4a6ad;
-    --color-text-3: #84878e;
-    --color-accent: #5b8df5;
-    --color-accent-soft: rgba(91, 141, 245, 0.18);
-    --color-on-accent: #0d1424;
-    --color-border: rgba(235, 235, 245, 0.14);
-    --color-border-strong: rgba(235, 235, 245, 0.26);
-    --color-tabbar-bg: rgba(24, 24, 27, 0.97);
-    --color-tab-inactive: #8e9097;
-    --color-header-bg: rgba(18, 18, 20, 0.96);
-    --color-skeleton: #2a2a2f;
-    --color-skeleton-soft: #222226;
-    --color-presence-awake: #34c759;
-    --color-presence-rest: #a8956f;
-    --color-warning-bg: #3a2f14;
-    --color-warning-text: #e0b25c;
-    --color-warning-strong: #d99a2b;
-    --color-danger-bg: #43201f;
-    --color-danger-text: #f2b8b5;
-    --color-danger-strong: #f2766f;
-    --color-danger-border: #6b2c2c;
-    --color-success: #3ddc72;
-    --color-danger-soft: rgba(229, 72, 77, 0.18);
-    --color-knob: #ffffff;
-  }
+/* —— 暗色主题（06 Demo 深色块全量复刻）—— */
+[data-theme="dark"] {
+  --bg: #0e0f12;
+  --surface: #17191d;
+  --surface-2: #1f2226;
+  --glass: rgba(28, 30, 35, 0.86);
+  --surface-3: #24272c;
+
+  --text: #f2f3f5;
+  --text-2: #a5a9b0;
+  --text-3: #767b83;
+  --text-4: #565b62;
+  --on-accent: #ffffff;
+  --text-hairline: rgba(255, 255, 255, 0.09);
+
+  --hairline: rgba(255, 255, 255, 0.09);
+  --hairline-strong: rgba(255, 255, 255, 0.16);
+
+  --accent: #5c8dff;
+  --accent-soft: rgba(92, 141, 255, 0.16);
+  --accent-2: #8b7dff;
+  --accent-2-soft: rgba(139, 125, 255, 0.16);
+
+  --ok: #30d158;
+  --ok-soft: rgba(48, 209, 88, 0.16);
+  --ok-hairline: rgba(48, 209, 88, 0.35);
+  --idle: #8e939b;
+  --idle-soft: rgba(142, 147, 155, 0.16);
+  --idle-hairline: rgba(142, 147, 155, 0.32);
+  --warning: #e0a83c;
+  --warning-soft: rgba(224, 168, 60, 0.15);
+  --danger: #ff6369;
+  --danger-soft: rgba(255, 99, 105, 0.16);
+  --danger-hairline: rgba(255, 99, 105, 0.35);
+
+  --bubble-me: #1f4d33;
+  --bubble-me-text: #eaf7ee;
+  --bubble-them: #23262b;
+  --bubble-them-text: #f2f3f5;
+
+  --glass-strong: rgba(30, 32, 37, 0.93);
+  --glass-border: rgba(255, 255, 255, 0.08);
+  --mask: rgba(0, 0, 0, 0.55);
+
+  --shadow-float: 0 8px 24px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.35);
+  --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.55), 0 4px 12px rgba(0, 0, 0, 0.4);
 }
 
-:root[data-theme="dark"] {
-  color-scheme: dark;
-  --color-bg: #121214;
-  --color-bg-elevated: #1c1c1f;
-  --color-surface: #1e1e21;
-  --color-surface-2: #28282c;
-  --color-surface-3: #333338;
-  --color-text: #f2f2f4;
-  --color-text-2: #a4a6ad;
-  /* UI 重做轮 M6U-B：深色三级文字提对比（对 #1e1e21 表面 4.62:1、对 #121214 背景 5.20:1） */
-  --color-text-3: #84878e;
-  --color-accent: #5b8df5;
-  --color-accent-soft: rgba(91, 141, 245, 0.18);
-  --color-on-accent: #0d1424;
-  --color-border: rgba(235, 235, 245, 0.14);
-  --color-border-strong: rgba(235, 235, 245, 0.26);
-  --color-tabbar-bg: rgba(24, 24, 27, 0.97);
-  --color-tab-inactive: #8e9097;
-  --color-header-bg: rgba(18, 18, 20, 0.96);
-  --color-skeleton: #2a2a2f;
-  --color-skeleton-soft: #222226;
-    --color-presence-awake: #34c759;
-    --color-presence-rest: #a8956f;
-    --color-warning-bg: #3a2f14;
-    --color-warning-text: #e0b25c;
-    --color-warning-strong: #d99a2b;
-    --color-danger-bg: #43201f;
-    --color-danger-text: #f2b8b5;
-    --color-danger-strong: #f2766f;
-    --color-danger-border: #6b2c2c;
-    --color-success: #3ddc72;
-    --color-danger-soft: rgba(229, 72, 77, 0.18);
-    --color-knob: #ffffff;
-}
-/* 减弱动效（M7）：尊重系统设置，动效直出结果，不留半程动画 */
+/* —— 状态语义变体（06 Demo data-presence 口径）—— */
+[data-presence="awake"] { --ok: #34c759; }
+[data-presence="rest"] { --ok: var(--idle); }
+
+/* —— 主题色 accent 档（P10 主题包：随 data-accent 切换）—— */
+[data-accent="blue"] { --accent: #2f6fed; --accent-soft: rgba(47, 111, 237, 0.11); }
+[data-accent="green"] { --accent: #34a853; --accent-soft: rgba(52, 168, 83, 0.12); }
+[data-accent="violet"] { --accent: #6d5cff; --accent-soft: rgba(109, 92, 255, 0.12); }
+[data-accent="pink"] { --accent: #e5648c; --accent-soft: rgba(229, 100, 140, 0.12); }
+[data-accent="orange"] { --accent: #ef8a2f; --accent-soft: rgba(239, 138, 47, 0.13); }
+
+/* 全局 reduced-motion：压时长（M7 延续，web-design-guidelines） */
 @media (prefers-reduced-motion: reduce) {
-  :root {
-    --dur-fast: 1ms;
-    --dur-base: 1ms;
-    --dur-slow: 1ms;
-  }
-  *,
-  *::before,
-  *::after {
-    animation-duration: 1ms !important;
-    transition-duration: 1ms !important;
-  }
+  :root { --dur-fast: 1ms; --dur: 1ms; --dur-slow: 1ms; }
 }

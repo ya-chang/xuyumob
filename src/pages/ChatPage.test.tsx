@@ -106,21 +106,11 @@ describe("ChatPage", () => {
     vi.clearAllMocks();
   });
 
-  it("上下文条：默认关（M5），开启偏好后首轮显示「发送后显示」（审计⑦：真实 usage 口径）", async () => {
-    const { api } = await import("../lib/api");
-    // M5：上下文预算横幅默认关闭（P14 开关真实生效）
+  it("上下文条：常驻（M8 Demo 规格栏），首轮显示「发送后显示」（审计⑦：真实 usage 口径）", async () => {
+    // M8：上下文条常驻输入框上方（06 Demo），不再依赖 P14 开关
     render(<ChatPage parentTab="messages" friendId="f1" />);
     await waitFor(() => expect(screen.getByTestId("chat-input")).toBeTruthy());
-    expect(screen.queryByTestId("chat-context-bar")).toBeNull();
-    cleanup();
-    // 开启偏好后显示
-    (api.settingGet as ReturnType<typeof vi.fn>).mockImplementation((key: string) =>
-      Promise.resolve(key === "chat.show_context_bar" ? "1" : null),
-    );
-    render(<ChatPage parentTab="messages" friendId="f1" />);
-    await waitFor(() => expect(screen.getByTestId("chat-context-bar")).toBeTruthy());
     const bar = screen.getByTestId("chat-context-bar");
-    expect(bar.textContent).toContain("上下文");
     // 审计⑦：占用=上一轮真实 usage 输入 Token，首轮无数据明示「发送后显示」，不做本地估算
     expect(bar.textContent).toContain("发送后显示");
     expect(bar.textContent).not.toContain("粗略估算");

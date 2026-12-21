@@ -1,3 +1,8 @@
+/* ========================================================================
+   絮语 Xuyu · M8 前端重构轮 · base.css
+   复刻源：06-定版Demo.html（reset / 壳 / 顶栏 / 底栏 / 抽屉 / 通用控件）
+   ======================================================================== */
+
 *,
 *::before,
 *::after {
@@ -8,63 +13,616 @@ html,
 body,
 #root {
   height: 100%;
-  margin: 0;
-  padding: 0;
 }
 
 html {
-  -webkit-text-size-adjust: 100%;
-  text-size-adjust: 100%;
-  -webkit-tap-highlight-color: transparent;
+  -webkit-text-size-adjust: none;
 }
 
 body {
-  background: var(--color-bg);
-  color: var(--color-text);
-  font-family: var(--font-family);
-  font-size: var(--font-md);
-  line-height: var(--line-height-base);
+  margin: 0;
+  font-family:
+    "PingFang SC",
+    "HarmonyOS Sans SC",
+    "MiSans",
+    "Microsoft YaHei",
+    system-ui,
+    -apple-system,
+    "Segoe UI",
+    Roboto,
+    sans-serif;
+  background: var(--bg);
+  color: var(--text);
+  font-size: var(--font-base);
+  line-height: 1.5;
   -webkit-font-smoothing: antialiased;
-  overscroll-behavior: none;
-  overflow: hidden;
-  user-select: none;
-}
-
-input,
-textarea {
-  font: inherit;
-  color: inherit;
-  user-select: text;
-}
-
-button,
-a {
-  font: inherit;
-  color: inherit;
+  overscroll-behavior-y: none;
   touch-action: manipulation;
-  text-decoration: none;
 }
 
 button {
+  font: inherit;
+  color: inherit;
   cursor: pointer;
 }
 
-h1,
-h2,
-p {
+img {
+  max-width: 100%;
+}
+
+/* 应用壳：纵向 flex，顶栏 / 内容 / 底栏三段（06 Demo 布局口径） */
+.app-shell {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  height: 100dvh;
+  background: var(--bg);
+  padding-top: var(--safe-top);
+  padding-bottom: var(--safe-bottom);
+  padding-left: var(--safe-left);
+  padding-right: var(--safe-right);
+}
+
+.stage {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+  position: relative;
+}
+
+.tab-panel {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+
+.tab-panel[aria-hidden="true"] {
+  visibility: hidden;
+}
+
+/* 滚动容器（M6U 留任：滚动位置记忆 data-scroll-key） */
+.page-scroll {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  min-height: 0;
+}
+
+/* —— 顶栏（06 Demo .topbar：56px 玻璃拟态、标题 17px/600 居左）—— */
+.topbar {
+  height: calc(var(--topbar-h) + var(--safe-top));
+  padding: var(--safe-top) var(--page-pad) 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  position: relative;
+  z-index: 6;
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: blur(var(--glass-blur));
+  border-bottom: 0.5px solid var(--hairline);
+  flex-shrink: 0;
+}
+
+.topbar__title {
+  font-size: var(--font-xl);
+  font-weight: 600;
+  color: var(--text);
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.topbar__back {
+  width: var(--touch-min);
+  height: var(--touch-min);
+  margin-left: calc(-1 * var(--space-2));
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  border-radius: var(--radius-pill);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.topbar__back:active {
+  background: var(--accent-soft);
+}
+
+.topbar__actions {
+  display: flex;
+  align-items: center;
+  gap: var(--space-1);
+  flex-shrink: 0;
+}
+
+/* 顶栏下的副内容区（搜索框/封面/提示条） */
+.topbar__sub {
+  padding: 0 var(--page-pad) var(--space-3);
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: blur(var(--glass-blur));
+  border-bottom: 0.5px solid var(--hairline);
+  position: relative;
+  z-index: 6;
+  flex-shrink: 0;
+}
+
+/* —— 底栏（06 Demo .tabbar：56px 玻璃、上 hairline、4 等分）—— */
+.tabbar {
+  height: calc(var(--tabbar-h) + var(--safe-bottom));
+  padding-bottom: var(--safe-bottom);
+  display: flex;
+  align-items: stretch;
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: blur(var(--glass-blur));
+  border-top: 0.5px solid var(--hairline);
+  flex-shrink: 0;
+  z-index: 8;
+}
+
+.tab-item {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 2px;
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  position: relative;
+  -webkit-tap-highlight-color: transparent;
+}
+
+.tab-item svg {
+  width: 24px;
+  height: 24px;
+}
+
+.tab-item__label {
+  font-size: var(--font-2xs);
+  letter-spacing: 0.02em;
+}
+
+.tab-item--active {
+  color: var(--accent);
+}
+
+/* 键盘弹起：底栏隐藏（M0 硬规则留任，06 Demo 键盘顶起口径） */
+:root[data-keyboard="open"] .tabbar {
+  display: none;
+}
+
+.tab-item--active .tab-item__label {
+  font-weight: 600;
+}
+
+/* 未读徽标：数字 flex 居中（06 Demo .badge 规格硬规则） */
+.badge {
+  position: absolute;
+  top: 6px;
+  left: calc(50% + 8px);
+  min-width: 16px;
+  height: 16px;
+  padding: 0 var(--space-1);
+  border-radius: var(--radius-pill);
+  background: var(--danger);
+  color: var(--on-accent);
+  font-size: var(--font-2xs);
+  line-height: 1;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  font-weight: 600;
+  box-sizing: border-box;
+}
+
+/* —— 抽屉 / 底部操作表（06 Demo .sheet：遮罩 + 上滑面板 + 抓手）—— */
+.sheet-mask {
+  position: fixed;
+  inset: 0;
+  background: var(--mask);
+  z-index: 40;
+  display: flex;
+  align-items: flex-end;
+  justify-content: center;
+  animation: sheet-fade var(--dur) var(--ease);
+}
+
+.sheet {
+  width: 100%;
+  max-width: 560px;
+  max-height: 82dvh;
+  background: var(--surface);
+  border-radius: var(--radius-2xl) var(--radius-2xl) 0 0;
+  padding: var(--space-2) var(--space-5) calc(var(--space-5) + var(--safe-bottom));
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  box-shadow: var(--shadow-pop);
+  animation: sheet-up var(--dur-slow) var(--ease);
+}
+
+.sheet__grab {
+  width: 36px;
+  height: 4px;
+  border-radius: var(--radius-pill);
+  background: var(--hairline-strong);
+  margin: var(--space-1) auto var(--space-3);
+  flex-shrink: 0;
+}
+
+.sheet__title {
+  font-size: var(--font-md);
+  font-weight: 600;
+  color: var(--text);
+  margin: 0 0 var(--space-3);
+  padding: 0;
+}
+
+.sheet__actions {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+@keyframes sheet-fade {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
+
+@keyframes sheet-up {
+  from { transform: translateY(100%); }
+  to { transform: translateY(0); }
+}
+
+/* —— 通用按钮（06 Demo .btn 体系；旧类名映射到同款）—— */
+.btn {
+  min-height: var(--touch-min);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  border: none;
+  font-size: var(--font-md);
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  transition: filter var(--dur-fast) var(--ease);
+}
+
+.btn:active {
+  filter: brightness(0.94);
+}
+
+.btn--primary {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+
+.btn--ghost {
+  background: var(--surface-2);
+  color: var(--text);
+}
+
+.btn--danger {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+.btn--sm {
+  min-height: 32px;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-sm);
+}
+
+/* 旧类名映射（渐进迁移期：与 .btn--* 同款） */
+.primary-button,
+.btn-primary {
+  min-height: var(--touch-min);
+  padding: var(--space-3) var(--space-4);
+  border-radius: var(--radius-md);
+  border: none;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: var(--font-md);
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+}
+
+.ghost-button,
+.ghost-button--sm {
+  border: none;
+  background: var(--surface-2);
+  color: var(--text);
+  border-radius: var(--radius-md);
+  min-height: var(--touch-min);
+  padding: var(--space-3) var(--space-4);
+  font-size: var(--font-md);
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+}
+
+.ghost-button--sm {
+  min-height: 32px;
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-sm);
+}
+
+.danger-button {
+  border: none;
+  background: var(--danger-soft);
+  color: var(--danger);
+  border-radius: var(--radius-md);
+  min-height: var(--touch-min);
+  padding: var(--space-3) var(--space-4);
+  font-size: var(--font-md);
+  font-weight: 600;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+}
+
+/* —— 图标按钮（触控 ≥44px）—— */
+.icon-button {
+  width: var(--touch-min);
+  height: var(--touch-min);
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  border: none;
+  background: transparent;
+  border-radius: var(--radius-pill);
+  color: var(--accent);
+  flex-shrink: 0;
+}
+
+.icon-button:active {
+  background: var(--accent-soft);
+}
+
+.icon-button--sm {
+  width: 32px;
+  height: 32px;
+}
+
+.icon-button:disabled {
+  color: var(--text-4);
+  opacity: 0.5;
+}
+
+/* —— 搜索框（06 Demo .search：胶囊、surface-2 底、聚焦描边）—— */
+.search-box {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  background: var(--surface-2);
+  border: 1px solid transparent;
+  border-radius: var(--radius-pill);
+  padding: var(--space-2) var(--space-3);
+  color: var(--text-3);
+  transition: border-color var(--dur-fast) var(--ease);
+}
+
+.search-box:focus-within {
+  border-color: var(--accent);
+}
+
+.search-box__input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  background: transparent;
+  font-size: var(--font-base);
+  color: var(--text);
+}
+
+.search-box__input::placeholder {
+  color: var(--text-3);
+}
+
+.search-box__cancel {
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: var(--font-base);
+  flex-shrink: 0;
+}
+
+/* —— 分段控件（06 Demo .segmented：surface-2 槽、active 白卡上浮）—— */
+.segmented {
+  display: flex;
+  gap: 2px;
+  background: var(--surface-2);
+  border-radius: var(--radius-sm);
+  padding: 2px;
+}
+
+.segmented__item {
+  flex: 1;
+  min-height: 34px;
+  border: none;
+  border-radius: 10px;
+  background: transparent;
+  color: var(--text-2);
+  font-size: var(--font-sm);
+  font-weight: 600;
+  padding: 0 var(--space-3);
+}
+
+.segmented__item--active,
+.segmented__item.is-active {
+  background: var(--surface);
+  color: var(--text);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+}
+
+/* —— 胶囊 chips（06 Demo .chip）—— */
+.chip {
+  min-height: 32px;
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: var(--font-sm);
+}
+
+.chip--active {
+  background: var(--accent-soft);
+  border-color: var(--accent);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+/* —— 列表卡片（06 Demo .card）—— */
+.card {
+  background: var(--surface);
+  border-radius: var(--radius-md);
+  border: 0.5px solid var(--hairline);
+  overflow: hidden;
+}
+
+.list-row {
+  min-height: 52px;
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-4);
+  background: var(--surface);
+}
+
+/* —— 空状态卡（M6U 留任）—— */
+.state-card {
+  margin: var(--space-8) var(--page-pad);
+  padding: var(--space-6) var(--space-4);
+  background: var(--surface);
+  border-radius: var(--radius-md);
+  border: 0.5px solid var(--hairline);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--space-2);
+  text-align: center;
+}
+
+.state-card__title {
+  margin: 0;
+  font-size: var(--font-lg);
+  font-weight: 600;
+  color: var(--text);
+}
+
+.state-card__hint {
+  margin: 0;
+  font-size: var(--font-sm);
+  color: var(--text-3);
+}
+
+.state-illustration {
+  width: 72px;
+  height: 72px;
+  border-radius: var(--radius-pill);
+  background: var(--accent-soft);
+  color: var(--accent);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  margin-bottom: var(--space-2);
+}
+
+.section-title {
+  font-size: var(--font-sm);
+  font-weight: 600;
+  color: var(--text-3);
+  margin: var(--space-5) var(--space-4) var(--space-2);
+  padding: 0;
+  letter-spacing: 0.02em;
+}
+
+.placeholder-note {
+  color: var(--text-3);
+  font-size: var(--font-sm);
+  text-align: center;
+  padding: var(--space-6) var(--page-pad);
   margin: 0;
 }
 
-:focus-visible {
-  outline: 2px solid var(--color-accent);
-  outline-offset: 2px;
+/* —— Toast（06 Demo .toast：底部居中、玻璃）—— */
+.toast {
+  position: fixed;
+  bottom: calc(88px + var(--safe-bottom));
+  left: 50%;
+  transform: translateX(-50%);
+  background: var(--glass-strong);
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: blur(var(--glass-blur));
+  color: var(--text);
+  border: 0.5px solid var(--hairline);
+  border-radius: var(--radius-pill);
+  padding: var(--space-2) var(--space-4);
+  font-size: var(--font-sm);
+  z-index: 60;
+  box-shadow: var(--shadow-float);
+  max-width: calc(100% - var(--space-8));
 }
 
-@media (prefers-reduced-motion: reduce) {
-  *,
-  *::before,
-  *::after {
-    animation-duration: 0.001ms !important;
-    transition-duration: 0.001ms !important;
+/* —— 头像（06 Demo .avatar：30% 方圆、placeholder 首字）—— */
+.avatar {
+  border-radius: 30%;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: var(--surface-3);
+}
+
+.avatar--placeholder {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  padding: 0;
+  margin: -1px;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+/* 焦点可达：触屏不残留描边，键盘导航仍有焦点环 */
+@media (hover: none) {
+  :focus {
+    outline: none;
   }
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
 }

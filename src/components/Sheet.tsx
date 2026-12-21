@@ -93,6 +93,7 @@ export function Sheet(props: {
         tabIndex={-1}
         onClick={(e) => e.stopPropagation()}
       >
+        <div className="sheet__grab" aria-hidden="true" />
         <h2 className="sheet__title" id={titleId}>
           {title}
         </h2>

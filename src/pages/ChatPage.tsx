@@ -286,7 +286,13 @@ export function ChatPage({
   const [busy, setBusy] = useState(false);
   const [input, setInput] = useState("");
   const [quote, setQuote] = useState<string | null>(null);
+  // M8：引用携带消息 id，引用条点击跳转原消息并高亮（持久化 draftQuote 仍只有文本，id 为会话内状态）
+  const [quoteId, setQuoteId] = useState<string | null>(null);
+  // M8：拍一拍系统行（Demo 规格栏；本地展示，不入库——后端无 pat 消息类型）
+  const [patLines, setPatLines] = useState<string[]>([]);
   const [panel, setPanel] = useState<"none" | "emoji" | "attach">("none");
+  // M8：表情面板 Tab（默认表情 / 已装表情包）
+  const [emojiTab, setEmojiTab] = useState<string>("default");
   // M5 修复轮 P1-18：表情包按需加载标记（首次打开面板时才读取）。
   const [emojiLoaded, setEmojiLoaded] = useState(false);
   // M5 修复轮 P1-29：聊天背景 bgfile: 引用改 data URL 回读（asset 协议保持禁用）。
@@ -341,6 +347,9 @@ export function ChatPage({
   // 审计⑧（M3）：切换会话时重置草稿恢复标志，防串会话。
   useEffect(() => {
     restoredRef.current = false;
+    setPatLines([]);
+    setQuoteId(null);
+    setEmojiTab("default");
   }, [friendId]);
 
   const showToast = useCallback((text: string) => {
@@ -362,6 +371,18 @@ export function ChatPage({
     setTimeout(() => el.classList.remove("msg-anchored"), 2400);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [bubbles.length]);
+
+  /** M8：引用条点击 → 跳原消息并高亮（Demo 交互规格）。 */
+  const jumpToMessage = useCallback((id: string) => {
+    const el = document.querySelector(`[data-testid="msg-${id}"]`) as HTMLElement | null;
+    if (!el) {
+      showToast("原消息不在已加载范围内");
+      return;
+    }
+    if (typeof el.scrollIntoView === "function") el.scrollIntoView({ block: "center" });
+    el.classList.add("msg-anchored");
+    setTimeout(() => el.classList.remove("msg-anchored"), 2400);
+  }, [showToast]);
 
   const scrollToBottom = useCallback((smooth = false) => {
     const el = scrollRef.current;
@@ -793,6 +814,10 @@ export function ChatPage({
           type="button"
           className="chat-topbar__friend"
           onClick={() => navigate(`/friend/${friendId}`)}
+          onDoubleClick={() => {
+            // M8 拍一拍（Demo：双击头像；本地系统行展示，不入库）
+            setPatLines((prev) => [...prev.slice(-2), `你拍了拍「${init.name}」`]);
+          }}
           data-testid="chat-topbar-friend"
         >
           {init.avatar ? (
@@ -826,65 +851,6 @@ export function ChatPage({
           <Icon name="more-horizontal" size={22} />
         </button>
       </header>
-
-      {/* 上下文条（审计⑦ M3：占用=上一轮真实 usage 输入 Token；窗口未知标注；70% 黄 90% 红）
-          P14（M4 审计① P1）：「上下文条显示」开关真实消费。 */}
-      {prefs.showContextBar ? (
-      <button
-        type="button"
-        className="chat-ctxbar"
-        onClick={() => setUsageOpen(true)}
-        data-testid="chat-context-bar"
-      >
-        <span className="chat-ctxbar__text">
-        {contextEstimate.used == null ? (
-          "上下文占用：发送后显示（按服务商真实用量）"
-        ) : (
-          <>
-            上下文{" "}
-            <span
-              className={
-                contextEstimate.window
-                  ? contextEstimate.used / contextEstimate.window >= 0.9
-                    ? "chat-ctxbar__level chat-ctxbar__level--danger"
-                    : contextEstimate.used / contextEstimate.window >= 0.7
-                      ? "chat-ctxbar__level chat-ctxbar__level--warn"
-                      : "chat-ctxbar__level"
-                  : "chat-ctxbar__level"
-              }
-            >
-              {contextEstimate.used} Token
-            </span>
-            {contextEstimate.window ? ` / 窗口 ${contextEstimate.window}` : " / 窗口未知（按朋友绑定配置）"}
-            （上一轮真实用量）
-            {init.promptPackTokens > 0 ? ` · 含提示词包 ${init.promptPackTokens} Token` : ""}· 明细
-          </>
-        )}
-        </span>
-        {/* UI 重做轮 M6U-B：上下文细进度条（占用明示，含提示词包）；70% 黄 90% 红同文案口径 */}
-        {contextEstimate.used != null && contextEstimate.window ? (
-          <span
-            className="chat-ctxbar__track"
-            role="progressbar"
-            aria-label="上下文占用"
-            aria-valuemin={0}
-            aria-valuemax={contextEstimate.window}
-            aria-valuenow={Math.min(contextEstimate.used, contextEstimate.window)}
-          >
-            <span
-              className={`chat-ctxbar__fill ${
-                contextEstimate.used / contextEstimate.window >= 0.9
-                  ? "chat-ctxbar__fill--danger"
-                  : contextEstimate.used / contextEstimate.window >= 0.7
-                    ? "chat-ctxbar__fill--warn"
-                    : ""
-              }`}
-              style={{ width: `${Math.min(100, Math.round((contextEstimate.used / contextEstimate.window) * 100))}%` }}
-            />
-          </span>
-        ) : null}
-      </button>
-      ) : null}
 
       <div
         className="chat-scroll"
@@ -960,6 +926,31 @@ export function ChatPage({
             </div>
           </div>
         ) : null}
+        {/* M8：生成中且尚无流式内容 → typing 三点气泡（Demo .typing） */}
+        {busy && streamBubbles.length === 0 && !streamReasoning ? (
+          <div className="msg-row msg-row--friend" data-testid="chat-typing" aria-live="polite" role="status">
+            {init.avatar ? (
+              <img src={init.avatar} alt="" className="msg-avatar" onError={hideBrokenImg} />
+            ) : (
+              <span className="msg-avatar msg-avatar--placeholder" aria-hidden="true">
+                <Icon name="user" size={16} />
+              </span>
+            )}
+            <div className="msg-bubble-wrap">
+              <span className="typing" aria-label="正在输入">
+                <span className="typing__dot" />
+                <span className="typing__dot" />
+                <span className="typing__dot" />
+              </span>
+            </div>
+          </div>
+        ) : null}
+        {/* M8：拍一拍系统行（本地展示，不入库） */}
+        {patLines.map((line, i) => (
+          <div className="msg-pat" key={`pat-${i}`} role="status">
+            {line}
+          </div>
+        ))}
       </div>
 
       {!nearBottom ? (
@@ -974,13 +965,37 @@ export function ChatPage({
       ) : null}
 
       {quote ? (
-        <div className="chat-quote" data-testid="chat-quote-bar">
+        <button
+          type="button"
+          className="chat-quote"
+          data-testid="chat-quote-bar"
+          onClick={() => {
+            if (quoteId) jumpToMessage(quoteId);
+          }}
+        >
           <Icon name="message-circle" size={14} />
           <span className="chat-quote__text">{quote.slice(0, 60)}</span>
-          <button type="button" className="icon-button" aria-label="取消引用" onClick={() => setQuote(null)}>
+          <span
+            role="button"
+            tabIndex={0}
+            aria-label="取消引用"
+            className="icon-button icon-button--sm"
+            onClick={(e) => {
+              e.stopPropagation();
+              setQuote(null);
+              setQuoteId(null);
+            }}
+            onKeyDown={(e) => {
+              if (e.key === "Enter" || e.key === " ") {
+                e.stopPropagation();
+                setQuote(null);
+                setQuoteId(null);
+              }
+            }}
+          >
             <Icon name="x" size={16} />
-          </button>
-        </div>
+          </span>
+        </button>
       ) : null}
 
       {/* P11 提示词包 chips：点击插入输入框；范围明示（全局 / 仅本朋友） */}
@@ -1021,6 +1036,68 @@ export function ChatPage({
           </button>
         </div>
       ) : null}
+
+      {/* 上下文条（06 Demo 规格栏：常驻输入框上方，一行明示 朋友 · 模型 · Token · 占比；
+          审计⑦ M3 口径不变：占用=上一轮真实 usage 输入 Token，70% 黄 90% 红） */}
+      <button
+        type="button"
+        className="chat-ctxbar"
+        onClick={() => setUsageOpen(true)}
+        data-testid="chat-context-bar"
+      >
+        <span className="chat-ctxbar__text">
+          {init.name} · {init.model ?? "未绑模型"} ·{" "}
+          {contextEstimate.used == null ? (
+            "上下文占用：发送后显示（按服务商真实用量）"
+          ) : (
+            <>
+              上一轮{" "}
+              <span
+                className={
+                  contextEstimate.window
+                    ? contextEstimate.used / contextEstimate.window >= 0.9
+                      ? "chat-ctxbar__level chat-ctxbar__level--danger"
+                      : contextEstimate.used / contextEstimate.window >= 0.7
+                        ? "chat-ctxbar__level chat-ctxbar__level--warn"
+                        : "chat-ctxbar__level"
+                    : "chat-ctxbar__level"
+                }
+              >
+                {contextEstimate.used} Token
+              </span>
+              {contextEstimate.window
+                ? ` / 窗口 ${contextEstimate.window}（${Math.min(
+                    100,
+                    Math.round((contextEstimate.used / contextEstimate.window) * 100),
+                  )}%）`
+                : " / 窗口未知"}
+              {init.promptPackTokens > 0 ? ` · 含提示词包 ${init.promptPackTokens}` : ""} · 点看明细
+            </>
+          )}
+        </span>
+        {/* 细进度条：70% 黄 90% 红（同文案口径） */}
+        {contextEstimate.used != null && contextEstimate.window ? (
+          <span
+            className="chat-ctxbar__track"
+            role="progressbar"
+            aria-label="上下文占用"
+            aria-valuemin={0}
+            aria-valuemax={contextEstimate.window}
+            aria-valuenow={Math.min(contextEstimate.used, contextEstimate.window)}
+          >
+            <span
+              className={`chat-ctxbar__fill ${
+                contextEstimate.used / contextEstimate.window >= 0.9
+                  ? "chat-ctxbar__fill--danger"
+                  : contextEstimate.used / contextEstimate.window >= 0.7
+                    ? "chat-ctxbar__fill--warn"
+                    : ""
+              }`}
+              style={{ width: `${Math.min(100, Math.round((contextEstimate.used / contextEstimate.window) * 100))}%` }}
+            />
+          </span>
+        ) : null}
+      </button>
 
       {/* 输入栏（审计⑩：附件按钮常驻 + 表情 + 朗读入口在消息菜单） */}
       <div className="chat-inputbar">
@@ -1082,45 +1159,76 @@ export function ChatPage({
 
       {panel === "emoji" ? (
         <div className="chat-emoji-panel" data-testid="emoji-panel">
-          {/* M7 表情包（用户素材「表情.zip」60 个 GIF）：点击把对应 Unicode 字符插入输入框 */}
-          {STICKERS.map((s) => (
+          {/* M8：表情面板 Tab（Demo：默认表情 / 已装表情包分组） */}
+          <div className="chat-emoji-panel__tabs" role="tablist" aria-label="表情分组">
             <button
               type="button"
-              key={s.char}
-              className="chat-emoji-panel__item"
-              aria-label={`插入表情 ${s.name}`}
-              onClick={() => setInputPersist(input + s.char)}
+              role="tab"
+              aria-selected={emojiTab === "default"}
+              className={`chat-emoji-panel__tab${emojiTab === "default" ? " chat-emoji-panel__tab--active" : ""}`}
+              data-testid="emoji-tab-default"
+              onClick={() => setEmojiTab("default")}
             >
-              <img src={s.url} alt="" width={32} height={32} loading="lazy" decoding="async" onError={hideBrokenImg} />
+              默认表情
             </button>
-          ))}
-          {/* P11 表情包（安装后在此真实可用）：点击直接发送为表情消息 */}
-          {packEmojis.map((pack) => (
-            <div className="chat-emoji-pack" key={pack.packName} data-testid={`emoji-pack-${pack.packName}`}>
-              <div className="chat-emoji-pack__title">{pack.packName}</div>
-              <div className="chat-emoji-pack__grid">
-                {pack.items.map(([name, dataUrl]) => (
-                  <button
-                    type="button"
-                    key={name}
-                    className="chat-emoji-pack__item"
-                    aria-label={`发送表情 ${name}`}
-                    onClick={async () => {
-                      try {
-                        await pluginApi.sendEmoji(friendId, dataUrl);
-                        await load();
-                        scrollToBottom(true);
-                      } catch (e) {
-                        showToast(String(e));
-                      }
-                    }}
-                  >
-                    <img src={dataUrl} alt={name} onError={hideBrokenImg} />
-                  </button>
-                ))}
-              </div>
+            {packEmojis.map((pack) => (
+              <button
+                type="button"
+                key={pack.packName}
+                role="tab"
+                aria-selected={emojiTab === pack.packName}
+                className={`chat-emoji-panel__tab${emojiTab === pack.packName ? " chat-emoji-panel__tab--active" : ""}`}
+                data-testid={`emoji-tab-${pack.packName}`}
+                onClick={() => setEmojiTab(pack.packName)}
+              >
+                {pack.packName}
+              </button>
+            ))}
+          </div>
+          {/* M7 表情包（用户素材「表情.zip」60 个 GIF）：点击把对应 Unicode 字符插入输入框 */}
+          {emojiTab === "default" ? (
+            <div className="chat-emoji-panel__grid" data-testid="emoji-grid-default">
+              {STICKERS.map((s) => (
+                <button
+                  type="button"
+                  key={s.char}
+                  className="chat-emoji-panel__item"
+                  aria-label={`插入表情 ${s.name}`}
+                  onClick={() => setInputPersist(input + s.char)}
+                >
+                  <img src={s.url} alt="" width={32} height={32} loading="lazy" decoding="async" onError={hideBrokenImg} />
+                </button>
+              ))}
             </div>
-          ))}
+          ) : null}
+          {/* P11 表情包（安装后在此真实可用）：点击直接发送为表情消息 */}
+          {packEmojis
+            .filter((pack) => emojiTab === pack.packName)
+            .map((pack) => (
+              <div className="chat-emoji-pack" key={pack.packName} data-testid={`emoji-pack-${pack.packName}`}>
+                <div className="chat-emoji-pack__grid">
+                  {pack.items.map(([name, dataUrl]) => (
+                    <button
+                      type="button"
+                      key={name}
+                      className="chat-emoji-pack__item"
+                      aria-label={`发送表情 ${name}`}
+                      onClick={async () => {
+                        try {
+                          await pluginApi.sendEmoji(friendId, dataUrl);
+                          await load();
+                          scrollToBottom(true);
+                        } catch (e) {
+                          showToast(String(e));
+                        }
+                      }}
+                    >
+                      <img src={dataUrl} alt={name} onError={hideBrokenImg} />
+                    </button>
+                  ))}
+                </div>
+              </div>
+            ))}
         </div>
       ) : null}
 
@@ -1174,6 +1282,7 @@ export function ChatPage({
                 data-testid="msg-action-quote"
                 onClick={() => {
                   setQuote(menuFor.content.slice(0, 60));
+                  setQuoteId(menuFor.id);
                   persistDraft(input, menuFor.content.slice(0, 60));
                   setMenuFor(null);
                 }}

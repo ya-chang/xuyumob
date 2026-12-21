@@ -1,213 +1,751 @@
-/* P05 聊天页（M1-E / M7 间距网格化）：移动端 360/390/412dp 自适应；样式全走 tokens.css 设计变量
-   （原版单主题口径；间距一律 --space-* 4/8 网格，字号一律 --font-* 字阶，状态色一律语义变量）。 */
+/* ========================================================================
+   絮语 Xuyu · M8 前端重构轮 · chat.css（P05 聊天屏）
+   视觉复刻源：06-定版Demo.html（chat-head / 气泡 / 上下文条 / 56px 输入 / 面板）
+   ======================================================================== */
 
 .chat-page {
   display: flex;
   flex-direction: column;
-  height: 100%;
+  flex: 1;
+  min-width: 0;
   min-height: 0;
-  background: var(--color-bg);
+  position: relative;
+  background: var(--bg);
 }
 
+/* —— 顶栏：56px 玻璃、返回 + 朋友（头像/名/状态/模型）+ 更多 —— */
 .chat-topbar {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-2) var(--space-4);
-  padding-top: max(var(--space-3), env(safe-area-inset-top));
-  background: var(--color-header-bg, var(--color-surface));
-  border-bottom: 1px solid var(--color-border);
-}
-
-.chat-topbar__title {
+  height: var(--topbar-h);
+  padding: 0 var(--page-pad);
   display: flex;
   align-items: center;
   gap: var(--space-2);
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: blur(var(--glass-blur));
+  border-bottom: 0.5px solid var(--hairline);
+  flex-shrink: 0;
+  z-index: 6;
+}
+
+.chat-topbar__friend {
   flex: 1;
+  min-width: 0;
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  border: none;
+  background: transparent;
+  padding: 0;
+  text-align: left;
+}
+
+.chat-topbar__avatar {
+  width: 36px;
+  height: 36px;
+  border-radius: 30%;
+  object-fit: cover;
+  flex-shrink: 0;
+  background: var(--surface-3);
+}
+
+.chat-topbar__avatar--placeholder {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.chat-topbar__text {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+
+.chat-topbar__namerow {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
   min-width: 0;
 }
 
 .chat-topbar__name {
-  max-width: 100%;
+  font-size: var(--font-md);
   font-weight: 600;
-  font-size: calc(var(--font-lg) * var(--font-scale, 1));
+  color: var(--text);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
 }
 
-.context-bar {
-  display: flex;
+.chat-topbar__status {
+  display: inline-flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-2);
-  padding: var(--space-2) var(--space-4);
-  font-size: calc(var(--font-xs) * var(--font-scale, 1));
-  color: var(--color-text-2);
-  background: color-mix(in srgb, var(--color-surface) 55%, transparent);
+  gap: var(--space-1);
+  font-size: var(--font-2xs);
+  color: var(--text-3);
+  flex-shrink: 0;
 }
 
-.context-bar__value--warn {
-  color: var(--color-warning-strong);
-}
-.context-bar__value--danger {
-  color: var(--color-danger);
-  font-weight: 600;
+.chat-topbar__status .status-dot {
+  position: static;
+  width: 6px;
+  height: 6px;
+  border: none;
 }
 
-.chat-scroll {
-  flex: 1;
-  min-height: 0;
-  overflow-y: auto;
-  padding: var(--space-3) var(--space-4) calc(var(--space-3) + env(safe-area-inset-bottom));
+.chat-topbar__model {
+  font-size: var(--font-xs);
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+/* —— 上下文条：常驻输入框上方，一行明示 朋友 · 模型 · Token · 占比（Demo 规格栏）—— */
+.chat-ctxbar {
   display: flex;
   flex-direction: column;
-  gap: var(--space-3);
+  gap: var(--space-1);
+  margin: var(--space-2) var(--page-pad) 0;
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface-2);
+  border: none;
+  border-radius: var(--radius-sm);
+  text-align: left;
+  width: calc(100% - 2 * var(--page-pad));
 }
 
-.bubble {
-  max-width: min(78%, 520px);
+.chat-ctxbar__text {
+  font-size: var(--font-2xs);
+  color: var(--text-3);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.chat-ctxbar__level {
+  color: var(--text-2);
+  font-weight: 600;
+  font-variant-numeric: tabular-nums;
+}
+
+.chat-ctxbar__level--warn {
+  color: var(--warning);
+}
+
+.chat-ctxbar__level--danger {
+  color: var(--danger);
+}
+
+.chat-ctxbar__track {
+  height: 3px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-3);
+  overflow: hidden;
+  display: block;
+}
+
+.chat-ctxbar__fill {
+  display: block;
+  height: 100%;
+  border-radius: var(--radius-pill);
+  background: var(--accent);
+  transition: width var(--dur) var(--ease);
+}
+
+.chat-ctxbar__fill--warn {
+  background: var(--warning);
+}
+
+.chat-ctxbar__fill--danger {
+  background: var(--danger);
+}
+
+/* —— 消息滚动区 —— */
+.chat-scroll {
+  flex: 1;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: var(--space-3) var(--page-pad) var(--space-4);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  min-height: 0;
+}
+
+.chat-load-more {
+  align-self: center;
+  margin: var(--space-2) auto;
+  border: none;
+  background: var(--surface-2);
+  color: var(--text-3);
+  border-radius: var(--radius-pill);
+  min-height: 32px;
+  padding: var(--space-1) var(--space-4);
+  font-size: var(--font-sm);
+}
+
+.chat-empty {
+  margin: auto;
+  padding: var(--space-8) var(--space-4);
+  text-align: center;
+}
+
+.chat-empty__greeting {
+  background: var(--bubble-them);
+  color: var(--bubble-them-text);
+  border-radius: var(--bubble-radius);
   padding: var(--space-3) var(--space-4);
-  border-radius: var(--radius-lg);
-  font-size: calc(var(--font-md) * var(--font-scale, 1));
-  line-height: 1.55;
-  word-break: break-word;
-  white-space: pre-wrap;
-  box-shadow: var(--shadow-bubble);
+  font-size: var(--font-base);
+  max-width: 280px;
+  margin: 0 auto var(--space-3);
+  text-align: left;
+  overflow-wrap: anywhere;
 }
 
-.bubble--user {
-  background: var(--color-accent);
-  color: var(--color-on-accent);
-  border-bottom-right-radius: var(--radius-xs);
-}
-
-.bubble--assistant {
-  background: var(--color-surface);
-  border: 1px solid var(--color-border);
-  border-bottom-left-radius: var(--radius-xs);
-}
-
-.bubble--failed {
-  border: 1px solid var(--color-danger-border);
-}
-.bubble--stopped {
-  opacity: 0.85;
-}
-
-.bubble__text {
+.chat-empty__hint {
   margin: 0;
+  color: var(--text-3);
+  font-size: var(--font-sm);
 }
 
-.bubble__error {
-  margin: var(--space-2) 0 0;
-  font-size: calc(var(--font-xs) * var(--font-scale, 1));
-  color: var(--color-danger);
+/* 日分隔：居中胶囊（Demo .day-divider） */
+.chat-time-divider {
+  align-self: center;
+  background: var(--surface-2);
+  color: var(--text-3);
+  border-radius: var(--radius-pill);
+  font-size: var(--font-2xs);
+  padding: 2px var(--space-3);
+  margin: var(--space-3) 0 var(--space-2);
 }
 
-.bubble__usage {
-  margin: var(--space-2) 0 0;
-  font-size: calc(var(--font-xs) * var(--font-scale, 1));
-  color: var(--color-text-2);
+/* —— 消息行：头像 32 + 气泡列，gap 8 —— */
+.msg-row {
+  display: flex;
+  gap: var(--space-2);
+  padding: var(--space-1) 0;
+  max-width: 100%;
 }
 
-.thinking {
-  max-width: min(78%, 520px);
-  margin-bottom: var(--space-2);
-  font-size: calc(var(--font-xs) * var(--font-scale, 1));
-  color: var(--color-text-2);
+.msg-row--friend {
+  align-self: flex-start;
 }
-.thinking__text {
-  margin: var(--space-2) 0 0;
+
+.msg-row--mine {
+  align-self: flex-end;
+  flex-direction: row-reverse;
+}
+
+.msg-avatar {
+  width: 32px;
+  height: 32px;
+  border-radius: 30%;
+  object-fit: cover;
+  flex-shrink: 0;
+  margin-top: 2px;
+  background: var(--surface-3);
+}
+
+.msg-avatar--placeholder {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.msg-row--mine .msg-avatar {
+  display: none;
+}
+
+.msg-bubble-wrap {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  max-width: min(72%, 300px);
+  position: relative;
+}
+
+.msg-row--mine .msg-bubble-wrap {
+  align-items: flex-end;
+}
+
+/* 气泡：18px 圆角、in 白 / out 浅绿、13px、padding 10 14（Demo 规格） */
+.msg-bubble {
+  background: var(--bubble-them);
+  color: var(--bubble-them-text);
+  border-radius: var(--bubble-radius);
+  border-top-left-radius: var(--radius-xs);
+  padding: var(--space-3);
+  font-size: var(--font-base);
+  line-height: 1.55;
+  overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
 
+.msg-row--mine .msg-bubble {
+  background: var(--bubble-me);
+  color: var(--bubble-me-text);
+  border-radius: var(--bubble-radius-me);
+  border-top-right-radius: var(--radius-xs);
+}
+
+.msg-bubble--emoji {
+  background: transparent;
+  padding: 0;
+}
+
+.msg-bubble--emoji img {
+  max-width: 120px;
+  max-height: 120px;
+  border-radius: var(--radius-sm);
+  display: block;
+}
+
+.msg-line {
+  display: inline;
+}
+
+/* 行内代码（Demo .msg-inline-code：surface-3 底、等宽） */
+.msg-inline-code {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--font-sm);
+  background: var(--surface-3);
+  border-radius: var(--radius-xs);
+  padding: 1px var(--space-1);
+}
+
+[data-theme="dark"] .msg-inline-code {
+  background: var(--surface-2);
+}
+
+/* 代码块（Demo .msg-code：surface-3 底、12px、可横滚） */
+.msg-code {
+  margin: var(--space-2) 0;
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface-3);
+  border-radius: var(--radius-sm);
+  overflow-x: auto;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--font-sm);
+  white-space: pre;
+}
+
+[data-theme="dark"] .msg-code {
+  background: var(--surface-2);
+}
+
+/* 链接：强调色统一（06 Demo 硬规则「全部链接同色」） */
+.msg-link {
+  color: var(--accent);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+
+.msg-link:active {
+  text-decoration: underline;
+}
+
+.msg-sticker-inline {
+  width: 28px;
+  height: 28px;
+  object-fit: contain;
+  vertical-align: middle;
+  margin: 0 2px;
+}
+
+/* 思考过程折叠 */
+.msg-thinking {
+  margin-bottom: var(--space-1);
+}
+
+.msg-thinking__toggle {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  font-size: var(--font-2xs);
+  padding: var(--space-1) 0;
+}
+
+.msg-thinking__body {
+  margin: 0;
+  font-size: var(--font-2xs);
+  color: var(--text-3);
+  background: var(--surface-2);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2);
+  max-height: 120px;
+  overflow-y: auto;
+  white-space: pre-wrap;
+}
+
+/* 气泡 meta（时间/失败/用量） */
+.msg-meta {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--font-2xs);
+  color: var(--text-3);
+  padding: var(--space-1) var(--space-1) 0;
+  flex-wrap: wrap;
+}
+
+.msg-row--mine .msg-meta {
+  justify-content: flex-end;
+}
+
+.msg-stopped {
+  color: var(--text-3);
+}
+
+.msg-failed {
+  color: var(--danger);
+}
+
+.msg-retry {
+  border: none;
+  background: transparent;
+  color: var(--accent);
+  font-size: var(--font-2xs);
+  font-weight: 600;
+  padding: 0;
+}
+
+.msg-usage-missing {
+  color: var(--text-4);
+}
+
+.msg-usage-cached {
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.msg-usage-warn {
+  color: var(--warning);
+  margin-left: var(--space-1);
+}
+
+/* 长按替代入口：悬停浮现（触屏长按为主入口） */
+.msg-more {
+  position: absolute;
+  top: 0;
+  border: none;
+  background: var(--glass-strong);
+  border-radius: var(--radius-pill);
+  width: 28px;
+  height: 28px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--text-3);
+  opacity: 0.55;
+}
+
+.msg-row--friend .msg-more {
+  left: calc(100% + var(--space-1));
+}
+
+.msg-row--mine .msg-more {
+  right: calc(100% + var(--space-1));
+}
+
+/* 打字光标 */
+.msg-cursor {
+  display: inline-block;
+  width: 2px;
+  height: 1em;
+  background: var(--accent);
+  vertical-align: text-bottom;
+  margin-left: 2px;
+  animation: cursor-blink 1s steps(2) infinite;
+}
+
+@keyframes cursor-blink {
+  0% { opacity: 1; }
+  50% { opacity: 0; }
+  100% { opacity: 1; }
+}
+
+/* 引用跳转/搜索锚点高亮（Demo：黄晕渐隐） */
+.msg-anchored {
+  animation: msg-flash 2.4s var(--ease);
+}
+
+@keyframes msg-flash {
+  0% { filter: none; }
+  15% { filter: drop-shadow(0 0 0 var(--warning)) brightness(1.05); }
+  40% {
+    filter: drop-shadow(0 0 6px rgba(217, 154, 43, 0.55)) brightness(1.02);
+  }
+  100% { filter: none; }
+}
+
+/* 拍一拍系统行（Demo：居中灰字；本地展示，不入库） */
+.msg-pat {
+  align-self: center;
+  font-size: var(--font-2xs);
+  color: var(--text-3);
+  background: var(--surface-2);
+  border-radius: var(--radius-pill);
+  padding: 2px var(--space-3);
+  margin: var(--space-1) auto;
+  animation: sheet-fade var(--dur) var(--ease);
+}
+
+/* 生成中 typing 气泡（Demo .typing 三点） */
+.typing {
+  display: inline-flex;
+  gap: 4px;
+  align-items: center;
+  background: var(--bubble-them);
+  border-radius: var(--bubble-radius);
+  border-top-left-radius: var(--radius-xs);
+  padding: var(--space-3) var(--space-4);
+}
+
+.typing__dot {
+  width: 6px;
+  height: 6px;
+  border-radius: var(--radius-pill);
+  background: var(--text-4);
+  animation: typing-bounce 1.2s var(--ease) infinite;
+}
+
+.typing__dot:nth-child(2) {
+  animation-delay: 150ms;
+}
+
+.typing__dot:nth-child(3) {
+  animation-delay: 300ms;
+}
+
+@keyframes typing-bounce {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.5; }
+  30% { transform: translateY(-4px); opacity: 1; }
+}
+
+/* 回到底部浮钮 */
+.chat-to-bottom {
+  position: absolute;
+  right: var(--page-pad);
+  bottom: calc(100% - 100%);
+  bottom: 12px;
+  transform: translateY(-260px);
+  border: none;
+  background: var(--glass-strong);
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: blur(var(--glass-blur));
+  border: 0.5px solid var(--hairline);
+  border-radius: var(--radius-pill);
+  min-height: 36px;
+  padding: 0 var(--space-3);
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  font-size: var(--font-xs);
+  color: var(--text-2);
+  box-shadow: var(--shadow-float);
+  z-index: 5;
+}
+
+/* —— 引用条（Demo：输入框上方，点击跳原消息）—— */
 .chat-quote {
   display: flex;
   align-items: center;
-  justify-content: space-between;
   gap: var(--space-2);
-  padding: var(--space-2) var(--space-4);
-  font-size: calc(var(--font-xs) * var(--font-scale, 1));
-  color: var(--color-text-2);
-  border-top: 1px solid var(--color-border);
+  margin: var(--space-2) var(--page-pad) 0;
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface-2);
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-sm);
+  color: var(--text-2);
 }
 
-.icon-button--send {
-  background: var(--color-accent);
-  color: var(--color-on-accent);
+.chat-quote__text {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
-.icon-button--stop {
-  background: var(--color-danger-bg);
-  color: var(--color-danger-strong);
-}
-/* UI 重做轮（M6U-A）：删除原 .sheet/.sheet__panel/.sheet__item 同名冲突定义。
-   .sheet 唯一定义在 forms.css（底部面板）；chat.css 不再定义任何 sheet 类，
-   避免与 forms.css 双规则叠加把面板拉成全屏遮罩、内容被 flex 横排挤成竖条。 */
 
-.setting-row {
+/* —— 提示词包 chips —— */
+.prompt-chips {
+  display: flex;
+  gap: var(--space-2);
+  overflow-x: auto;
+  padding: var(--space-2) var(--page-pad) 0;
+  scrollbar-width: none;
+}
+
+.prompt-chips::-webkit-scrollbar {
+  display: none;
+}
+
+.prompt-chips__item {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-1);
+  min-height: 28px;
+  padding: var(--space-1) var(--space-3);
+  border-radius: var(--radius-pill);
+  border: 1px solid var(--hairline);
+  background: var(--surface);
+  color: var(--text-2);
+  font-size: var(--font-xs);
+  flex-shrink: 0;
+}
+
+.prompt-chips__scope {
+  font-size: var(--font-2xs);
+  color: var(--text-4);
+}
+
+/* —— 未绑模型提示条 —— */
+.chat-unbound-bar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
-  gap: var(--space-3);
-  padding: var(--space-3) var(--space-2);
-  font-size: calc(var(--font-sm) * var(--font-scale, 1));
+  gap: var(--space-2);
+  margin: var(--space-2) var(--page-pad) 0;
+  padding: var(--space-2) var(--space-3);
+  background: var(--warning-soft);
+  border-radius: var(--radius-sm);
+  font-size: var(--font-xs);
+  color: var(--text);
 }
 
-/* 三档宽度（360/390/412dp）下气泡占比保持稳定 */
-@media (min-width: 412px) {
-  .bubble {
-    max-width: 62%;
-  }
-}
-@media (max-width: 360px) {
-  .bubble {
-    max-width: 84%;
-  }
+.chat-unbound-bar__text {
+  flex: 1;
 }
 
-
-/* —— M3 审计⑧补齐：代码块不撑破 / 链接可点 / emoji 面板与键盘等高 / 上下文条预警色 —— */
-.msg-link {
-  color: var(--color-accent);
-  text-decoration: underline;
-  word-break: break-all;
-}
-.chat-ctxbar__level--warn {
-  color: var(--color-warning-strong);
-}
-.chat-ctxbar__level--danger {
-  color: var(--color-danger-strong);
-}
-
-/* M3 审计⑨：搜索定位高亮 */
-.msg-anchored {
-  outline: 2px solid var(--color-accent);
-  border-radius: var(--radius-md);
-  transition: outline-color 1.2s ease;
+/* —— 输入栏：56px 胶囊（Demo .composer）—— */
+.chat-inputbar {
+  display: flex;
+  align-items: flex-end;
+  gap: var(--space-1);
+  margin: var(--space-2) var(--page-pad);
+  padding: var(--space-1);
+  min-height: var(--composer-min);
+  background: var(--surface);
+  border: 0.5px solid var(--hairline);
+  border-radius: var(--radius-2xl);
+  box-shadow: 0 1px 4px rgba(0, 0, 0, 0.05);
+  flex-shrink: 0;
 }
 
-/* —— M7 组件归位：P05 表情面板（原 chat/social 四处碎片定义合一）—— */
+.chat-input {
+  flex: 1;
+  min-width: 0;
+  border: none;
+  outline: none;
+  resize: none;
+  background: transparent;
+  color: var(--text);
+  font-size: var(--font-base);
+  line-height: 1.5;
+  max-height: 120px;
+  padding: var(--space-3) var(--space-1);
+}
+
+.chat-input::placeholder {
+  color: var(--text-3);
+}
+
+.chat-inputbar .icon-button {
+  color: var(--text-2);
+  width: 44px;
+  height: 44px;
+}
+
+.send-button {
+  width: 40px;
+  height: 40px;
+  border-radius: var(--radius-pill);
+  border: none;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: var(--font-xs);
+  font-weight: 600;
+  flex-shrink: 0;
+  align-self: center;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+.send-button:disabled {
+  background: var(--surface-3);
+  color: var(--text-4);
+}
+
+.send-button--stop {
+  background: var(--danger-soft);
+  color: var(--danger);
+}
+
+/* —— 表情面板（inpanel：绝对定位在输入栏上方，键盘弹起时随 --keyboard-inset）—— */
 .chat-emoji-panel {
   position: absolute;
-  left: var(--page-padding);
-  right: var(--page-padding);
-  bottom: 76px;
+  left: var(--page-pad);
+  right: var(--page-pad);
+  bottom: calc(var(--composer-min) + var(--space-3) + var(--keyboard-inset));
   z-index: 4;
+  background: var(--surface);
+  border: 0.5px solid var(--hairline);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-float);
+  max-height: 240px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: var(--space-3);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+}
+
+.chat-emoji-panel__tabs {
+  display: flex;
+  gap: var(--space-2);
+  overflow-x: auto;
+  scrollbar-width: none;
+  flex-shrink: 0;
+}
+
+.chat-emoji-panel__tabs::-webkit-scrollbar {
+  display: none;
+}
+
+.chat-emoji-panel__tab {
+  border: none;
+  background: transparent;
+  color: var(--text-3);
+  font-size: var(--font-sm);
+  font-weight: 600;
+  padding: var(--space-1) var(--space-2);
+  border-radius: var(--radius-sm);
+  flex-shrink: 0;
+  min-height: 32px;
+}
+
+.chat-emoji-panel__tab--active {
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+
+.chat-emoji-panel__grid {
   display: grid;
   grid-template-columns: repeat(8, 1fr);
   gap: var(--space-1);
-  height: var(--keyboard-inset, 260px);
-  overflow-y: auto;
-  overscroll-behavior: contain;
-  align-content: start;
-  padding: var(--space-3);
-  padding-bottom: calc(var(--space-3) + env(safe-area-inset-bottom, 0px));
-  border: 1px solid var(--color-border);
-  border-radius: var(--radius-md);
-  background: var(--color-surface);
 }
-/* M7 表情包（用户素材）：GIF 按钮项，触控目标 ≥44px（web-design-guidelines 触控规则） */
+
 .chat-emoji-panel__item {
   display: inline-flex;
   align-items: center;
@@ -219,16 +757,119 @@
   background: transparent;
   border-radius: var(--radius-sm);
 }
+
+.chat-emoji-panel__item:active {
+  background: var(--surface-2);
+}
+
 .chat-emoji-panel__item img {
   width: 32px;
   height: 32px;
   object-fit: contain;
 }
-/* 气泡内联表情：28px 随行基线（shadcn 图文混排口径） */
-.msg-sticker-inline {
-  width: 28px;
-  height: 28px;
+
+.chat-emoji-pack__title {
+  font-size: var(--font-xs);
+  color: var(--text-3);
+  margin: var(--space-1) 0;
+}
+
+.chat-emoji-pack__grid {
+  display: grid;
+  grid-template-columns: repeat(8, 1fr);
+  gap: var(--space-1);
+}
+
+.chat-emoji-pack__item {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-width: var(--touch-min);
+  min-height: var(--touch-min);
+  border: none;
+  background: transparent;
+  border-radius: var(--radius-sm);
+}
+
+.chat-emoji-pack__item img {
+  width: 36px;
+  height: 36px;
   object-fit: contain;
-  vertical-align: middle;
-  margin: 0 2px;
+}
+
+/* —— 附件面板（inpanel）—— */
+.chat-attach-panel {
+  position: absolute;
+  left: var(--page-pad);
+  right: var(--page-pad);
+  bottom: calc(var(--composer-min) + var(--space-3) + var(--keyboard-inset));
+  z-index: 4;
+  background: var(--surface);
+  border: 0.5px solid var(--hairline);
+  border-radius: var(--radius-md);
+  box-shadow: var(--shadow-float);
+  padding: var(--space-3);
+  display: flex;
+  gap: var(--space-2);
+}
+
+.chat-attach-panel__item {
+  flex: 1;
+  min-height: 72px;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-1);
+  background: var(--surface-2);
+  border: none;
+  border-radius: var(--radius-sm);
+  font-size: var(--font-xs);
+  color: var(--text-2);
+}
+
+.chat-attach-panel__item:disabled {
+  opacity: 0.5;
+}
+
+/* —— Token 明细 sheet 列表 —— */
+.usage-list {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2);
+  font-size: var(--font-sm);
+  color: var(--text-2);
+}
+
+.usage-list li {
+  background: var(--surface-2);
+  border-radius: var(--radius-sm);
+  padding: var(--space-2) var(--space-3);
+  font-variant-numeric: tabular-nums;
+}
+
+.sheet__hint {
+  margin: 0 0 var(--space-3);
+  font-size: var(--font-xs);
+  color: var(--text-3);
+}
+
+/* 开关行（M7 合并版留任） */
+.switch-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: var(--touch-min);
+  padding: var(--space-2) 0;
+}
+
+/* —— 自适应：412 档气泡上限放宽 —— */
+@media (min-width: 412px) {
+  .msg-bubble-wrap {
+    max-width: 76%;
+  }
 }

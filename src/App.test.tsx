@@ -273,22 +273,23 @@ describe("移动壳骨架（M0）", () => {
 
   it("样式规则：键盘打开时底栏 display:none，触控目标 ≥44dp，尺寸全部走变量", () => {
     const root = __dirname;
-    const shell = readFileSync(resolve(root, "styles/shell.css"), "utf8");
+    // M8：外壳/底栏/图标按钮样式归位 base.css（tokens→base→shell→forms→chat→social 加载序）
+    const shell = readFileSync(resolve(root, "styles/base.css"), "utf8");
     const tokens = readFileSync(resolve(root, "styles/tokens.css"), "utf8");
     expect(shell).toMatch(/:root\[data-keyboard="open"\]\s*\.tabbar\s*\{\s*display:\s*none;/);
     expect(tokens).toMatch(/--touch-min:\s*44px;/);
-    expect(shell).toMatch(/\.tabbar__item\s*\{[^}]*flex:\s*1 1 0;/);
+    expect(shell).toMatch(/\.tab-item\s*\{[^}]*flex:\s*1;/);
     expect(shell).toMatch(/\.icon-button\s*\{[^}]*width:\s*var\(--touch-min\);[^}]*height:\s*var\(--touch-min\);/);
     expect(tokens).toMatch(/--safe-top:\s*env\(safe-area-inset-top/);
     expect(tokens).toMatch(/--safe-bottom:\s*env\(safe-area-inset-bottom/);
-    // 不写死颜色十六进制以外的视觉常量：tokens.css 之外的颜色应全部来自 var()
+    // 不写死颜色：tokens.css 之外的颜色应全部来自 var()
     expect(shell).not.toMatch(/#[0-9a-fA-F]{3,8}\b/);
   });
 
   it("四 Tab 文案与页面标题符合 S2 页面地图", () => {
     boot();
     const labels = ["tab-messages", "tab-contacts", "tab-moments", "tab-me"].map(
-      (id) => screen.getByTestId(id).querySelector(".tabbar__label")?.textContent,
+      (id) => screen.getByTestId(id).querySelector(".tab-item__label")?.textContent,
     );
     expect(labels).toEqual(["消息", "通讯录", "动态", "我的"]);
     // M5 修复轮 P1-18：懒挂载——先切到「我的」再断言其内容

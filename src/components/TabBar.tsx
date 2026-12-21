@@ -62,7 +62,7 @@ export function TabBar({ active }: { active: TabKey }) {
           <a
             key={tab.key}
             href={tab.path}
-            className={`tabbar__item${isActive ? " is-active" : ""}`}
+            className={`tab-item${isActive ? " tab-item--active" : ""}`}
             aria-current={isActive ? "page" : undefined}
             data-testid={`tab-${tab.key}`}
             onClick={(event) => {
@@ -70,18 +70,17 @@ export function TabBar({ active }: { active: TabKey }) {
               navigate(tab.path);
             }}
           >
-            <span className="tabbar__iconwrap">
-              <Icon name={tab.icon as IconName} size={24} />
-              {tab.key === "messages" && unread > 0 ? (
-                <span className="tabbar__badge" data-testid="tab-messages-badge">
-                  {unread > 99 ? "99+" : unread}
-                </span>
-              ) : null}
-              {tab.key === "moments" && momentsDot ? (
-                <span className="tabbar__dot" data-testid="tab-moments-dot" aria-label="有新动态" />
-              ) : null}
-            </span>
-            <span className="tabbar__label">{tab.label}</span>
+            <Icon name={tab.icon as IconName} size={24} />
+            {tab.key === "messages" && unread > 0 ? (
+              // 06 Demo 硬规则：未读徽标数字 flex 居中（min-width 16px + padding）
+              <span className="badge" data-testid="tab-messages-badge">
+                {unread > 99 ? "99+" : unread}
+              </span>
+            ) : null}
+            {tab.key === "moments" && momentsDot ? (
+              <span className="tab-item__dot" data-testid="tab-moments-dot" aria-label="有新动态" />
+            ) : null}
+            <span className="tab-item__label">{tab.label}</span>
           </a>
         );
       })}
