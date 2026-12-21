@@ -6651,6 +6651,7 @@ for f in glob.glob('src-tauri/icons/*.png'):
 for f in glob.glob('src-tauri/icons/ios/*.png'):
     m = re.search(r'(\d+(?:\.\d+)?)x\d+(?:\.\d+)?@(\d)x', os.path.basename(f))
     save(int(float(m.group(1))*int(m.group(2))) if m else 1024, f)
+src.resize((512,512)).save('src-tauri/icons/icon.png')
 src.save('src-tauri/icons/icon.ico', sizes=[(16,16),(32,32),(48,48),(64,64),(128,128),(256,256)])
 src.save('src-tauri/icons/icon.icns')
 print('icons generated from embedded png')
