@@ -80,6 +80,20 @@ img {
 
 .tab-panel[aria-hidden="true"] {
   visibility: hidden;
+  position: absolute;
+  inset: 0;
+}
+
+/* 二级页全屏覆盖 stage（修复真机引导页被四个 tab-panel 挤成窄列） */
+.secondary-page {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  background: var(--bg);
+  z-index: 2;
 }
 
 /* 滚动容器（M6U 留任：滚动位置记忆 data-scroll-key） */
