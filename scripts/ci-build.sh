@@ -4,7 +4,7 @@ exec > >(tee /tmp/ci.log) 2>&1
 set -x
 fail() {
   echo "::error::CI failed, last log lines:"
-  tail -60 /tmp/ci.log | while IFS= read -r l; do echo "::error::$l"; done
+  grep -iE 'error|failed|panic' /tmp/ci.log | tail -40 | while IFS= read -r l; do echo "::error::$l"; done
   exit 1
 }
 trap fail ERR
