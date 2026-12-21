@@ -8,7 +8,9 @@ import { api, type FriendListItem } from "../lib/api";
 import { goBack, navigate, type TabKey } from "../lib/router";
 import {
   ACCENT_PRESETS,
+  applyCustomCss,
   applyTheme,
+  CUSTOM_CSS_SETTING_KEY,
   hasOwnChatBg,
   loadTheme,
   resetTheme,
@@ -26,6 +28,11 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
   const [bgError, setBgError] = useState<string | null>(null);
   // UI 重做轮 M6U-B：一屏分段（样式 / 聊天背景 / 气泡与主题包），预览常驻置顶
   const [seg, setSeg] = useState<"style" | "bg" | "bubble">("style");
+  // M8 双层扩展：自定义 CSS 文本域状态（气泡分段页内编辑）
+  const [customCss, setCustomCss] = useState("");
+  useEffect(() => {
+    void api.settingGet("theme.customCss").then((css) => setCustomCss(css ?? "")).catch(() => undefined);
+  }, []);
   const globalBgRef = useRef<HTMLInputElement>(null);
   const friendBgRef = useRef<HTMLInputElement>(null);
 
@@ -305,6 +312,46 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
           </span>
           <Icon name="chevron-right" size={18} className="entry-row__chevron" />
         </button>
+
+        {/* M8 双层扩展：自定义 CSS（最高优先级层，06 Demo 外观页规格） */}
+        <h3 className="section-title">自定义 CSS（最高层，覆盖以上全部）</h3>
+        <div className="card" data-testid="p10-custom-css">
+          <textarea
+            className="text-input"
+            rows={5}
+            aria-label="自定义 CSS"
+            placeholder={":root { --accent: #2f6fed; }"}
+            data-testid="p10-custom-css-input"
+            value={customCss}
+            onChange={(e) => setCustomCss(e.target.value)}
+          />
+          <div className="form-actions">
+            <button
+              type="button"
+              className="ghost-button"
+              data-testid="p10-custom-css-clear"
+              onClick={async () => {
+                setCustomCss("");
+                applyCustomCss(null);
+                await api.settingSet(CUSTOM_CSS_SETTING_KEY, "").catch(() => undefined);
+              }}
+            >
+              一键恢复
+            </button>
+            <button
+              type="button"
+              className="primary-button"
+              data-testid="p10-custom-css-save"
+              onClick={async () => {
+                applyCustomCss(customCss);
+                await api.settingSet(CUSTOM_CSS_SETTING_KEY, customCss.trim()).catch(() => undefined);
+              }}
+            >
+              保存并应用
+            </button>
+          </div>
+          <p className="token-card__hint">只作用于展示层；禁止 fixed 全屏遮罩劫持输入（安全界限见「我的 · 设计规格」页）。</p>
+        </div>
           </>
         ) : null}
       </div>
