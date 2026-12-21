@@ -1,6 +1,4 @@
-<!-- 絮语 App 图标源：蓝灰 #476b9c 底 + 白色对话气泡 +「絮」。
-     PNG 全密度由 scripts/gen-app-icon.py 同几何绘制（字体 Noto Sans CJK Bold）。
-     注：SVG 内文字未转曲，换机渲染需有中文字体；交付 PNG 不受影响。 -->
+<!-- 已废弃：正式版图标为柳枝柳絮粉白定版 PNG，base64 内嵌于 scripts/ci-build.sh，构建时生成全密度。本文件仅保留占位，勿再使用。 -->
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
   <rect width="1024" height="1024" rx="224" fill="#476b9c"/>
   <path d="M332 252h360a120 120 0 0 1 120 120v200a120 120 0 0 1-120 120H470l-138 118v-118a120 120 0 0 1-120-120V372a120 120 0 0 1 120-120z" fill="#ffffff"/>

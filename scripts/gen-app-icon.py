@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
-"""絮语 App 图标生成：蓝灰 #476b9c + 白色对话气泡 +「絮」。
+"""已废弃：正式版图标见 scripts/ci-build.sh 内嵌定版 PNG，勿运行本脚本（会覆盖新图标）。
+
+原絮语 App 图标生成：蓝灰 #476b9c + 白色对话气泡 +「絮」。
 
 源几何与 assets/app-icon.svg 一致；4x 超采样绘制后降采样，边缘平滑。
 输出：assets/app-icon.png(1024)、src-tauri/icons 全尺寸（含 iOS）、
