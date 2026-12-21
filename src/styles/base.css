@@ -320,7 +320,8 @@ img {
 }
 
 .btn--sm {
-  min-height: 32px;
+  min-height: var(--touch-min);
+  min-width: var(--touch-min);
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-sm);
   font-size: var(--font-sm);
@@ -360,7 +361,8 @@ img {
 }
 
 .ghost-button--sm {
-  min-height: 32px;
+  min-height: var(--touch-min);
+  min-width: var(--touch-min);
   padding: var(--space-2) var(--space-3);
   border-radius: var(--radius-sm);
   font-size: var(--font-sm);
@@ -400,8 +402,8 @@ img {
 }
 
 .icon-button--sm {
-  width: 32px;
-  height: 32px;
+  width: var(--touch-min);
+  height: var(--touch-min);
 }
 
 .icon-button:disabled {
@@ -459,7 +461,7 @@ img {
 
 .segmented__item {
   flex: 1;
-  min-height: 34px;
+  min-height: var(--touch-min);
   border: none;
   border-radius: 10px;
   background: transparent;
@@ -478,7 +480,7 @@ img {
 
 /* —— 胶囊 chips（06 Demo .chip）—— */
 .chip {
-  min-height: 32px;
+  min-height: var(--touch-min);
   padding: var(--space-1) var(--space-3);
   border-radius: var(--radius-pill);
   border: 1px solid var(--hairline);
@@ -625,4 +627,33 @@ img {
 :focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+
+/* —— M8 收尾：空插件槽不占位 / 长文本断行 / 触控与三档断点 —— */
+[hidden] { display: none !important; }
+.tab-item { min-height: var(--touch-min); }
+.tab-item__label { text-align: center; overflow-wrap: anywhere; }
+.search-box__cancel { min-height: var(--touch-min); min-width: var(--touch-min); }
+.sheet__title, .toast, .state-card__hint, .placeholder-note { overflow-wrap: anywhere; }
+body .provider-row { flex-wrap: wrap; }
+body .provider-row__name, body .provider-row__meta,
+body .entry-row__title, body .entry-row__subtitle,
+body .notice-card > span, body .switch-row > span,
+body .spec-row__name, body .spec-row__use,
+body .perm-list li, body .field-note, body .hint-line {
+  white-space: normal;
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+body .diag-preview { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 40dvh; overflow-y: auto; }
+body .layer-bar { flex-wrap: wrap; }
+body .segmented__item { overflow-wrap: anywhere; }
+@media (max-width: 390px) {
+  :root { --page-x: 16px; --page-pad: 16px; }
+}
+@media (min-width: 412px) {
+  :root { --page-x: 24px; --page-pad: 24px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sheet, .sheet-mask { animation: none; }
 }

@@ -52,6 +52,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
   const [snapshots, setSnapshots] = useState<SnapshotItem[]>([]);
   const [dbRecovery, setDbRecovery] = useState<string | null>(null);
   const [desktopOpen, setDesktopOpen] = useState(false);
+  const [rollbackTarget, setRollbackTarget] = useState<SnapshotItem | null>(null);
   // UI 重做轮 M6U-B：一屏分段（导出/导入/自动/互通）
   const [seg, setSeg] = useState<"export" | "import" | "auto" | "interop">("export");
   const fileRef = useRef<HTMLInputElement>(null);
@@ -77,11 +78,18 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
   }, []);
 
   const setAuto = (key: string, value: string) => {
-    void api.settingSet(key, value).catch(() => undefined);
+    const prev = { autoEnabled, autoCopies, autoInterval };
+    void api.settingSet(key, value).catch(() => {
+      setAutoEnabled(prev.autoEnabled);
+      setAutoCopies(prev.autoCopies);
+      setAutoInterval(prev.autoInterval);
+      setToast("自动备份设置保存失败，已还原");
+    });
     if (key === "backup.auto_enabled") setAutoEnabled(value === "1");
     if (key === "backup.auto_copies") setAutoCopies(value);
     if (key === "backup.auto_interval_days") setAutoInterval(value);
-    if (value === "1" || key !== "backup.auto_enabled") {
+    const willEnable = key === "backup.auto_enabled" ? value === "1" : autoEnabled;
+    if (willEnable) {
       // 设置即触发一次时机判定（本地，不上传）
       void backupApi
         .autoRun(Number(key === "backup.auto_copies" ? value : autoCopies) || 3, Number(key === "backup.auto_interval_days" ? value : autoInterval) || 7)
@@ -241,6 +249,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
               type="button"
               className={`segmented__item ${seg === v ? "is-active" : ""}`}
               data-testid={`p13-tab-${v}`}
+              aria-pressed={seg === v}
               onClick={() => setSeg(v)}
             >
               {label}
@@ -270,15 +279,26 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
                 </label>
               ))}
             </div>
+            <div className="detail-actions detail-actions--switches">
+              <label className="switch-row" data-testid="p13-encrypt">
+                <span>备份加密（未生效：后端暂不支持密码加密，导出为未加密文件，请妥善保管；忘记密码无法恢复的加密导出待后端支持）</span>
+                <input type="checkbox" disabled checked={false} readOnly />
+              </label>
+            </div>
             <p className="placeholder-note" data-testid="p13-nokey-note">
               API Key 永不进备份：服务商地址与模型配置会随备份导出，恢复后请在「模型服务」重填 Key。
             </p>
+            {!Object.values(sections).some(Boolean) ? (
+              <p className="form-error" role="alert" data-testid="p13-export-empty">
+                至少勾选一项才能导出。
+              </p>
+            ) : null}
             <div className="form-actions">
               <button
                 type="button"
                 className="primary-button"
                 data-testid="p13-export"
-                disabled={busy === "export"}
+                disabled={busy === "export" || !Object.values(sections).some(Boolean)}
                 onClick={() => void doExport()}
               >
                 {busy === "export" ? "导出中…" : "导出备份（本地生成，不经服务器）"}
@@ -356,17 +376,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
                       type="button"
                       className="ghost-button ghost-button--sm"
                       data-testid={`p13-rollback-${s.atMs}`}
-                      onClick={() => {
-                        if (!window.confirm("回滚将用该快照覆盖当前数据（回滚前也会自动再留快照），确定？")) return;
-                        void backupApi
-                          .rollback(s.name)
-                          .then((rep) => {
-                            setReport(rep);
-                            setToast("已回滚到该快照");
-                            refresh();
-                          })
-                          .catch((e) => setToast(String(e)));
-                      }}
+                      onClick={() => setRollbackTarget(s)}
                     >
                       回滚
                     </button>
@@ -398,6 +408,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
                     key={v}
                     type="button"
                     className={`segmented__item ${autoCopies === v ? "is-active" : ""}`}
+                    aria-pressed={autoCopies === v}
                     onClick={() => setAuto("backup.auto_copies", v)}
                   >
                     {v} 份
@@ -417,6 +428,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
                     key={v}
                     type="button"
                     className={`segmented__item ${autoInterval === v ? "is-active" : ""}`}
+                    aria-pressed={autoInterval === v}
                     onClick={() => setAuto("backup.auto_interval_days", v)}
                   >
                     {label}
@@ -543,6 +555,43 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
                 取消
               </button>
             </div>
+        </Sheet>
+      ) : null}
+
+      {rollbackTarget ? (
+        <Sheet
+          onClose={() => setRollbackTarget(null)}
+          testId="p13-rollback-dialog"
+          closeOnMask={false}
+          title={<>回滚到这份快照？</>}
+        >
+          <p className="form-error">
+            将用 {fmtTimeMs(rollbackTarget.atMs)} 的快照覆盖当前数据；回滚前会自动再留一份当前快照，随时能滚回来。
+          </p>
+          <div className="form-actions">
+            <button type="button" className="ghost-button" onClick={() => setRollbackTarget(null)}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="danger-button"
+              data-testid="p13-rollback-confirm"
+              onClick={() => {
+                const target = rollbackTarget;
+                setRollbackTarget(null);
+                void backupApi
+                  .rollback(target.name)
+                  .then((rep) => {
+                    setReport(rep);
+                    setToast("已回滚到该快照");
+                    refresh();
+                  })
+                  .catch((e) => setToast(String(e)));
+              }}
+            >
+              确认回滚
+            </button>
+          </div>
         </Sheet>
       ) : null}
 

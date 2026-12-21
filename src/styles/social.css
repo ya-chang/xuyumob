@@ -1273,3 +1273,116 @@
   border-radius: var(--radius-lg);
   margin: var(--space-2) 0;
 }
+
+/* —— 定版核对轮（四 Tab + 动态发布/详情）：截断/触控/对比度/无横滚 ——
+   social.css 最后加载，此处覆盖上方旧规则与 shell.css 同名规则。 */
+.page-scroll { overflow-x: hidden; }
+.search-box { margin: 0; padding: 0 var(--space-2) 0 var(--space-3); min-height: 44px; }
+.search-box__input { min-width: 0; min-height: 44px; font-size: var(--font-base); }
+.search-box__cancel { min-height: 44px; min-width: 44px; flex-shrink: 0; }
+.model-hint { margin: 0 0 var(--space-2); }
+.model-hint span { min-width: 0; overflow-wrap: anywhere; }
+.conversation-row__name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.conversation-row__preview > span:last-child {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.draft-flag { color: color-mix(in srgb, var(--warning) 68%, black); }
+.conversation-row .unread-badge { background: color-mix(in srgb, var(--danger) 88%, black); }
+.search-hit__text { flex: 1; }
+.search-hit__name, .search-hit__snippet {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.friend-chip { min-height: 44px; }
+.contact-group__title { min-height: 44px; overflow-wrap: anywhere; }
+/* 字母索引悬浮右侧：列表行右缩避让，更多按钮不被遮 */
+.contacts-scroll .friend-row { width: calc(100% - 2 * var(--page-pad) - 26px); }
+.contacts-scroll .contact-group__title { padding-right: calc(var(--page-pad) + 26px); }
+.alpha-index__item { min-width: 28px; min-height: 28px; }
+.friend-row__text { min-width: 0; }
+.moment-card__who { min-width: 0; flex: 1; }
+.moment-card__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.moment-card__location span { min-width: 0; overflow-wrap: anywhere; }
+.moment-card__text { overflow-wrap: anywhere; }
+.moments-cover__name {
+  max-width: 55vw;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.identity-switch { scrollbar-width: none; padding-top: var(--space-2); }
+.identity-switch::-webkit-scrollbar { display: none; }
+.identity-chip {
+  min-height: 44px;
+  max-width: 180px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.moment-location { min-height: 44px; }
+.moment-location input { min-width: 0; min-height: 44px; }
+/* 图片移除/移动小按钮：视觉 22px，伪元素扩到 44px 触控 */
+.moment-grid__remove::after,
+.moment-grid__move::after {
+  content: "";
+  position: absolute;
+  inset: -11px;
+}
+.profile-card { cursor: pointer; }
+.profile-card__text { min-width: 0; }
+.profile-card__name {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.profile-card .ghost-button { flex-shrink: 0; min-height: 44px; }
+.stats-row { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: var(--space-2); padding: 0; background: transparent; }
+.stats-cell {
+  min-width: 0;
+  background: var(--surface);
+  border: 0.5px solid var(--hairline);
+  border-radius: var(--radius-md);
+  padding: var(--space-3) var(--space-1);
+}
+.stats-cell__num {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.token-card__row { flex-wrap: wrap; gap: var(--space-2) var(--space-4); }
+.entry-grid__item { min-height: 72px; min-width: 0; }
+.entry-grid__item span {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.version-line, .entry-row__chevron { color: var(--text-3); }
+.conversation-row:focus-visible,
+.friend-row:focus-visible,
+.moment-card:focus-visible,
+.profile-card:focus-visible,
+.friend-chip:focus-visible,
+.identity-chip:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+@media (prefers-reduced-motion: reduce) {
+  .conv-swipe__row { transition: none; }
+}

@@ -47,6 +47,7 @@ beforeEach(() => {
   }));
   mocks.friendSaveLorebook.mockResolvedValue([]);
   mocks.friendNameExists.mockResolvedValue(null);
+  mocks.friendList.mockResolvedValue([{ id: "f9", name: "阿棠", remark: null, groupName: "常聊" }]);
   mocks.charaParse.mockResolvedValue({
     name: "林小满",
     description: "插画师",
@@ -251,5 +252,45 @@ describe("P07 定版：网名/备注、作息总开关、采样拉条", () => {
     expect((screen.getByTestId("p07-sampling-temperature") as HTMLInputElement).value).toBe("0.8");
     await userEvent.click(screen.getByTestId("p07-params-reset-all"));
     expect((screen.getByTestId("p07-max-reply") as HTMLInputElement).value).toBe("1024");
+  });
+});
+
+describe("P07 世界书上限与分组点选（定版）", () => {
+  it("分组 chip 可点选；世界书空态与上限说明可见", async () => {
+    boot("/friend-edit/new");
+    render(<FriendEditPage parentTab="contacts" friendId="new" />);
+    await screen.findByTestId("p07-name");
+    await userEvent.click(await screen.findByTestId("p07-group-chip-常聊"));
+    expect((screen.getByTestId("p07-group") as HTMLInputElement).value).toBe("常聊");
+    expect(screen.getByTestId("p07-group-chip-常聊").getAttribute("aria-pressed")).toBe("true");
+
+    await userEvent.click(screen.getByTestId("p07-tab-advanced"));
+    await userEvent.click(screen.getByTestId("p07-fold-worldbook"));
+    expect(await screen.findByTestId("p07-worldbook-empty")).toBeTruthy();
+    expect(screen.getByTestId("p07-worldbook").textContent).toContain("单个触发词最多 20 字");
+    expect(screen.getByTestId("p07-worldbook").textContent).toContain("内容最多 500 字");
+  });
+
+  it("触发词超 20 字保存被拦并定位，不落库；参数区无携带轮数假拉条", async () => {
+    boot("/friend-edit/new");
+    render(<FriendEditPage parentTab="contacts" friendId="new" />);
+    await screen.findByTestId("p07-name");
+    await userEvent.type(screen.getByTestId("p07-name"), "小雨");
+    await userEvent.click(screen.getByTestId("p07-tab-advanced"));
+    await userEvent.click(screen.getByTestId("p07-fold-worldbook"));
+    await userEvent.click(await screen.findByTestId("p07-wb-add"));
+    fireEvent.change(screen.getByTestId("p07-wb-keys-0"), { target: { value: "这是一个超过二十个字的触发词啊啊啊啊啊啊啊啊" } });
+    expect(await screen.findByTestId("p07-wb-keys-error-0")).toBeTruthy();
+    const content = screen.getByTestId("p07-wb-content-0") as HTMLTextAreaElement;
+    expect(content.maxLength).toBe(500);
+    await userEvent.click(screen.getByTestId("p07-save"));
+    expect((await screen.findByTestId("p07-save-error")).textContent).toContain("触发词超过 20 字");
+    expect(mocks.friendSaveFull).not.toHaveBeenCalled();
+
+    await userEvent.click(screen.getByTestId("p07-fold-params"));
+    const params = await screen.findByTestId("p07-params");
+    expect(params.textContent).toContain("携带对话轮数");
+    expect(params.textContent).toContain("不放假拉条");
+    expect(screen.queryByTestId("p07-sampling-carryRounds")).toBeNull();
   });
 });

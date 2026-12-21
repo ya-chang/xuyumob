@@ -8,6 +8,7 @@ import { useEffect, useState } from "react";
 import type { ReactElement } from "react";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
+import { FoldSection } from "../components/FoldSection";
 import { appInfo, logTail, updateApi, type AppInfoView } from "../lib/api";
 import { goBack, type TabKey } from "../lib/router";
 
@@ -232,6 +233,21 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
           ) : null}
         </div>
 
+        <FoldSection title="隐私说明" testId="p15-fold-privacy">
+          <p className="field-note" data-testid="p15-privacy">
+            朋友、聊天记录、记忆与动态只保存在本机。没有账号，没有云同步。聊天时只有对话内容发往你自己绑定的模型服务商；
+            API 密钥存本机安全区，永不进入备份包。检查更新需手动触发，不自动联网。
+          </p>
+        </FoldSection>
+        <FoldSection title="开源许可" testId="p15-fold-license">
+          <ul className="perm-list" data-testid="p15-license">
+            <li>絮语移动端 · MIT</li>
+            <li>Tauri · MIT / Apache-2.0</li>
+            <li>SQLite · Public Domain</li>
+          </ul>
+          <p className="field-note">完整许可文本见各开源项目仓库。</p>
+        </FoldSection>
+
         <h3 className="section-title">反馈</h3>
         <div className="detail-actions">
           <button
@@ -271,7 +287,12 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
                 className="primary-button"
                 data-testid="p15-diag-confirm"
                 onClick={async () => {
-                  await navigator.clipboard.writeText(buildDiagnostic(info, diagLog)).catch(() => undefined);
+                  try {
+                    await navigator.clipboard.writeText(buildDiagnostic(info, diagLog));
+                  } catch {
+                    setInstallMsg("复制失败，请长按预览文本手动复制");
+                    return;
+                  }
                   setDiagOpen(false);
                   setCopied(true);
                   setTimeout(() => setCopied(false), 2000);

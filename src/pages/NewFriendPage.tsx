@@ -103,7 +103,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
   };
 
   const confirmImport = async (mode: "fresh" | "replace" | "copy") => {
-    if (!preview) return;
+    if (!preview || busy) return; // 连点锁：一次导入只落一次库
     setBusy(true);
     try {
       let target = preview.draft;
@@ -132,6 +132,9 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
     }
   };
 
+  const overLimitCount = (preview?.card.worldbook ?? []).filter(
+    (w) => w.content.length > 500 || w.keywords.some((k) => k.length > 20),
+  ).length;
   const personaSummary = [preview?.card.description, preview?.card.personality].filter(Boolean).join(" · ");
   const personaText = [preview?.card.description, preview?.card.personality, preview?.card.scenario].filter(Boolean).join("\n");
 
@@ -139,13 +142,16 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
     <section className="secondary-page" data-testid="secondary-P08" data-page-id="P08">
       <PageHeader title="新建朋友" onBack={() => goBack(parentTab)} testId="secondary-header-P08" />
       <div className="page-scroll" data-testid="secondary-scroll-P08">
+        <p className="hint-line" data-testid="p08-intro">
+          自己设定人设、作息与说话方式；模板只是起点，网名、备注、人设、作息都能改。创建后先绑定模型，才能开始聊天。
+        </p>
         <h2 className="section-title">创建方式</h2>
         <div className="entry-list">
           <button type="button" className="provider-row" onClick={() => fileInput.current?.click()} data-testid="p08-import">
             <Icon name="folder-open" size={20} />
             <span className="provider-row__text">
               <span className="provider-row__name">导入角色卡</span>
-              <span className="provider-row__meta">支持 V2 JSON / PNG 角色卡 · 先预览再确认</span>
+              <span className="provider-row__meta">高级 · V2 JSON / PNG 格式，导入前先预览；密钥与聊天记录不在角色卡里</span>
             </span>
             <Icon name="chevron-right" size={18} className="entry-row__chevron" />
           </button>
@@ -170,6 +176,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
           ref={fileInput}
           type="file"
           accept=".json,.png,application/json,image/png"
+          aria-label="选择角色卡文件"
           hidden
           data-testid="p08-file-input"
           onChange={(e) => {
@@ -190,6 +197,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
                 setPendingDraft(t.build());
                 navigate("/friend-edit/new");
               }}
+              aria-label={`用模板「${t.name}」创建朋友`}
               data-testid={`p08-template-${t.id}`}
             >
               <span className="template-card__name">{t.name}</span>
@@ -232,9 +240,32 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
               粗略估算约 {roughTokens(personaText)} Token（粗略估算，不计量不落库）
               {roughTokens(personaText) > 600 ? <span className="form-error"> 偏长，导入后建议拆到世界书</span> : null}
             </p>
-            <p data-testid="p08-preview-worldbook">世界书：{preview.card.worldbook.length} 条</p>
+            <div data-testid="p08-preview-worldbook">
+              世界书：{preview.card.worldbook.length} 条
+              {preview.card.worldbook.length > 0 ? (
+                <details data-testid="p08-preview-worldbook-body">
+                  <summary>查看条目</summary>
+                  <ul className="preview-list">
+                    {preview.card.worldbook.map((w, i) => (
+                      <li key={i}>
+                        {w.title || "（未命名条目）"}
+                        {w.keywords.length > 0 ? ` · 触发词：${w.keywords.join("、")}` : " · 常驻"}
+                      </li>
+                    ))}
+                  </ul>
+                </details>
+              ) : null}
+            </div>
+            {overLimitCount > 0 ? (
+              <p className="form-error" data-testid="p08-preview-overlimit">
+                有 {overLimitCount} 条世界书超过上限（单个触发词 20 字 / 内容 500 字），导入后编辑保存前需缩短。
+              </p>
+            ) : null}
+            {preview.card.tags.length > 0 ? (
+              <p data-testid="p08-preview-tags">标签：{preview.card.tags.join("、")}</p>
+            ) : null}
             <p data-testid="p08-preview-greeting">开场白：{preview.card.firstMes || "（无）"}</p>
-            <p data-testid="p08-preview-examples">
+            <div data-testid="p08-preview-examples">
               示例对话：
               {preview.card.mesExample ? (
                 <details data-testid="p08-preview-examples-body">
@@ -244,10 +275,10 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
               ) : (
                 "无"
               )}
-            </p>
+            </div>
             <p className="hint-line">导入内容不带任何 API Key / 模型服务信息；导入后需为朋友单独绑定模型。</p>
             <div className="form-actions">
-              <button type="button" className="ghost-button" onClick={() => setPreview(null)} data-testid="p08-preview-cancel">
+              <button type="button" className="ghost-button" onClick={() => setPreview(null)} disabled={busy} data-testid="p08-preview-cancel">
                 取消
               </button>
               <button type="button" className="primary-button" onClick={() => void confirmImport("fresh")} disabled={busy} data-testid="p08-preview-confirm">
@@ -258,7 +289,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
       ) : null}
 
       {dup ? (
-        <Sheet onClose={() => setDup(null)} testId="p08-dup-dialog" closeOnMask={false} title={<>已有同名朋友「{dup.name}」</>}>
+        <Sheet onClose={() => setDup(null)} testId="p08-dup-dialog" closeOnMask={false} title={<>已有同网名朋友「{dup.name}」</>}>
             <div className="leave-actions">
               <button type="button" className="primary-button" onClick={() => void confirmImport("replace")} data-testid="p08-dup-replace">
                 覆盖（用导入内容替换他）

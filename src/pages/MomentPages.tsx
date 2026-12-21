@@ -6,7 +6,7 @@ import { PageHeader } from "../components/ShellParts";
 import { api, socialApi, type FriendListItem, type MomentRow } from "../lib/api";
 import { compressImage } from "../lib/image";
 import { goBack, navigate, useNav } from "../lib/router";
-import { Avatar } from "./TabPages";
+import { Avatar, LongPressable } from "./TabPages";
 import { hideBrokenImg } from "../lib/img-fallback";
 import { displayName } from "../lib/display";
 import { PluginSlot } from "../components/PluginSlot";
@@ -70,6 +70,7 @@ export function MomentPublishPage(): ReactElement {
   const [friends, setFriends] = useState<FriendListItem[]>([]);
   const [draft, setDraft] = useState<Draft>(loadDraft);
   const [publishing, setPublishing] = useState(false);
+  const publishLock = useRef(false);
   const [toast, setToast] = useState<string | null>(null);
   const [confirmLeave, setConfirmLeave] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
@@ -123,8 +124,10 @@ export function MomentPublishPage(): ReactElement {
   };
 
   const publish = useCallback(async () => {
-    if (publishing) return; // 防连点（M2-4C）
+    if (publishLock.current) return; // 防连点（ref 锁，同帧连点也拦）
+    publishLock.current = true;
     if (!draft.content.trim() && draft.images.length === 0) {
+      publishLock.current = false;
       setToast("写点什么或加张图吧");
       return;
     }
@@ -147,8 +150,9 @@ export function MomentPublishPage(): ReactElement {
     } catch (e) {
       setToast(String(e));
       setPublishing(false);
+      publishLock.current = false;
     }
-  }, [draft, publishing]);
+  }, [draft]);
 
   return (
     <section className="secondary-page" data-testid="moment-publish-page">
@@ -169,20 +173,23 @@ export function MomentPublishPage(): ReactElement {
         }
       />
       <div className="page-scroll">
-        {/* 身份切换（M2-4C：我 / 朋友代发） */}
-        <div className="identity-switch" data-testid="moment-identity">
+        {/* 身份切换（定版：以谁的身份发布，备注优先显示） */}
+        <p className="moment-field-label">以谁的身份发布</p>
+        <div className="identity-switch" role="group" aria-label="以谁的身份发布" data-testid="moment-identity">
           <button
             type="button"
             className={`identity-chip ${draft.authorFriendId ? "" : "identity-chip--active"}`}
+            aria-pressed={!draft.authorFriendId}
             onClick={() => setDraft((d) => ({ ...d, authorFriendId: null }))}
           >
-            我
+            我自己
           </button>
           {friends.map((f) => (
             <button
               type="button"
               key={f.id}
               className={`identity-chip ${draft.authorFriendId === f.id ? "identity-chip--active" : ""}`}
+              aria-pressed={draft.authorFriendId === f.id}
               data-testid={`moment-identity-${f.id}`}
               onClick={() => setDraft((d) => ({ ...d, authorFriendId: f.id }))}
             >
@@ -190,9 +197,11 @@ export function MomentPublishPage(): ReactElement {
             </button>
           ))}
         </div>
+        <p className="moment-field-hint">以朋友身份发布时，内容由你代写，不消耗 Token。</p>
 
         <textarea
           className="moment-editor"
+          aria-label="动态内容"
           placeholder="记录一段日常…"
           value={draft.content}
           onChange={(e) => setDraft((d) => ({ ...d, content: e.target.value }))}
@@ -206,7 +215,7 @@ export function MomentPublishPage(): ReactElement {
               <button
                 type="button"
                 className="moment-grid__remove"
-                aria-label="移除图片"
+                aria-label={`移除第 ${i + 1} 张图片`}
                 onClick={() =>
                   setDraft((d) => ({ ...d, images: d.images.filter((_, j) => j !== i) }))
                 }
@@ -217,7 +226,7 @@ export function MomentPublishPage(): ReactElement {
                 <button
                   type="button"
                   className="moment-grid__move moment-grid__move--left"
-                  aria-label="左移"
+                  aria-label={`第 ${i + 1} 张图片左移`}
                   data-testid={`moment-move-left-${i}`}
                   onClick={() =>
                     setDraft((d) => {
@@ -234,7 +243,7 @@ export function MomentPublishPage(): ReactElement {
                 <button
                   type="button"
                   className="moment-grid__move moment-grid__move--right"
-                  aria-label="右移"
+                  aria-label={`第 ${i + 1} 张图片右移`}
                   data-testid={`moment-move-right-${i}`}
                   onClick={() =>
                     setDraft((d) => {
@@ -280,12 +289,17 @@ export function MomentPublishPage(): ReactElement {
           <Icon name="map-pin" size={16} />
           <input
             type="text"
-            placeholder="地点（可选）"
+            aria-label="所在位置"
+            maxLength={50}
+            placeholder="所在位置（可选）"
             value={draft.location}
             onChange={(e) => setDraft((d) => ({ ...d, location: e.target.value }))}
             data-testid="moment-location"
           />
         </label>
+        {/* 后端 moment_save 无 visibility 参数：「谁可以看（全部朋友/仅自己）」待后端补字段，
+            前端不放假选择器；现动态只保存在本机。 */}
+        <p className="moment-field-hint">动态只保存在本机，不联网同步。</p>
       </div>
 
       {toast ? (
@@ -342,6 +356,8 @@ export function MomentPublishPage(): ReactElement {
 
 export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: string }): ReactElement {
   const [moment, setMoment] = useState<MomentRow | null>(null);
+  const [loadState, setLoadState] = useState<"loading" | "ready" | "missing">("loading");
+  const [deleteBusy, setDeleteBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [preview, setPreview] = useState<number | null>(null);
   const touchX = useRef<number | null>(null);
@@ -349,8 +365,25 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
   const authorMap = useAuthorMap();
 
   useEffect(() => {
-    void socialApi.momentGet(momentId).then(setMoment).catch(() => undefined);
+    setLoadState("loading");
+    void socialApi
+      .momentGet(momentId)
+      .then((m) => {
+        setMoment(m);
+        setLoadState(m ? "ready" : "missing");
+      })
+      .catch(() => setLoadState("missing"));
   }, [momentId]);
+
+  // 预览 Esc 关闭
+  useEffect(() => {
+    if (preview == null) return;
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === "Escape") setPreview(null);
+    };
+    window.addEventListener("keydown", onKey);
+    return () => window.removeEventListener("keydown", onKey);
+  }, [preview]);
 
   return (
     <section className="secondary-page" data-testid="moment-detail-page">
@@ -359,7 +392,7 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
         {moment ? (
           <article className="moment-card moment-card--detail" data-testid="moment-detail-card">
             <div className="moment-card__head">
-              <Avatar src={moment.authorAvatar} name={authorDisplay(moment, authorMap)} size={40} />
+              <Avatar src={moment.authorAvatar} name={moment.authorName} size={40} />
               <div className="moment-card__who">
                 <span className="moment-card__name">{authorDisplay(moment, authorMap)}</span>
                 <span className="moment-card__time">
@@ -380,38 +413,55 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
             {moment.images.length > 0 ? (
               <div className={`moment-grid moment-grid--${Math.min(moment.images.length, 9)}`}>
                 {moment.images.map((img, i) => (
-                  <img
+                  <button
                     key={i}
-                    src={img}
-                    alt=""
-                    className="moment-grid__img"
+                    type="button"
+                    className="moment-grid__imgbtn"
+                    aria-label={`查看第 ${i + 1} 张图片`}
                     data-testid={`moment-img-${i}`}
                     onClick={() => setPreview(i)}
-                  />
+                  >
+                    <img src={img} alt="" className="moment-grid__img" onError={hideBrokenImg} />
+                  </button>
                 ))}
               </div>
             ) : null}
             {moment.location ? (
               <p className="moment-card__location">
-                <Icon name="map-pin" size={13} /> {moment.location}
+                <Icon name="map-pin" size={13} /> <span>{moment.location}</span>
               </p>
             ) : null}
+            {/* 后端无评论/点赞接口与 visibility 字段：评论区（上限 200 字）与「仅自己」标注待后端，前端不做假评论 */}
             <div className="detail-actions">
               <button
                 type="button"
                 className="ghost-button"
                 data-testid="moment-copy-text"
                 onClick={() => {
-                  void navigator.clipboard?.writeText(moment.content).catch(() => undefined);
-                  setToast("已复制文字");
+                  if (!navigator.clipboard) {
+                    setToast("这台设备不支持复制");
+                    return;
+                  }
+                  void navigator.clipboard.writeText(moment.content).then(
+                    () => setToast("已复制文字"),
+                    () => setToast("复制没成功，再试一次"),
+                  );
                 }}
               >
                 复制文字
               </button>
             </div>
           </article>
+        ) : loadState === "missing" ? (
+          <div className="state-card" data-testid="moment-detail-missing">
+            <p className="state-card__title">这条动态不存在了</p>
+            <p className="state-card__hint">可能已被删除，回到动态列表看看其他的</p>
+            <button type="button" className="primary-button" onClick={() => goBack("moments")}>
+              回到动态
+            </button>
+          </div>
         ) : (
-          <div className="state-card">加载中…</div>
+          <div className="state-card" role="status">加载中…</div>
         )}
       </div>
 
@@ -439,6 +489,7 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
               setPreview((p) => (p != null ? Math.min(moment.images.length - 1, p + 1) : p));
           }}
           role="dialog"
+          aria-modal="true"
           aria-label="图片预览"
         >
           <img src={moment.images[preview]} alt="" onError={hideBrokenImg} />
@@ -499,12 +550,22 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
               <button
                 type="button"
                 className="danger-button"
+                disabled={deleteBusy}
                 data-testid="moment-delete-confirm"
                 onClick={() => {
-                  void socialApi.momentDelete(moment.id).then(() => goBack("moments"));
+                  if (deleteBusy) return;
+                  setDeleteBusy(true);
+                  void socialApi
+                    .momentDelete(moment.id)
+                    .then(() => goBack("moments"))
+                    .catch(() => {
+                      setDeleteBusy(false);
+                      setConfirmDelete(false);
+                      setToast("删除没成功，再试一次");
+                    });
                 }}
               >
-                确认删除
+                {deleteBusy ? "删除中…" : "确认删除"}
               </button>
             </div>
         </Sheet>
@@ -545,14 +606,39 @@ export function MomentListPage({ author }: { parentTab?: string; author: string 
         {loaded && rows.length === 0 ? (
           <div className="state-card" data-testid="moment-list-empty">
             <Icon name="image" size={28} />
-            <p>还没有动态</p>
+            <p className="state-card__title">还没有动态</p>
+            {author && author !== "me" ? (
+              <>
+                <p className="state-card__hint">替他发一条，或先去聊聊天</p>
+                <button type="button" className="primary-button" onClick={() => navigate("/moment-publish")}>
+                  发布动态
+                </button>
+                <button type="button" className="ghost-button" onClick={() => navigate(`/chat/${author}`)}>
+                  发消息
+                </button>
+              </>
+            ) : (
+              <>
+                <p className="state-card__hint">记录一段日常，只保存在本机</p>
+                <button type="button" className="primary-button" onClick={() => navigate("/moment-publish")}>
+                  发布动态
+                </button>
+              </>
+            )}
           </div>
         ) : (
           <div className="moment-list">
             {rows.map((m) => (
-              <article key={m.id} className="moment-card" onClick={() => navigate(`/moment/${m.id}`)}>
+              <LongPressable
+                key={m.id}
+                className="moment-card"
+                testId={`moment-list-${m.id}`}
+                ariaLabel={`${authorDisplay(m, authorMap)}的动态`}
+                onClick={() => navigate(`/moment/${m.id}`)}
+                onLongPress={() => navigate(`/moment/${m.id}`)}
+              >
                 <div className="moment-card__head">
-                  <Avatar src={m.authorAvatar} name={authorDisplay(m, authorMap)} size={38} />
+                  <Avatar src={m.authorAvatar} name={m.authorName} size={38} />
                   <div className="moment-card__who">
                     <span className="moment-card__name">{authorDisplay(m, authorMap)}</span>
                     <span className="moment-card__time">
@@ -569,7 +655,12 @@ export function MomentListPage({ author }: { parentTab?: string; author: string 
                     ))}
                   </div>
                 ) : null}
-              </article>
+                {m.location ? (
+                  <p className="moment-card__location">
+                    <Icon name="map-pin" size={13} /> <span>{m.location}</span>
+                  </p>
+                ) : null}
+              </LongPressable>
             ))}
           </div>
         )}

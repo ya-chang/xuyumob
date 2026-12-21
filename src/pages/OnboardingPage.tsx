@@ -1,8 +1,7 @@
 /**
- * 首次启动引导（M8 新增 · Demo 第 18 屏 onboarding）。
- * 三步：欢迎 → 本地优先承诺 → 开始使用。仅首次启动展示（localStorage 标记）。
+ * 首次启动引导（定版 Demo onboarding 屏）：一屏三步
+ * 建朋友 → 绑模型 → 开始聊天。仅首次启动展示（localStorage 标记）。
  */
-import { useState } from "react";
 import type { ReactElement } from "react";
 import { Icon } from "../components/Icon";
 import { HOME_PATH, navigate } from "../lib/router";
@@ -17,69 +16,80 @@ export const onboardingDone = (): boolean => {
   }
 };
 
-const STEPS: Array<{ icon: "user" | "database" | "message-circle"; title: string; lines: string[] }> = [
+const STEPS: Array<{ title: string; line: string }> = [
   {
-    icon: "user",
-    title: "认识你的 AI 朋友",
-    lines: ["通讯录里的联系人不是真人，而是你亲自设定人设的 AI 朋友。", "私聊、动态与记忆会随时间积累你们的关系。"],
+    title: "创建第一位朋友",
+    line: "从模板开始，或导入角色卡；网名、备注、人设、作息都能改。",
   },
   {
-    icon: "database",
-    title: "本地优先，轻量省 Token",
-    lines: ["全部数据存在这台手机里：人设、记忆、聊天记录。", "Token 只花在对话本身，记忆与摘要由引擎自动整理。"],
+    title: "绑定模型",
+    line: "每位朋友单独绑定，没有全局默认；密钥只存本机安全区。",
   },
   {
-    icon: "message-circle",
-    title: "开始吧",
-    lines: ["先去模型服务页配置一个 OpenAI 兼容接口，", "然后新建一位朋友，发第一条消息。"],
+    title: "开始聊天",
+    line: "Token 只认接口真实用量，上下文占用在输入框上方实时可见。",
   },
 ];
 
 export function OnboardingPage(): ReactElement {
-  const [step, setStep] = useState(0);
-  const s = STEPS[step];
-  const finish = () => {
+  const finish = (path: string) => {
     try {
       localStorage.setItem(FLAG, "1");
     } catch {
       // 忽略
     }
-    navigate(HOME_PATH);
+    navigate(path);
   };
 
   return (
     <section className="onboarding" data-testid="page-onboarding" aria-label="新手引导">
-      <div className="onboarding__body">
+      <div className="onboarding__body onboarding__body--steps">
         <div className="state-illustration" aria-hidden="true">
-          <Icon name={s.icon} size={34} />
+          <Icon name="message-circle" size={34} />
         </div>
-        <h1 className="onboarding__title">{s.title}</h1>
-        {s.lines.map((l) => (
-          <p className="onboarding__line" key={l.slice(0, 12)}>
-            {l}
-          </p>
-        ))}
-        <div className="onboarding__dots" aria-hidden="true">
-          {STEPS.map((_, i) => (
-            <span key={i} className={`onboarding__dot${i === step ? " onboarding__dot--on" : ""}`} />
+        <h1 className="onboarding__title">欢迎来到絮语</h1>
+        <p className="onboarding__line">
+          这里的朋友由你设定人设与作息。数据只保存在本机，没有账号，也没有云同步。
+        </p>
+        <ol className="onboarding__steps">
+          {STEPS.map((s, i) => (
+            <li className="onboarding__step" key={s.title} data-testid={`onboarding-step-${i + 1}`}>
+              <span className="onboarding__step-num" aria-hidden="true">
+                {i + 1}
+              </span>
+              <span className="onboarding__step-text">
+                <span className="onboarding__step-title">{s.title}</span>
+                <span className="onboarding__step-line">{s.line}</span>
+              </span>
+            </li>
           ))}
-        </div>
+        </ol>
       </div>
-      <div className="onboarding__actions">
-        {step > 0 ? (
-          <button type="button" className="ghost-button" data-testid="onboarding-prev" onClick={() => setStep((v) => v - 1)}>
-            上一步
-          </button>
-        ) : null}
-        {step < STEPS.length - 1 ? (
-          <button type="button" className="primary-button" data-testid="onboarding-next" onClick={() => setStep((v) => v + 1)}>
-            下一步
-          </button>
-        ) : (
-          <button type="button" className="primary-button" data-testid="onboarding-done" onClick={finish}>
-            开始使用
-          </button>
-        )}
+      <div className="onboarding__actions onboarding__actions--stack">
+        <button
+          type="button"
+          className="primary-button"
+          data-testid="onboarding-done"
+          onClick={() => finish("/friend-new")}
+        >
+          创建第一位朋友
+        </button>
+        <button
+          type="button"
+          className="ghost-button"
+          data-testid="onboarding-model"
+          onClick={() => finish("/model-service")}
+        >
+          先添加模型服务
+        </button>
+        <button
+          type="button"
+          className="text-button"
+          data-testid="onboarding-skip"
+          onClick={() => finish(HOME_PATH)}
+        >
+          稍后再说
+        </button>
       </div>
     </section>
   );

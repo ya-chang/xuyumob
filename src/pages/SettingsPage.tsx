@@ -85,6 +85,8 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
             ["/appearance", "palette", "主题外观", "深色 / 强调色 / 圆滑 / 字号 / 聊天背景"],
             ["/model-service", "server", "模型服务", "服务商、模型与 Token 预算"],
             ["/backup", "database", "数据备份", "导出与恢复"],
+            ["/plugins", "puzzle", "插件中心", "安装、启用与权限管理"],
+            ["/about", "info", "关于与检查更新", "版本、隐私与手动更新"],
           ].map(([path, icon, title, meta]) => (
             <button key={path} type="button" className="provider-row" onClick={() => navigate(path)}>
               <Icon name={icon as never} size={20} />
@@ -111,18 +113,14 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
             />
           </label>
           <label className="switch-row" data-testid="p14-show-usage">
-            <span>气泡下 Token 显示（真实 usage 口径）</span>
-            <input
-              type="checkbox"
-              checked={toggle(SETTING_KEYS.showTokenUsage, true)}
-              onChange={(e) => set(SETTING_KEYS.showTokenUsage, e.target.checked ? "1" : "0")}
-            />
+            <span>气泡下 Token 显示（未生效：聊天页尚未消费此开关，暂不可调）</span>
+            <input type="checkbox" disabled checked={toggle(SETTING_KEYS.showTokenUsage, true)} readOnly />
           </label>
           <label className="switch-row" data-testid="p14-show-ctxbar">
-            <span>上下文条显示</span>
+            <span>上下文占用条（输入框上方，默认关）</span>
             <input
               type="checkbox"
-              checked={toggle(SETTING_KEYS.showContextBar, true)}
+              checked={toggle(SETTING_KEYS.showContextBar, false)}
               onChange={(e) => set(SETTING_KEYS.showContextBar, e.target.checked ? "1" : "0")}
             />
           </label>
@@ -157,6 +155,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
                 key={v}
                 type="button"
                 className={`segmented__item ${(values[SETTING_KEYS.splitPace] || "normal") === v ? "is-active" : ""}`}
+                aria-pressed={(values[SETTING_KEYS.splitPace] || "normal") === v}
                 onClick={() => set(SETTING_KEYS.splitPace, v)}
               >
                 {label}
@@ -295,6 +294,8 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
                 key={v}
                 type="button"
                 className={`segmented__item ${(values[SETTING_KEYS.lockTiming] || "cold") === v ? "is-active" : ""}`}
+                aria-pressed={(values[SETTING_KEYS.lockTiming] || "cold") === v}
+                disabled={!toggle(SETTING_KEYS.lockEnabled, false)}
                 onClick={() => setLock(SETTING_KEYS.lockTiming, v)}
               >
                 {label}
@@ -319,14 +320,16 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
                 key={v}
                 type="button"
                 className={`segmented__item ${(values[SETTING_KEYS.language] || "system") === v ? "is-active" : ""}`}
-                onClick={() => set(SETTING_KEYS.language, v)}
+                aria-pressed={(values[SETTING_KEYS.language] || "system") === v}
+                disabled
+                title="未生效：当前仅简体中文"
               >
                 {label}
               </button>
             ))}
           </div>
           <p className="placeholder-note" data-testid="p14-language-note">
-            当前界面文案仅提供简体中文；选择「跟随系统」后，新增语言上线即自动随系统语言切换。
+            未生效：当前界面仅提供简体中文，语言切换暂不可调；新增语言后此项才会启用。
           </p>
         </div>
 

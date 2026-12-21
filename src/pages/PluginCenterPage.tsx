@@ -373,11 +373,21 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
               key={v}
               type="button"
               className={`segmented__item ${tab === v ? "is-active" : ""}`}
+              aria-pressed={tab === v}
               onClick={() => setTab(v)}
             >
               {label}
             </button>
           ))}
+        </div>
+
+        <div className="notice-card" data-testid="p11-safety-note">
+          <Icon name="shield" size={16} />
+          <span>
+            插件为声明式包：禁止脚本与联网，永不读取 API Key 与未授权的聊天数据。安装前先看权限与扩展位；
+            异常自动停用并回滚原版，卸载不留数据与空位。本地导入的未签名包会明确标注并隔离运行。
+            未装/停用时各处入口不占位。
+          </span>
         </div>
 
         {/* 插件宿主：主题市场 / 提示词包市场槽（按当前分类呈现，全部页两者都放） */}
@@ -394,6 +404,14 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
           </div>
         ) : null}
 
+        {tab === "installed" && visibleInstalled.length === 0 ? (
+          <div className="empty-block" data-testid="p11-installed-empty">
+            <p>{installed.length === 0 ? "还没有已安装的插件。去「全部」看看官方市场，或本地导入插件包。" : "没有匹配的已安装插件。"}</p>
+            <button type="button" className="ghost-button" onClick={() => setTab("all")}>
+              去看市场
+            </button>
+          </div>
+        ) : null}
         {tab === "installed" || tab === "all" ? (
           visibleInstalled.length > 0 ? (
             <>
@@ -437,7 +455,12 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                         className="ghost-button ghost-button--sm"
                         data-testid={`p11-toggle-${p.id}`}
                         onClick={async () => {
-                          await pluginApi.setEnabled(p.id, !p.enabled).catch((e) => setToast(String(e)));
+                          try {
+                            await pluginApi.setEnabled(p.id, !p.enabled);
+                          } catch (e) {
+                            setToast(String(e));
+                            return;
+                          }
                           if (p.kind === "theme") await syncThemePack(p.id, !p.enabled).catch(() => undefined);
                           await refreshInstalled();
                         }}
@@ -516,7 +539,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                         {installedIds.has(m.id) ? <span className="badge">已安装</span> : null}
                       </span>
                       <span className="provider-row__meta">
-                        {m.description.slice(0, 30)} · {fmtSize(m.size)} · v{m.version}
+                        {m.description} · {fmtSize(m.size)} · v{m.version}
                       </span>
                     </span>
                     <Icon name="chevron-right" size={18} className="entry-row__chevron" />
@@ -563,6 +586,14 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                 </li>
               ))}
               {detail.kind === "theme" ? <li><Icon name="shield" size={14} /> 仅样式变量白名单（颜色/圆角/阴影/字体/间距），无脚本、无网络</li> : null}
+              <li><Icon name="shield" size={14} /> 网络访问：无 · 声明式包禁止联网与外链</li>
+              <li><Icon name="shield" size={14} /> 数据边界：仅声明权限内 · 永不读 API Key</li>
+              <li>
+                <Icon name="shield" size={14} />{" "}
+                {detailKind === "local"
+                  ? "来源与签名：本地导入 · 未签名（隔离运行，权限口径与市场包一致）"
+                  : "来源与签名：市场审核 · sha256 校验，校验不过不安装"}
+              </li>
             </ul>
             <div className="form-actions">
               <button type="button" className="ghost-button" onClick={() => setDetail(null)}>
@@ -605,11 +636,15 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                 className="danger-button"
                 data-testid="p11-remove-confirm"
                 onClick={async () => {
-                  if (confirmRemove.kind === "theme") await syncThemePack(confirmRemove.id, false).catch(() => undefined);
-                  await pluginApi
-                    .uninstall(confirmRemove.id)
-                    .then(() => setToast("已卸载"))
-                    .catch((e) => setToast(String(e)));
+                  try {
+                    await pluginApi.uninstall(confirmRemove.id);
+                  } catch (e) {
+                    setToast(String(e));
+                    return;
+                  }
+                  if (confirmRemove.kind === "theme")
+                    await syncThemePack(confirmRemove.id, false).catch(() => undefined);
+                  setToast("已卸载，入口与样式已移除");
                   setConfirmRemove(null);
                   await refreshInstalled();
                 }}

@@ -1,4 +1,4 @@
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { Icon } from "./Icon";
 
 /**
@@ -17,6 +17,7 @@ export function FoldSection({
   testId?: string;
 }) {
   const [open, setOpen] = useState(defaultOpen);
+  const bodyId = useId();
   return (
     <section className="fold-section" data-testid={testId}>
       <button
@@ -24,11 +25,16 @@ export function FoldSection({
         className={`fold-header${open ? " fold-header--open" : ""}`}
         onClick={() => setOpen((v) => !v)}
         aria-expanded={open}
+        aria-controls={bodyId}
       >
         <span>{title}</span>
         <Icon name="chevron-right" size={18} className="fold-header__chevron" />
       </button>
-      {open ? <div className="fold-body">{children}</div> : null}
+      {open ? (
+        <div className="fold-body" id={bodyId}>
+          {children}
+        </div>
+      ) : null}
     </section>
   );
 }

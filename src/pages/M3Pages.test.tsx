@@ -164,6 +164,10 @@ describe("P11 插件中心（M3 验收3）", () => {
       expect(screen.getByTestId("p11-market-retry")).toBeTruthy();
     });
     expect(pluginApi.registryFetch).toHaveBeenCalled();
+    expect(screen.getByTestId("p11-safety-note").textContent).toContain("禁止脚本与联网");
+    fireEvent.click(screen.getByText("已安装"));
+    expect(screen.getByTestId("p11-installed-empty")).toBeTruthy();
+    fireEvent.click(screen.getByText("全部"));
     // 详情先看权限再装：点行进详情，安装按钮在详情内
     fireEvent.click(screen.getByTestId("p11-item-demo-theme"));
     expect(screen.getByTestId("p11-detail-perms")).toBeTruthy();
@@ -189,9 +193,13 @@ describe("P14 设置（M3 验收4）", () => {
     render(<SettingsPage parentTab="me" />);
     // UI 重做轮 M6U-B：聊天细节分组折叠，先展开再交互（断言不弱化）
     fireEvent.click(screen.getByTestId("p14-fold-chat").querySelector(".fold-header")!);
-    const toggle = screen.getByTestId("p14-show-usage").querySelector("input") as HTMLInputElement;
+    // 气泡 Token 开关无聊天页消费者：标注未生效并禁用，不做假设置
+    const usage = screen.getByTestId("p14-show-usage").querySelector("input") as HTMLInputElement;
+    expect(usage.disabled).toBe(true);
+    expect(screen.getByTestId("p14-show-usage").textContent).toContain("未生效");
+    const toggle = screen.getByTestId("p14-show-thinking").querySelector("input") as HTMLInputElement;
     fireEvent.click(toggle);
-    expect(api.settingSet).toHaveBeenCalledWith("chat.show_token_usage", expect.any(String));
+    expect(api.settingSet).toHaveBeenCalledWith("chat.show_thinking", expect.any(String));
   });
 });
 

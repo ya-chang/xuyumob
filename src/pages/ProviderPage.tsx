@@ -280,14 +280,29 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
     await reload();
   };
 
+  const [budgetError, setBudgetError] = useState<string | null>(null);
   const saveBudget = async () => {
-    await Promise.all([
-      api.settingSet(SETTING_KEYS.maxOutputTokens, budget.maxOutputTokens.trim() || DEFAULT_BUDGET.maxOutputTokens),
-      api.settingSet(SETTING_KEYS.dailyWarnTokens, budget.dailyWarnTokens.trim() || DEFAULT_BUDGET.dailyWarnTokens),
-      api.settingSet(SETTING_KEYS.compressPct, budget.compressPct.trim() || DEFAULT_BUDGET.compressPct),
-      api.settingSet(SETTING_KEYS.summaryMode, budget.summaryMode),
-    ]);
-    setBudgetSaved(true);
+    // 保存前统一钳制（手输越界/空值不落库）；计数只认接口 usage，这里只是阈值。
+    const next = {
+      maxOutputTokens: clampNumStr(budget.maxOutputTokens, 1, 100000) || DEFAULT_BUDGET.maxOutputTokens,
+      dailyWarnTokens: clampNumStr(budget.dailyWarnTokens, 1, 10000000) || DEFAULT_BUDGET.dailyWarnTokens,
+      compressPct: clampNumStr(budget.compressPct, 50, 95) || DEFAULT_BUDGET.compressPct,
+      summaryMode: budget.summaryMode === "llm" ? "llm" : "local",
+    };
+    setBudget(next);
+    setBudgetSaved(false);
+    setBudgetError(null);
+    try {
+      await Promise.all([
+        api.settingSet(SETTING_KEYS.maxOutputTokens, next.maxOutputTokens),
+        api.settingSet(SETTING_KEYS.dailyWarnTokens, next.dailyWarnTokens),
+        api.settingSet(SETTING_KEYS.compressPct, next.compressPct),
+        api.settingSet(SETTING_KEYS.summaryMode, next.summaryMode),
+      ]);
+      setBudgetSaved(true);
+    } catch (e) {
+      setBudgetError(`预算保存失败：${String(e)}`);
+    }
   };
 
   const modelOptions = useMemo(() => {
@@ -384,7 +399,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
           <FoldSection title="Token 预算与摘要" testId="p12-budget-fold">
           <section className="budget-card" data-testid="p12-budget">
             <h2 className="section-title">Token 预算</h2>
-            <p className="hint-line">不懂就别动，推荐值就是稳妥值；调乱了点下面「恢复推荐值」，再保存。</p>
+            <p className="hint-line">不懂就别动，推荐值就是稳妥值；调乱了点下面「恢复推荐值」，再保存。计数只来自接口返回的真实 usage，不做本地估算；每日阈值只提醒、不停聊，也不是月度硬上限。</p>
             <label className="field">
               <span className="field__label">单轮回复上限（Token，推荐 {DEFAULT_BUDGET.maxOutputTokens}）</span>
               <input
@@ -394,7 +409,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
                 min={1}
                 max={100000}
                 value={budget.maxOutputTokens}
-                onChange={(e) => setBudget({ ...budget, maxOutputTokens: e.target.value })}
+                onChange={(e) => { setBudgetSaved(false); setBudget({ ...budget, maxOutputTokens: e.target.value }); }}
                 onBlur={(e) => {
                   const v = clampNumStr(e.target.value, 1, 100000);
                   if (v !== e.target.value) setBudget({ ...budget, maxOutputTokens: v });
@@ -475,7 +490,16 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
             <button type="button" className="primary-button" onClick={() => void saveBudget()} data-testid="p12-budget-save">
               保存预算设置
             </button>
-            {budgetSaved ? <p className="form-ok" data-testid="p12-budget-saved">已保存</p> : null}
+            {budgetSaved ? (
+              <p className="form-ok" role="status" data-testid="p12-budget-saved">
+                已保存
+              </p>
+            ) : null}
+            {budgetError ? (
+              <p className="form-error" role="alert" data-testid="p12-budget-error">
+                {budgetError}
+              </p>
+            ) : null}
           </section>
           </FoldSection>
         ) : null}

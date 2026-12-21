@@ -115,31 +115,6 @@ interface FriendEditPageProps {
 
 export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
   const isNew = friendId === "new";
-  const [exportMsg, setExportMsg] = useState("");
-
-  // M4 角色卡 V2 导出：分享/保存（不含 Key 与聊天）
-  const doExportCard = async () => {
-    try {
-      const json = await api.charaExport(friendId);
-      const blob = new Blob([json], { type: "application/json" });
-      const file = new File([blob], "xuyu-character.card.json", { type: "application/json" });
-      const nav = navigator as Navigator & {
-        canShare?: (d: { files: File[] }) => boolean;
-        share?: (d: { files: File[]; title?: string }) => Promise<void>;
-      };
-      if (nav.canShare?.({ files: [file] }) && nav.share) {
-        await nav.share({ files: [file], title: "絮语角色卡" });
-        setExportMsg("已调起系统分享（V2 JSON）");
-      } else if (navigator.clipboard) {
-        await navigator.clipboard.writeText(json);
-        setExportMsg("系统分享不可用，已复制 V2 JSON 到剪贴板");
-      } else {
-        setExportMsg("导出成功，但当前环境不支持分享/复制");
-      }
-    } catch (e) {
-      setExportMsg(`导出失败：${String(e)}`);
-    }
-  };
   const [loaded, setLoaded] = useState(isNew);
   const [loadError, setLoadError] = useState(false);
   const [draft, setDraft] = useState<FriendInput>(emptyFriendDraft);
@@ -163,10 +138,11 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
   const [restMode, setRestModeState] = useState<RestReplyMode>(() =>
     isNew ? "normal" : restReplyMode(friendId),
   );
+  const [groupOptions, setGroupOptions] = useState<string[]>([]);
   const avatarInput = useRef<HTMLInputElement>(null);
   const coverInput = useRef<HTMLInputElement>(null);
 
-  const snapshot = JSON.stringify([draft, lorebook, scheduleOn, restMode]);
+  const snapshot = JSON.stringify([draft, lorebook, scheduleOn, restMode, tagsText, kwText]);
   const dirty = loaded && snapshot !== baseline;
 
   useEffect(() => {
@@ -178,7 +154,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
         if (!alive) return;
         setDraft(d);
         setLorebook([]);
-        setBaseline(JSON.stringify([d, [], true, "normal"]));
+        setBaseline(JSON.stringify([d, [], true, "normal", null, {}]));
         setLoaded(true);
         return;
       }
@@ -208,7 +184,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
         };
         setDraft(d);
         setLorebook(view.lorebook);
-        setBaseline(JSON.stringify([d, view.lorebook, isScheduleOn(friendId), restReplyMode(friendId)]));
+        setBaseline(JSON.stringify([d, view.lorebook, isScheduleOn(friendId), restReplyMode(friendId), null, {}]));
         setLoaded(true);
       } catch {
         if (alive) setLoadError(true);
@@ -231,6 +207,17 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
     });
     return () => setLeaveGuard(null);
   }, [dirty]);
+
+  // 分组选项与通讯录同源（现有分组点选 + 手填新建；读取失败只保留手填）
+  useEffect(() => {
+    if (typeof api.friendList !== "function") return;
+    void api
+      .friendList()
+      .then((list) =>
+        setGroupOptions(Array.from(new Set(list.map((f) => f.groupName?.trim()).filter((g): g is string => Boolean(g))))),
+      )
+      .catch(() => undefined);
+  }, []);
 
   const personaText = useMemo(() => {
     const p = draft.persona;
@@ -305,11 +292,29 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
       setSaveError("请填写网名");
       return null;
     }
+    // 世界书上限（定版）：单个触发词 ≤20 字、条目内容 ≤500 字；超限不静默截断，定位到高级段改
+    const loreMergedEarly = lorebook.map((x, i) =>
+      kwText[i] !== undefined ? { ...x, keywords: parseTags(kwText[i]) } : x,
+    );
+    const badKw = loreMergedEarly.findIndex((x) => x.keywords.some((k) => k.length > 20));
+    const badContent = loreMergedEarly.findIndex((x) => x.content.length > 500);
+    if (badKw >= 0 || badContent >= 0) {
+      setTab("advanced");
+      setAdvancedOpen((o) => ({ ...o, worldbook: true }));
+      setSaveError(
+        badKw >= 0
+          ? `世界书第 ${badKw + 1} 条有触发词超过 20 字，请缩短后再保存`
+          : `世界书第 ${badContent + 1} 条内容超过 500 字，请缩短后再保存`,
+      );
+      return null;
+    }
     setSaving(true);
     try {
       const target: FriendInput = {
         ...draft,
         name,
+        remark: draft.remark?.trim() || null,
+        groupName: draft.groupName?.trim() || null,
         // 标签输入未失焦时以文本为准（P1-32：逗号不被吞）
         tags: tagsText !== null ? parseTags(tagsText) : draft.tags,
       };
@@ -322,14 +327,15 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
       }
       // 审计⑪：朋友 + 世界书同事务原子落库，失败不留半成品。
       // 世界书关键词未失焦的输入同样以文本为准（M5 修复轮 P1-32）
-      const loreMerged = lorebook.map((x, i) =>
-        kwText[i] !== undefined ? { ...x, keywords: parseTags(kwText[i]) } : x,
-      );
+      const loreMerged = loreMergedEarly;
       const saved = await api.friendSaveFull(target, loreMerged);
       // 作息总开关/休息时回复保存后生效（含新建朋友拿到 id 后落 presence）
       setScheduleOn(saved.full.id, scheduleOn);
       setRestReplyMode(saved.full.id, restMode);
-      setBaseline(JSON.stringify([target, lorebook, scheduleOn, restMode]));
+      setLorebook(loreMerged);
+      setTagsText(null);
+      setKwText({});
+      setBaseline(JSON.stringify([target, loreMerged, scheduleOn, restMode, null, {}]));
       setDraft(target);
       return saved.full.id;
     } catch (e) {
@@ -435,6 +441,12 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
         }
       />
       <div className="page-scroll" data-testid="secondary-scroll-P07">
+        {!loaded ? (
+          <div className="skeleton-list" data-testid="p07-loading" aria-label="加载中">
+            <div className="skeleton-row" />
+            <div className="skeleton-row" />
+          </div>
+        ) : null}
         <div className="segmented" role="tablist" aria-label="编辑分段">
           {(["basic", "persona", "advanced"] as const).map((t) => (
             <button
@@ -458,6 +470,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                 type="button"
                 className="avatar-picker"
                 onClick={() => avatarInput.current?.click()}
+                aria-label="更换头像"
                 data-testid="p07-avatar"
               >
                 {draft.avatar ? (
@@ -471,6 +484,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                 type="button"
                 className="cover-picker"
                 onClick={() => coverInput.current?.click()}
+                aria-label="更换封面"
                 data-testid="p07-cover"
               >
                 {draft.cover ? (
@@ -515,12 +529,12 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
             </label>
             <label className="field">
               <span className="field__label">备注（显示名）</span>
-              <input className="field__input" value={draft.remark ?? ""} onChange={(e) => setDraft({ ...draft, remark: e.target.value })} data-testid="p07-remark" />
+              <input className="field__input" value={draft.remark ?? ""} maxLength={40} placeholder="可选，填了各处都显示它" onChange={(e) => setDraft({ ...draft, remark: e.target.value })} data-testid="p07-remark" />
               <span className="hint-line">备注优先：填了备注，消息列表、通讯录、详情、动态都显示备注；留空显示网名。搜索网名和备注都能找到。</span>
             </label>
             <label className="field">
               <span className="field__label">签名</span>
-              <input className="field__input" value={draft.signature ?? ""} onChange={(e) => setDraft({ ...draft, signature: e.target.value })} data-testid="p07-signature" />
+              <input className="field__input" value={draft.signature ?? ""} maxLength={60} placeholder="一句话签名" onChange={(e) => setDraft({ ...draft, signature: e.target.value })} data-testid="p07-signature" />
             </label>
             <label className="field">
               <span className="field__label">标签（逗号分隔）</span>
@@ -537,10 +551,34 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                 data-testid="p07-tags"
               />
             </label>
-            <label className="field">
-              <span className="field__label">分组</span>
-              <input className="field__input" value={draft.groupName ?? ""} onChange={(e) => setDraft({ ...draft, groupName: e.target.value })} data-testid="p07-group" />
-            </label>
+            <div className="field">
+              <label className="field__label" htmlFor="p07-group-input">分组</label>
+              <div className="group-chip-row" role="group" aria-label="选择分组">
+                {groupOptions.map((g) => (
+                  <button
+                    key={g}
+                    type="button"
+                    className={`friend-chip ${(draft.groupName ?? "") === g ? "friend-chip--active" : ""}`}
+                    aria-pressed={(draft.groupName ?? "") === g}
+                    data-testid={`p07-group-chip-${g}`}
+                    onClick={() => setDraft({ ...draft, groupName: g })}
+                  >
+                    {g}
+                  </button>
+                ))}
+                <button
+                  type="button"
+                  className={`friend-chip ${!(draft.groupName ?? "").trim() ? "friend-chip--active" : ""}`}
+                  aria-pressed={!(draft.groupName ?? "").trim()}
+                  data-testid="p07-group-chip-default"
+                  onClick={() => setDraft({ ...draft, groupName: "" })}
+                >
+                  我的朋友
+                </button>
+              </div>
+              <input id="p07-group-input" className="field__input" value={draft.groupName ?? ""} maxLength={20} placeholder="或输入新分组名（留空为「我的朋友」）" onChange={(e) => setDraft({ ...draft, groupName: e.target.value })} data-testid="p07-group" />
+              <span className="hint-line">一位朋友只在一个分组；保存后通讯录筛选与分组段立即同步。</span>
+            </div>
             <div className="field">
               <label className="switch-row" data-testid="p07-schedule-row">
                 <span>
@@ -549,6 +587,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                 </span>
                 <input
                   type="checkbox"
+                  aria-label="作息总开关"
                   checked={scheduleOn}
                   data-testid="p07-schedule-toggle"
                   onChange={(e) => setScheduleOnState(e.target.checked)}
@@ -586,6 +625,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                         type="button"
                         className={`segmented__item ${restMode === mode ? "segmented__item--active" : ""}`}
                         data-testid={`p07-rest-reply-${mode}`}
+                        aria-pressed={restMode === mode}
                         onClick={() => setRestModeState(mode)}
                       >
                         {label}
@@ -606,7 +646,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
             <div className="field__row">
               <label className="field">
                 <span className="field__label">性别</span>
-                <input className="field__input" value={draft.gender ?? ""} onChange={(e) => setDraft({ ...draft, gender: e.target.value })} data-testid="p07-gender" />
+                <input className="field__input" value={draft.gender ?? ""} maxLength={20} onChange={(e) => setDraft({ ...draft, gender: e.target.value })} data-testid="p07-gender" />
               </label>
               <label className="field">
                 <span className="field__label">年龄</span>
@@ -633,7 +673,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
               </label>
               <label className="field">
                 <span className="field__label">地区</span>
-                <input className="field__input" value={draft.region ?? ""} onChange={(e) => setDraft({ ...draft, region: e.target.value })} data-testid="p07-region" />
+                <input className="field__input" value={draft.region ?? ""} maxLength={40} onChange={(e) => setDraft({ ...draft, region: e.target.value })} data-testid="p07-region" />
               </label>
             </div>
           </div>
@@ -712,6 +752,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                       type="button"
                       className="ghost-button"
                       disabled={i === 0}
+                      aria-label={`上移提示词包 ${packList.find((x) => x.id === pid)?.name ?? pid}`}
                       onClick={() => movePack(i, -1)}
                     >
                       上移
@@ -720,6 +761,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                       type="button"
                       className="ghost-button"
                       disabled={i === packOrder.length - 1}
+                      aria-label={`下移提示词包 ${packList.find((x) => x.id === pid)?.name ?? pid}`}
                       onClick={() => movePack(i, 1)}
                     >
                       下移
@@ -736,18 +778,27 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
             <p className="hint-line">高级区用酒馆术语：角色卡 / 世界书。以下均为手动配置，无 AI 润色/扩写入口。</p>
 
             {!isNew ? (
-              <div className="form-actions" data-testid="p07-chara-export-row">
+              <div className="token-note" data-testid="p07-export-row">
+                <div className="field__label">导出这位朋友的数据</div>
+                <p className="hint-line">
+                  导出数据是这位朋友自己的留底/换机包（人设、聊天、记忆、动态可选范围，永不含 API 密钥与他人数据）；
+                  导出角色卡只含人设、开场白与世界书，适合分享。两者都在朋友详情 ⋯ 菜单里。
+                </p>
                 <button
                   type="button"
                   className="ghost-button"
-                  data-testid="p07-chara-export"
-                  onClick={() => void doExportCard()}
+                  data-testid="p07-goto-detail-export"
+                  onClick={() => {
+                    // 有未保存修改时先走三选一守卫，不直接跳走丢修改
+                    if (dirty) {
+                      setLeaveDialog({ kind: "nav", path: `/friend/${friendId}` });
+                    } else {
+                      replaceRoute(`/friend/${friendId}`);
+                    }
+                  }}
                 >
-                  导出角色卡（V2 JSON，不含 Key 与聊天）
+                  去详情导出数据 / 角色卡
                 </button>
-                {exportMsg ? (
-                  <span className="hint-line" data-testid="p07-chara-export-msg">{exportMsg}</span>
-                ) : null}
               </div>
             ) : null}
 
@@ -755,12 +806,20 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
               type="button"
               className="fold-header"
               onClick={() => setAdvancedOpen((s) => ({ ...s, worldbook: !s.worldbook }))}
+              aria-expanded={advancedOpen.worldbook}
               data-testid="p07-fold-worldbook"
             >
-              世界书（{lorebook.length} 条）<Icon name="chevron-right" size={16} />
+              世界书（{lorebook.length} 条）<Icon name="chevron-right" size={16} className="fold-header__chevron" />
             </button>
             {advancedOpen.worldbook ? (
               <div data-testid="p07-worldbook">
+                <p className="hint-line">对话里出现触发词时，这条设定才注入，平时不占 Token。单个触发词最多 20 字，条目内容最多 500 字。</p>
+                {lorebook.length === 0 ? (
+                  <div className="state-card" data-testid="p07-worldbook-empty">
+                    <p>还没有世界书条目</p>
+                    <p className="state-card__hint">把不常提到的设定放这里，触发时才注入，更省 Token。</p>
+                  </div>
+                ) : null}
                 {lorebook.map((e, i) => (
                   <div className="worldbook-item" key={e.id ?? i}>
                     <label className="field">
@@ -768,7 +827,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                       <input className="field__input" value={e.title} onChange={(ev) => setLorebook((list) => list.map((x, j) => (j === i ? { ...x, title: ev.target.value } : x)))} data-testid={`p07-wb-title-${i}`} />
                     </label>
                     <label className="field">
-                      <span className="field__label">触发关键词（逗号分隔；常驻条目可不填）</span>
+                      <span className="field__label">触发词（逗号分隔，单个 ≤20 字；常驻条目可不填）</span>
                       <input
                         className="field__input"
                         value={kwText[i] ?? e.keywords.join(",")}
@@ -784,25 +843,32 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                           }
                         }}
                         data-testid={`p07-wb-keys-${i}`}
+                        aria-invalid={parseTags(kwText[i] ?? e.keywords.join(",")).some((k) => k.length > 20)}
                       />
+                      {parseTags(kwText[i] ?? e.keywords.join(",")).some((k) => k.length > 20) ? (
+                        <span className="form-error" data-testid={`p07-wb-keys-error-${i}`}>有触发词超过 20 字，保存前请缩短</span>
+                      ) : null}
                     </label>
                     <label className="field">
-                      <span className="field__label">内容</span>
-                      <textarea className="field__input field__input--area" rows={3} value={e.content} onChange={(ev) => setLorebook((list) => list.map((x, j) => (j === i ? { ...x, content: ev.target.value } : x)))} data-testid={`p07-wb-content-${i}`} />
+                      <span className="field__label">设定内容（{e.content.length}/500）</span>
+                      <textarea className="field__input field__input--area" rows={3} maxLength={500} value={e.content} onChange={(ev) => setLorebook((list) => list.map((x, j) => (j === i ? { ...x, content: ev.target.value } : x)))} data-testid={`p07-wb-content-${i}`} />
+                      {e.content.length > 500 ? (
+                        <span className="form-error" data-testid={`p07-wb-content-error-${i}`}>内容超过 500 字，保存前请缩短</span>
+                      ) : null}
                     </label>
                     <div className="field__row">
                       <label className="check-row">
-                        <input type="checkbox" checked={e.enabled} onChange={(ev) => setLorebook((list) => list.map((x, j) => (j === i ? { ...x, enabled: ev.target.checked } : x)))} />
+                        <input type="checkbox" aria-label="启用这条世界书" checked={e.enabled} onChange={(ev) => setLorebook((list) => list.map((x, j) => (j === i ? { ...x, enabled: ev.target.checked } : x)))} />
                         <span>启用</span>
                       </label>
                       <label className="check-row">
-                        <input type="checkbox" checked={e.constant} onChange={(ev) => setLorebook((list) => list.map((x, j) => (j === i ? { ...x, constant: ev.target.checked } : x)))} />
+                        <input type="checkbox" aria-label="常驻注入这条世界书" checked={e.constant} onChange={(ev) => setLorebook((list) => list.map((x, j) => (j === i ? { ...x, constant: ev.target.checked } : x)))} />
                         <span>常驻注入</span>
                       </label>
                       <button
                         type="button"
                         className="ghost-button ghost-button--sm"
-                        onClick={() => setLorebook((list) => list.filter((_, j) => j !== i))}
+                        onClick={() => { setKwText({}); setLorebook((list) => list.filter((_, j) => j !== i)); }}
                         data-testid={`p07-wb-delete-${i}`}
                       >
                         删除
@@ -825,9 +891,10 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
               type="button"
               className="fold-header"
               onClick={() => setAdvancedOpen((s) => ({ ...s, opening: !s.opening }))}
+              aria-expanded={advancedOpen.opening}
               data-testid="p07-fold-opening"
             >
-              开场白 / 示例对话 / 系统提示词覆盖<Icon name="chevron-right" size={16} />
+              开场白 / 示例对话 / 系统提示词覆盖<Icon name="chevron-right" size={16} className="fold-header__chevron" />
             </button>
             {advancedOpen.opening ? (
               <div data-testid="p07-opening">
@@ -850,15 +917,17 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
               type="button"
               className="fold-header"
               onClick={() => setAdvancedOpen((s) => ({ ...s, params: !s.params }))}
+              aria-expanded={advancedOpen.params}
               data-testid="p07-fold-params"
             >
-              采样参数 / 回复长度上限<Icon name="chevron-right" size={16} />
+              采样参数 / 回复长度上限<Icon name="chevron-right" size={16} className="fold-header__chevron" />
             </button>
             {advancedOpen.params ? (
               <div data-testid="p07-params">
                 <p className="hint-line">
                   这些拉条只影响这位朋友怎么说话、每轮花多少 Token。不懂就别动，推荐值就是稳妥值；调乱了点「恢复推荐值」。
                   未单独设置时按推荐值显示，拖动后才单独保存。
+                  「携带对话轮数」后端暂无对应字段，这里不放假拉条，避免改了不生效。
                 </p>
                 {SAMPLING_SLIDERS.map(({ key, label, min, max, step, rec, ends, help }) => {
                   const value = draft.persona.sampling?.[key] ?? rec;
@@ -876,10 +945,11 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                         step={step}
                         value={value}
                         aria-label={label}
+                        aria-valuetext={`${value}${value === rec ? "，推荐值" : `，推荐 ${rec}`}`}
                         onChange={(e) => setSampling({ [key]: Number(e.target.value) } as Partial<SamplingInput>)}
                         data-testid={`p07-sampling-${key}`}
                       />
-                      <span className="hint-line">{ends[0]}　{ends[1]}</span>
+                      <span className="slider-ends"><span>{ends[0]}</span><span>{ends[1]}</span></span>
                       <span className="hint-line">{help}</span>
                       <button
                         type="button"
@@ -905,10 +975,11 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                     step={128}
                     value={draft.persona.sampling?.maxReplyTokens ?? 1024}
                     aria-label="单轮最大输出 Token"
+                    aria-valuetext={`${draft.persona.sampling?.maxReplyTokens ?? 1024}${(draft.persona.sampling?.maxReplyTokens ?? 1024) === 1024 ? "，推荐值" : "，推荐 1024"}`}
                     onChange={(e) => setSampling({ maxReplyTokens: Number(e.target.value) })}
                     data-testid="p07-max-reply"
                   />
-                  <span className="hint-line">← 短而省　能长篇 · 更贵 →</span>
+                  <span className="slider-ends"><span>← 短而省</span><span>能长篇 · 更贵 →</span></span>
                   <span className="hint-line">
                     一条回复最多能写多长，这是上限、不是目标。调小更短更省 Token，但长话可能被截断；调大能写长篇，每轮也更贵。推荐 512–1024。
                   </span>
@@ -950,7 +1021,8 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
       </div>
 
       {leaveDialog ? (
-        <Sheet onClose={() => setLeaveDialog(null)} testId="p07-leave-dialog" closeOnMask={false} title={<>还有未保存的修改</>}>
+        <Sheet onClose={() => setLeaveDialog(null)} testId="p07-leave-dialog" closeOnMask={false} title={<>有未保存的修改</>}>
+            <p className="hint-line">离开前要保存对这位朋友的修改吗？</p>
             <div className="leave-actions">
               <button type="button" className="primary-button" onClick={() => void saveAndExit(leaveDialog)} data-testid="p07-leave-save">
                 保存并退出

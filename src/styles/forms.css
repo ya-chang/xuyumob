@@ -719,3 +719,167 @@ button.switch-row--link {
   font-size: var(--font-sm);
   color: var(--color-text-2);
 }
+
+/* ---- 本轮：朋友详情/编辑/新建导入/编辑资料/首次引导（定版 Demo 对照） ---- */
+/* 长文本不撑宽：网名/备注/签名/人设/预览/模板在 360/390/412 三档均断行 */
+[data-testid="secondary-P06"] .detail-cover__name,
+[data-testid="secondary-P06"] .detail-cover__sign,
+[data-testid="secondary-P06"] .notice-card > span,
+[data-testid="secondary-P06"] .persona-full__value,
+[data-testid="secondary-P07"] .token-note,
+[data-testid="secondary-P07"] .prompt-order-row > span,
+[data-testid="secondary-P08"] .template-card__name,
+[data-testid="secondary-P08"] .template-card__blurb,
+[data-testid="secondary-P08"] .provider-row__meta,
+[data-testid="me-edit-page"] .hint-line {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+[data-testid="secondary-P08"] .provider-row__meta {
+  white-space: normal;
+}
+/* 详情头紧凑化（一屏优先）：名字+状态点同行，封面/头像不占半屏 */
+[data-testid="secondary-P06"] .detail-cover__fallback { height: 72px; }
+[data-testid="secondary-P06"] .detail-cover__img { height: 110px; }
+[data-testid="secondary-P06"] .detail-cover__avatar { width: 72px; height: 72px; }
+[data-testid="secondary-P06"] .detail-cover__name {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-2);
+  margin: 0;
+  text-align: center;
+}
+[data-testid="secondary-P06"] .detail-cover__sign { margin: 0; text-align: center; }
+[data-testid="secondary-P06"] .relation-cell { min-width: 0; }
+[data-testid="secondary-P06"] .relation-cell__num {
+  max-width: 100%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+/* 开关行副说明与行尾值 */
+.switch-row > span > small,
+.menu-item__hint {
+  display: block;
+  margin-top: 2px;
+  color: var(--color-text-3);
+  font-size: var(--font-xs);
+  font-weight: 400;
+  line-height: var(--line-height-base);
+}
+.row-value {
+  flex: 0 1 auto !important;
+  max-width: 45%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: var(--color-text-2);
+  text-align: right;
+}
+/* 分组 chip / 分段 / 折叠头：触控 ≥44 */
+[data-testid="secondary-P06"] .friend-chip,
+[data-testid="secondary-P07"] .friend-chip {
+  min-height: var(--touch-min);
+  max-width: 100%;
+  overflow-wrap: anywhere;
+}
+[data-testid="secondary-P07"] .group-chip-row { margin-bottom: var(--space-2); }
+.fold-header[aria-expanded="true"] .fold-header__chevron { transform: rotate(90deg); }
+/* 表单双列在窄屏不挤压 */
+[data-testid="secondary-P07"] .field__row > .field,
+[data-testid="secondary-P07"] .field__row > .check-row {
+  flex: 1 1 0;
+  min-width: 0;
+}
+[data-testid="secondary-P07"] .check-row { align-items: center; }
+[data-testid="secondary-P07"] input[type="range"].field__input {
+  min-height: var(--touch-min);
+  padding: 0;
+  accent-color: var(--color-accent);
+  background: transparent;
+}
+.slider-ends {
+  display: flex;
+  justify-content: space-between;
+  gap: var(--space-3);
+  color: var(--color-text-3);
+  font-size: var(--font-xs);
+}
+/* 导入预览：长摘要/开场白/示例断行，details 触控 ≥44 */
+[data-testid="p08-preview"] p,
+.preview-examples-text,
+.preview-list {
+  overflow-wrap: anywhere;
+  line-height: var(--line-height-base);
+}
+.preview-examples-text {
+  max-height: 180px;
+  overflow: auto;
+  white-space: pre-wrap;
+  font: inherit;
+  font-size: var(--font-sm);
+}
+.preview-list { margin: var(--space-2) 0; padding-left: var(--space-5); }
+[data-testid="p08-preview"] summary {
+  display: flex;
+  align-items: center;
+  min-height: var(--touch-min);
+  cursor: pointer;
+  color: var(--color-accent);
+}
+[data-testid="secondary-P08"] .template-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+[data-testid="secondary-P06"] .detail-actions { flex-wrap: wrap; }
+[data-testid="secondary-P06"] .detail-actions > * { min-width: 0; }
+/* 编辑资料头像触控区 */
+[data-testid="me-edit-page"] .me-avatar-edit {
+  min-height: var(--touch-min);
+  cursor: pointer;
+}
+/* 首次引导一屏三步 */
+.onboarding__body--steps {
+  justify-content: flex-start;
+  padding-top: var(--space-6);
+  overflow-y: auto;
+}
+.onboarding__steps {
+  width: 100%;
+  max-width: 360px;
+  margin: var(--space-4) 0 0;
+  padding: 0;
+  list-style: none;
+  text-align: left;
+}
+.onboarding__step {
+  display: flex;
+  gap: var(--space-3);
+  align-items: flex-start;
+  padding: var(--space-3) 0;
+  border-top: 1px solid var(--color-border);
+}
+.onboarding__step-num {
+  flex-shrink: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 28px;
+  height: 28px;
+  border-radius: var(--radius-pill);
+  background: var(--color-accent-soft);
+  color: var(--color-accent);
+  font-weight: var(--font-weight-semibold);
+}
+.onboarding__step-text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.onboarding__step-title { font-size: var(--font-md); font-weight: var(--font-weight-medium); color: var(--color-text); }
+.onboarding__step-line { font-size: var(--font-sm); color: var(--color-text-2); line-height: var(--line-height-base); overflow-wrap: anywhere; }
+.onboarding__actions--stack { flex-direction: column; }
+.onboarding__actions--stack > * { width: 100%; min-height: var(--touch-min); }
+/* 焦点可见（键盘/开关控制） */
+[data-testid="secondary-P06"] button:focus-visible,
+[data-testid="secondary-P07"] button:focus-visible,
+[data-testid="secondary-P08"] button:focus-visible,
+[data-testid="me-edit-page"] button:focus-visible,
+[data-testid="page-onboarding"] button:focus-visible {
+  outline: 2px solid var(--color-accent);
+  outline-offset: 2px;
+}

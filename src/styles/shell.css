@@ -1063,3 +1063,83 @@ textarea.text-input {
 .onboarding__actions > * {
   flex: 1;
 }
+
+/* —— 定版核对轮：通讯录分组 chip / 动态字段 / 免打扰未读点 —— */
+.contacts-filter {
+  display: flex;
+  gap: var(--space-2);
+  padding: var(--space-3) var(--page-pad) var(--space-1);
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+.contacts-filter::-webkit-scrollbar { display: none; }
+.contacts-filter .friend-chip,
+.group-chip-row .friend-chip {
+  flex-direction: row;
+  align-items: center;
+  min-height: 44px;
+  max-width: 168px;
+  flex-shrink: 0;
+}
+.friend-chip__label {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.friend-chip__count {
+  font-size: var(--font-xs);
+  color: var(--text-3);
+  font-variant-numeric: tabular-nums;
+}
+.friend-chip--active .friend-chip__count { color: inherit; }
+.contacts-meta {
+  margin: 0;
+  padding: var(--space-1) var(--page-pad) 0;
+  font-size: var(--font-xs);
+  color: var(--text-3);
+}
+.contact-group__empty {
+  margin: 0 var(--page-pad);
+  padding: var(--space-2);
+  font-size: var(--font-sm);
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+.unread-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--danger);
+  flex-shrink: 0;
+}
+.moments-cover__note {
+  position: absolute;
+  left: var(--page-pad);
+  bottom: var(--space-3);
+  margin: 0;
+  font-size: var(--font-xs);
+  color: var(--text-2);
+  z-index: 1;
+  max-width: calc(100% - 2 * var(--page-pad));
+}
+.moment-field-label {
+  margin: var(--space-3) var(--page-pad) 0;
+  font-size: var(--font-sm);
+  font-weight: 600;
+  color: var(--text-2);
+}
+.moment-field-hint {
+  margin: var(--space-1) var(--page-pad) var(--space-2);
+  font-size: var(--font-xs);
+  color: var(--text-3);
+  overflow-wrap: anywhere;
+}
+.moment-grid__imgbtn {
+  border: none;
+  padding: 0;
+  background: transparent;
+  min-width: 44px;
+  min-height: 44px;
+  display: block;
+}
+.moment-grid__imgbtn .moment-grid__img { display: block; }

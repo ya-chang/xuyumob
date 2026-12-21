@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   conversationSetFlags: vi.fn(),
   friendSetGroup: vi.fn(),
   friendList: vi.fn(),
+  charaExport: vi.fn(),
 }));
 
 vi.mock("../lib/api", async (importOriginal) => {
@@ -59,6 +60,7 @@ beforeEach(() => {
   mocks.friendList.mockResolvedValue([]);
   mocks.friendGet.mockResolvedValue({ full: FULL, lorebook: [], modelBinding: null });
   mocks.providerList.mockResolvedValue([]);
+  mocks.charaExport.mockResolvedValue('{"spec":"chara_card_v2"}');
 });
 
 afterEach(cleanup);
@@ -123,5 +125,29 @@ describe("P06 定版：备注优先 / 状态点 / 作息总开关 / 记忆 / 导
     await userEvent.click(screen.getByTestId("p06-export-data-row"));
     expect((await screen.findByTestId("p06-export-scope-note")).textContent).toContain("绝不包含 API Key");
     expect(screen.getByTestId("p06-export-scope-chat")).toBeTruthy();
+  });
+});
+
+describe("P06 导出数据与导出角色卡区别（定版）", () => {
+  it("菜单两入口分开；角色卡说明不含聊天/记忆/密钥，可改走导出数据", async () => {
+    render(<FriendDetailPage parentTab="contacts" friendId="f1" />);
+    await screen.findByTestId("p06-profile");
+    await userEvent.click(screen.getByTestId("p06-more"));
+    expect(await screen.findByTestId("p06-menu-export-data")).toBeTruthy();
+    await userEvent.click(screen.getByTestId("p06-menu-export-card"));
+    const note = await screen.findByTestId("p06-export-card-note");
+    expect(note.textContent).toContain("不包含聊天记录、记忆、API 密钥");
+    expect(note.textContent).toContain("导出数据");
+    await userEvent.click(screen.getByTestId("p06-export-card-to-data"));
+    expect(await screen.findByTestId("p06-export-data-sheet")).toBeTruthy();
+  });
+
+  it("删除朋友前可先导出他的数据", async () => {
+    render(<FriendDetailPage parentTab="contacts" friendId="f1" />);
+    await screen.findByTestId("p06-profile");
+    await userEvent.click(screen.getByTestId("p06-more"));
+    await userEvent.click(await screen.findByTestId("p06-menu-delete"));
+    await userEvent.click(await screen.findByTestId("p06-delete-export-first"));
+    expect(await screen.findByTestId("p06-export-data-sheet")).toBeTruthy();
   });
 });

@@ -23,7 +23,7 @@ export function PageHeader({ title, onBack, right, children, testId }: PageHeade
         ) : null}
         <h1 className="page-header__title">{title}</h1>
         {/* M8 插件挂点：顶栏动作区（PLUGIN_SLOT_IDS 注册表同源） */}
-        <div className="page-header__right" data-plugin-slot="topbar">
+        <div className="page-header__right" data-plugin-slot="topbar" hidden={!right}>
           {right}
         </div>
       </div>

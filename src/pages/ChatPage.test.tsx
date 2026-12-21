@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { ChatPage } from "./ChatPage";
+import { ChatPage, contextLevel, MAX_MESSAGE_CHARS } from "./ChatPage";
 import { navigate } from "../lib/router";
 
 const chatApiMock = vi.hoisted(() => ({
@@ -19,11 +19,25 @@ const socialApiMock = vi.hoisted(() => ({
   conversationMarkRead: vi.fn().mockResolvedValue(undefined),
   conversationSetFlags: vi.fn().mockResolvedValue(undefined),
   relationStats: vi.fn().mockResolvedValue(null),
+  conversationClear: vi.fn().mockResolvedValue(0),
+  searchAll: vi.fn().mockResolvedValue({ friends: [], messages: [] }),
+  meProfileGet: vi.fn().mockResolvedValue(null),
+}));
+
+const pluginApiMock = vi.hoisted(() => ({
+  list: vi.fn().mockResolvedValue([]),
+  promptEntries: vi.fn().mockResolvedValue([]),
+  emojiImages: vi.fn().mockResolvedValue([]),
+  sendEmoji: vi.fn().mockResolvedValue("e1"),
 }));
 
 vi.mock("../lib/api", () => ({
   chatApi: chatApiMock,
   socialApi: socialApiMock,
+  pluginApi: pluginApiMock,
+  appApi: { notifyPost: vi.fn().mockResolvedValue(undefined) },
+  inQuietHours: () => false,
+  playNotifySound: vi.fn().mockResolvedValue(true),
   onChatEvent: () => Promise.resolve(() => undefined),
   roughTokens: (s: string) => Math.ceil(s.length / 2),
   SETTING_KEYS: {
@@ -77,6 +91,7 @@ function baseInit(overrides: Record<string, unknown> = {}) {
     bound: true,
     model: "mock-model",
     contextWindow: 128000,
+    promptPackTokens: 0,
     maxOutputTokens: 1024,
     summaryMode: "local",
     showTokenUsage: true,
@@ -87,6 +102,8 @@ function baseInit(overrides: Record<string, unknown> = {}) {
       session: { inputTokens: 0, outputTokens: 0, totalTokens: 0, turns: 0 },
       last7Days: { inputTokens: 0, outputTokens: 0, totalTokens: 0, turns: 0 },
       last30Days: { inputTokens: 0, outputTokens: 0, totalTokens: 0, turns: 0 },
+      todayTokens: 0,
+      dailyWarnTokens: 200000,
     },
     ...overrides,
   };
@@ -307,7 +324,8 @@ describe("定版：顶栏状态点 / 拍一拍 / 引用 / 作息开关 / 插件�
     );
     const tombstone = screen.getByTestId("msg-quote-u2");
     expect(tombstone.textContent).toContain("原消息已删除");
-    expect(tombstone.tagName).not.toBe("BUTTON");
+    fireEvent.click(tombstone); // 墓碑点按只提示不跳转
+    await waitFor(() => expect(screen.getByTestId("chat-toast").textContent).toContain("原消息已删除"));
   });
 
   it("作息开+休息中+不回：发送被前端拦截；关作息后子设置收起且可发送", async () => {
@@ -355,5 +373,139 @@ describe("定版：顶栏状态点 / 拍一拍 / 引用 / 作息开关 / 插件�
     // 拍一拍后缀可在聊天设置改（前端状态）
     fireEvent.change(screen.getByTestId("chat-pat-suffix"), { target: { value: "的头" } });
     expect(localStorage.getItem("xuyu.chat.patSuffix.f1")).toBe("的头");
+  });
+});
+
+describe("定版收口：上限/阈值/面板/抽屉/语音/自己头像", () => {
+  const row = (over: Record<string, unknown>) => ({
+    id: "m1", friendId: "f1", conversationId: "c1", role: "assistant", content: "你好",
+    contentType: "text", status: "done", replyGroupId: null, usageInput: null,
+    usageOutput: null, usageTotal: null, usageSource: null, model: null, meta: null,
+    createdAt: 1, rowId: 1, ...over,
+  });
+  beforeEach(() => {
+    localStorage.clear();
+    chatApiMock.init.mockResolvedValue(baseInit());
+    chatApiMock.messages.mockResolvedValue([]);
+    chatApiMock.send.mockResolvedValue(undefined);
+    pluginApiMock.list.mockResolvedValue([]);
+  });
+  afterEach(() => { cleanup(); vi.clearAllMocks(); });
+
+  it("上下文阈值严格 >70 黄 >90 红", () => {
+    expect(contextLevel(70, 100)).toBe("normal");
+    expect(contextLevel(71, 100)).toBe("warn");
+    expect(contextLevel(90, 100)).toBe("warn");
+    expect(contextLevel(91, 100)).toBe("danger");
+    expect(contextLevel(null, 100)).toBe("normal");
+  });
+
+  it("消息上限 2000 字：超限截断并显示计数", async () => {
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    const input = await screen.findByTestId("chat-input");
+    expect(input.getAttribute("maxlength")).toBe(String(MAX_MESSAGE_CHARS));
+    fireEvent.change(input, { target: { value: "字".repeat(2100) } });
+    await waitFor(() => expect((input as HTMLTextAreaElement).value.length).toBe(2000));
+    expect(screen.getByTestId("chat-char-count").textContent).toContain("2000 / 2000");
+  });
+
+  it("表情面板两段切换+底部临时芯片行；表情包空态去插件中心", async () => {
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    await screen.findByTestId("chat-input");
+    fireEvent.click(screen.getByTestId("chat-emoji"));
+    expect(await screen.findByTestId("emoji-tab-default")).toBeTruthy();
+    expect(screen.getByTestId("emoji-tab-packs")).toBeTruthy();
+    expect(screen.getByTestId("chat-prompt-chips").textContent).toContain("临时提示词 · 仅本次");
+    fireEvent.click(screen.getByTestId("emoji-tab-packs"));
+    expect(await screen.findByTestId("emoji-packs-empty")).toBeTruthy();
+    expect(screen.getByTestId("emoji-packs-go-plugins")).toBeTruthy();
+  });
+
+  it("附件九宫格：未开放项禁用，语音无识别能力诚实提示", async () => {
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    await screen.findByTestId("chat-input");
+    fireEvent.click(screen.getByTestId("chat-attach"));
+    expect(await screen.findByTestId("attach-panel")).toBeTruthy();
+    expect(screen.getByTestId("attach-image-disabled")).toBeDisabled();
+    expect(screen.getByTestId("attach-camera-disabled")).toBeDisabled();
+    expect(screen.getByTestId("attach-file-disabled")).toBeDisabled();
+    expect(screen.getByTestId("attach-location-disabled")).toBeDisabled();
+    fireEvent.click(screen.getByTestId("attach-voice"));
+    await waitFor(() => expect(screen.getByTestId("chat-toast").textContent).toContain("不支持语音识别"));
+  });
+
+  it("气泡本轮用量可点开明细；上下文明细分层缺字段诚实标注", async () => {
+    chatApiMock.messages.mockResolvedValue([
+      row({ id: "a1", usageInput: 12480, usageOutput: 386, usageTotal: 12866, usageSource: "api", model: "mock-model" }),
+    ]);
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    fireEvent.click(await screen.findByTestId("msg-usage-a1"));
+    const detail = await screen.findByTestId("turn-usage-detail");
+    expect(detail.textContent).toContain("12480");
+    expect(detail.textContent).toContain("其中思考：服务商未单独返回");
+    fireEvent.click(screen.getByText("关闭"));
+    fireEvent.click(screen.getByTestId("chat-context-bar"));
+    const ctx = await screen.findByTestId("usage-detail");
+    expect(ctx.textContent).toContain("后端未返回分层用量");
+    expect(ctx.textContent).toContain("记忆注入（上限 600");
+  });
+
+  it("聊天设置含记忆/提示词包/查找/重新生成/清空；记忆抽屉诚实标注后端缺口", async () => {
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    await screen.findByTestId("chat-input");
+    fireEvent.click(screen.getByTestId("chat-more"));
+    fireEvent.click(await screen.findByTestId("chat-menu-settings"));
+    expect(await screen.findByTestId("chat-setting-memory")).toBeTruthy();
+    expect(screen.getByTestId("chat-setting-packs")).toBeTruthy();
+    expect(screen.getByTestId("chat-setting-search")).toBeTruthy();
+    expect(screen.getByTestId("chat-regenerate")).toBeTruthy();
+    expect(screen.getByTestId("chat-clear-open")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("chat-setting-memory"));
+    const mem = await screen.findByTestId("memory-detail");
+    expect(mem.textContent).toContain("核心锚点");
+    expect(screen.getByText(/需后端记忆接口/)).toBeTruthy();
+  });
+
+  it("查找只搜当前朋友，点结果定位；清空走 conversationClear", async () => {
+    chatApiMock.messages.mockResolvedValue([row({ id: "a1", content: "去海边看日出" })]);
+    socialApiMock.searchAll.mockResolvedValue({
+      friends: [],
+      messages: [
+        { friendId: "f1", friendName: "小雨", avatar: null, messageId: "a1", snippet: "去海边看日出", createdAt: 1 },
+        { friendId: "other", friendName: "别人", avatar: null, messageId: "x1", snippet: "去海边", createdAt: 1 },
+      ],
+    });
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    await screen.findByTestId("msg-a1");
+    fireEvent.click(screen.getByTestId("chat-more"));
+    fireEvent.click(await screen.findByTestId("chat-menu-search"));
+    fireEvent.change(await screen.findByTestId("chat-search-input"), { target: { value: "海边" } });
+    fireEvent.click(screen.getByTestId("chat-search-go"));
+    expect(await screen.findByTestId("chat-search-hit-a1")).toBeTruthy();
+    expect(screen.queryByTestId("chat-search-hit-x1")).toBeNull();
+    fireEvent.click(screen.getByTestId("chat-search-hit-a1"));
+    await waitFor(() => expect(screen.getByTestId("msg-a1").className).toContain("msg-anchored"));
+    // 清空
+    fireEvent.click(screen.getByTestId("chat-more"));
+    fireEvent.click(await screen.findByTestId("chat-menu-settings"));
+    fireEvent.click(await screen.findByTestId("chat-clear-open"));
+    fireEvent.click(await screen.findByTestId("chat-clear-confirm"));
+    await waitFor(() => expect(socialApiMock.conversationClear).toHaveBeenCalledWith("f1"));
+  });
+
+  it("自己头像双击拍一拍自己，单击进我的", async () => {
+    chatApiMock.messages.mockResolvedValue([row({ id: "u1", role: "user", content: "在吗" })]);
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    const avatar = await screen.findByTestId("msg-avatar-u1");
+    fireEvent.click(avatar);
+    fireEvent.click(avatar);
+    await waitFor(() => expect(screen.getByText("你拍了拍自己")).toBeTruthy());
+    fireEvent.click(avatar);
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith("/me"), { timeout: 1500 });
+  });
+
+  it("空态有下一步指引", async () => {
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    expect((await screen.findByTestId("chat-empty-greeting")).textContent).toContain("打个招呼");
   });
 });

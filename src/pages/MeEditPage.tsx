@@ -7,9 +7,14 @@ import { compressImage } from "../lib/image";
 import { forceLeave, goBack, setLeaveGuard, type LeaveIntent } from "../lib/router";
 import { Avatar } from "./TabPages";
 
-/** P04 编辑资料（J5A：独立二级页，名字/头像/签名，本地保存零 Token）。 */
+/**
+ * P04 编辑资料（J5A：独立二级页，昵称/头像/签名，本地保存零 Token）。
+ * 定版 Demo 另有「拍自己时的后缀」，后端 MeProfile 无对应字段，不做假设置。
+ */
 export function MeEditPage(): ReactElement {
   const [profile, setProfile] = useState<MeProfile>({ name: "我", avatar: null, signature: "" });
+  const [loaded, setLoaded] = useState(false);
+  const [loadError, setLoadError] = useState(false);
   const [saving, setSaving] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   // M3 审计⑫：未保存返回三选一守卫（保存并退出 / 不保存退出 / 继续编辑）
@@ -21,16 +26,27 @@ export function MeEditPage(): ReactElement {
       profile.avatar !== baseline.current.avatar ||
       profile.signature !== baseline.current.signature);
 
-  useEffect(() => {
+  const load = () => {
+    setLoadError(false);
     void socialApi
       .meProfileGet()
       .then((p) => {
         const next = p ?? { name: "我", avatar: null, signature: "" };
         baseline.current = next;
         setProfile(next);
+        setLoaded(true);
       })
-      .catch(() => undefined);
-  }, []);
+      .catch(() => setLoadError(true));
+  };
+
+  useEffect(load, []);
+
+  // Toast 自动消失，不常驻
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => setToast(null), 2600);
+    return () => clearTimeout(t);
+  }, [toast]);
 
   useEffect(() => {
     setLeaveGuard((intent) => {
@@ -43,19 +59,27 @@ export function MeEditPage(): ReactElement {
 
   const pickAvatar = async (file: File | null) => {
     if (!file) return;
-    const { full } = await compressImage(file);
-    if (full) setProfile((p) => ({ ...p, avatar: full }));
+    try {
+      const { full } = await compressImage(file);
+      if (full) setProfile((p) => ({ ...p, avatar: full }));
+      else setToast("头像处理失败，请换一张图片");
+    } catch {
+      setToast("头像处理失败，请换一张图片");
+    }
   };
 
   const save = async (): Promise<boolean> => {
-    if (saving) return false;
+    if (saving || !loaded) return false;
     if (!profile.name.trim()) {
-      setToast("名字不能为空");
+      setToast("昵称不能为空");
       return false;
     }
     setSaving(true);
     try {
-      await socialApi.meProfileSet({ ...profile, name: profile.name.trim() });
+      const next = { ...profile, name: profile.name.trim() };
+      await socialApi.meProfileSet(next);
+      baseline.current = next;
+      setProfile(next);
       return true;
     } catch (e) {
       setToast(String(e));
@@ -74,8 +98,8 @@ export function MeEditPage(): ReactElement {
         right={
           <button
             type="button"
-            className="send-button"
-            disabled={saving}
+            className="text-button"
+            disabled={saving || !loaded}
             onClick={async () => {
               if (await save()) {
                 setToast("已保存");
@@ -89,42 +113,64 @@ export function MeEditPage(): ReactElement {
         }
       />
       <div className="page-scroll">
-        <label className="me-avatar-edit">
-          <Avatar src={profile.avatar} name={profile.name} size={72} />
-          <span className="me-avatar-edit__hint">点击更换头像（本地处理，原图不外发）</span>
-          <input
-            type="file"
-            accept="image/*"
-            hidden
-            onChange={(e) => {
-              void pickAvatar(e.target.files?.[0] ?? null);
-              e.target.value = "";
-            }}
-          />
-        </label>
+        {loadError ? (
+          <div className="state-card" data-testid="me-edit-error">
+            <p>资料加载失败</p>
+            <p className="state-card__hint">已输入内容不会被覆盖，可重试加载。</p>
+            <button type="button" className="ghost-button" onClick={load} data-testid="me-edit-retry">
+              重试
+            </button>
+          </div>
+        ) : !loaded ? (
+          <div className="skeleton-list" data-testid="me-edit-loading" aria-label="加载中">
+            <div className="skeleton-row" />
+            <div className="skeleton-row" />
+          </div>
+        ) : (
+          <>
+            <label className="me-avatar-edit">
+              <Avatar src={profile.avatar} name={profile.name} size={72} />
+              <span className="me-avatar-edit__hint">点击更换头像（本地处理，原图不外发）</span>
+              <input
+                type="file"
+                accept="image/*"
+                aria-label="更换头像"
+                hidden
+                onChange={(e) => {
+                  void pickAvatar(e.target.files?.[0] ?? null);
+                  e.target.value = "";
+                }}
+              />
+            </label>
 
-        <label className="form-field">
-          <span className="form-label">名字</span>
-          <input
-            className="text-input"
-            type="text"
-            value={profile.name}
-            onChange={(e) => setProfile((p) => ({ ...p, name: e.target.value }))}
-            data-testid="me-edit-name"
-          />
-        </label>
+            <label className="field">
+              <span className="field__label">昵称</span>
+              <input
+                className="field__input"
+                type="text"
+                value={profile.name}
+                maxLength={40}
+                placeholder="你的昵称"
+                onChange={(e) => setProfile((p) => ({ ...p, name: e.target.value }))}
+                data-testid="me-edit-name"
+              />
+            </label>
 
-        <label className="form-field">
-          <span className="form-label">个性签名</span>
-          <textarea
-            className="text-area"
-            rows={3}
-            value={profile.signature}
-            placeholder="这个人很酷，什么都没写"
-            onChange={(e) => setProfile((p) => ({ ...p, signature: e.target.value }))}
-            data-testid="me-edit-signature"
-          />
-        </label>
+            <label className="field">
+              <span className="field__label">个性签名（{profile.signature.length}/120）</span>
+              <textarea
+                className="field__input field__input--area"
+                rows={3}
+                value={profile.signature}
+                maxLength={120}
+                placeholder="这个人很酷，什么都没写"
+                onChange={(e) => setProfile((p) => ({ ...p, signature: e.target.value }))}
+                data-testid="me-edit-signature"
+              />
+            </label>
+            <p className="hint-line">资料只保存在本机，没有账号，也没有云同步。</p>
+          </>
+        )}
       </div>
 
       {toast ? (
@@ -135,14 +181,23 @@ export function MeEditPage(): ReactElement {
 
       {confirmLeave ? (
         // 审计⑫：未保存返回三选一（保存并退出 / 不保存退出 / 继续编辑）
-        <Sheet onClose={() => setConfirmLeave(null)} testId="me-edit-leave-dialog" title={<>资料还没保存</>}>
+        <Sheet onClose={() => setConfirmLeave(null)} testId="me-edit-leave-dialog" closeOnMask={false} title={<>有未保存的修改</>}>
+            <p className="hint-line">离开前要保存资料的修改吗？</p>
             <div className="leave-actions">
               <button
                 type="button"
-                className="ghost-button"
-                onClick={() => setConfirmLeave(null)}
+                className="primary-button"
+                data-testid="me-edit-leave-save"
+                onClick={async () => {
+                  const intent = confirmLeave;
+                  if (await save()) {
+                    setConfirmLeave(null);
+                    setToast("已保存");
+                    forceLeave(intent);
+                  }
+                }}
               >
-                继续编辑
+                保存并退出
               </button>
               <button
                 type="button"
@@ -158,18 +213,11 @@ export function MeEditPage(): ReactElement {
               </button>
               <button
                 type="button"
-                className="primary-button"
-                data-testid="me-edit-leave-save"
-                onClick={async () => {
-                  const intent = confirmLeave;
-                  if (await save()) {
-                    setConfirmLeave(null);
-                    setToast("已保存");
-                    forceLeave(intent);
-                  }
-                }}
+                className="ghost-button"
+                data-testid="me-edit-leave-stay"
+                onClick={() => setConfirmLeave(null)}
               >
-                保存并退出
+                继续编辑
               </button>
             </div>
         </Sheet>

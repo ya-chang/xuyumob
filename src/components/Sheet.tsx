@@ -8,6 +8,9 @@
  */
 import { useEffect, useId, useRef, type ReactNode } from "react";
 
+/** 抽屉栈：嵌套时只有最上层响应 Esc/Tab（Demo：Esc 先关最上层）。 */
+const sheetStack: symbol[] = [];
+
 export function Sheet(props: {
   title: ReactNode;
   onClose: () => void;
@@ -24,19 +27,46 @@ export function Sheet(props: {
   const panelRef = useRef<HTMLDivElement>(null);
   const restoreRef = useRef<HTMLElement | null>(null);
 
-  // 打开移焦：记录触发元素，焦点进面板；关闭还焦
+  const stackIdRef = useRef<symbol | null>(null);
+  if (stackIdRef.current === null) stackIdRef.current = Symbol("sheet");
+
+  // 打开移焦：记录触发元素，焦点落第一个非危险控件（Demo 定版：删除/清空类
+  // 抽屉不默认聚焦确认键）；无可用控件才落面板。关闭还焦（仅当触发元素仍可见）。
   useEffect(() => {
+    const id = stackIdRef.current!;
+    sheetStack.push(id);
     restoreRef.current = (document.activeElement as HTMLElement) ?? null;
-    panelRef.current?.focus();
+    const panel = panelRef.current;
+    const focusables = panel
+      ? Array.from(
+          panel.querySelectorAll<HTMLElement>(
+            'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
+          ),
+        ).filter((el) => el.getClientRects().length > 0)
+      : [];
+    const isDanger = (el: HTMLElement) =>
+      el.dataset.danger === "true" || /danger/.test(el.className || "");
+    const target =
+      focusables.find((el) => el.dataset.autofocus === "true") ??
+      focusables.find((el) => !isDanger(el)) ??
+      panel;
+    target?.focus();
+    const prevOverflow = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
     return () => {
+      const i = sheetStack.indexOf(id);
+      if (i >= 0) sheetStack.splice(i, 1);
+      if (sheetStack.length === 0) document.body.style.overflow = prevOverflow;
       const el = restoreRef.current;
-      if (el && typeof el.focus === "function" && document.contains(el)) el.focus();
+      if (el && typeof el.focus === "function" && document.contains(el) && el.getClientRects().length > 0)
+        el.focus();
     };
   }, []);
 
   // Escape 关闭
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
+      if (sheetStack[sheetStack.length - 1] !== stackIdRef.current) return;
       if (e.key === "Escape") {
         e.stopPropagation();
         onClose();
@@ -51,13 +81,14 @@ export function Sheet(props: {
   useEffect(() => {
     const onTab = (e: KeyboardEvent) => {
       if (e.key !== "Tab") return;
+      if (sheetStack[sheetStack.length - 1] !== stackIdRef.current) return;
       const panel = panelRef.current;
       if (!panel) return;
       const focusables = Array.from(
         panel.querySelectorAll<HTMLElement>(
           'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])',
         ),
-      ).filter((el) => el.offsetParent !== null || el === document.activeElement);
+      ).filter((el) => el.getClientRects().length > 0 || el === document.activeElement);
       if (focusables.length === 0) {
         e.preventDefault();
         panel.focus();

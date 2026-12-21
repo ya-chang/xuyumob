@@ -1,9 +1,10 @@
 /**
  * 设计规格页（M8 新增 · Demo 第 18 屏 tokenspec）。
  * 只读展示：设计 Token 总表、间距/字号/圆角刻度、层叠优先级、插件扩展挂点、安全界限。
- * 数据全部来自 tokens.css / theme.ts 常量，零后端调用。
+ * 一屏分组折叠（FoldSection），数据来自 tokens.css / theme.ts 常量，零后端调用。
  */
 import type { ReactElement } from "react";
+import { FoldSection } from "../components/FoldSection";
 import { PageHeader } from "../components/ShellParts";
 import { PLUGIN_SLOT_IDS } from "../lib/theme";
 import { goBack } from "../lib/router";
@@ -12,116 +13,132 @@ const COLOR_ROWS: Array<[string, string, string]> = [
   ["--bg", "页面底色", "var(--bg)"],
   ["--surface", "卡片表面", "var(--surface)"],
   ["--surface-2", "次级表面（搜索/分段槽）", "var(--surface-2)"],
-  ["--text", "主文本", "var(--text)"],
-  ["--text-2", "次级文本", "var(--text-2)"],
-  ["--text-3", "三级文本", "var(--text-3)"],
-  ["--accent", "品牌强调色", "var(--accent)"],
-  ["--accent-2", "辅助强调色", "var(--accent-2)"],
-  ["--ok", "清醒/成功", "var(--ok)"],
-  ["--idle", "休息/未激活", "var(--idle)"],
-  ["--warning", "提醒（Token 70%）", "var(--warning)"],
+  ["--ink", "主文本", "var(--ink)"],
+  ["--ink-2", "次级文本", "var(--ink-2)"],
+  ["--ink-3", "三级文本（白底对比度 ≥4.5）", "var(--ink-3)"],
+  ["--accent", "唯一强调色", "var(--accent)"],
+  ["--ok", "在线/成功", "var(--ok)"],
+  ["--rest", "休息/未激活", "var(--rest)"],
+  ["--warn", "提醒（Token 70%）", "var(--warn)"],
   ["--danger", "危险（Token 90%/删除）", "var(--danger)"],
-  ["--bubble-me", "我的气泡", "var(--bubble-me)"],
-  ["--bubble-them", "对方气泡", "var(--bubble-them)"],
+  ["--bubble-self", "我的气泡", "var(--bubble-self)"],
+  ["--bubble-other", "对方气泡", "var(--bubble-other)"],
 ];
 
-const SPACE_ROWS = ["--space-1", "--space-2", "--space-3", "--space-4", "--space-5", "--space-6", "--space-8"];
-const FONT_ROWS = ["--font-2xs", "--font-xs", "--font-sm", "--font-base", "--font-md", "--font-lg", "--font-xl", "--font-title"];
+const SPACE_ROWS = ["--sp-1", "--sp-2", "--sp-3", "--sp-4", "--sp-5", "--sp-6", "--sp-8"];
+const FONT_ROWS = ["--fs-cap", "--fs-sub", "--fs-body", "--fs-title"];
 const RADIUS_ROWS: Array<[string, string]> = [
-  ["--radius-xs", "8px"],
-  ["--radius-sm", "12px"],
-  ["--radius-md", "16px"],
-  ["--radius-lg", "20px"],
-  ["--radius-xl", "24px"],
-  ["--radius-2xl", "28px"],
+  ["--r-sm", "8px"],
+  ["--r-md", "12px"],
+  ["--r-lg", "16px"],
+  ["--r-sheet", "24px"],
+  ["--r-pill", "999px"],
 ];
 
-const LAYERS = ["原版 tokens", "主题包 cssVars", "用户手调", "按朋友背景", "自定义 CSS"];
+const LAYERS = ["原版", "主题包", "用户手调", "按朋友", "自定义 CSS"];
+
+const SAFETY = [
+  "声明式、无脚本：插件/主题包/表情包/提示词包禁止 JavaScript、WebAssembly 与可执行文件，含脚本整包拒绝安装。",
+  "作用域隔离：外观只走 token 表与 data-* 变体；自定义 CSS 禁止 :root/html/body/裸 *、position:fixed 全屏覆盖与 z-index 抢占。",
+  "禁止外链与网络：禁止 @import、url() 外链与远程资源；插件没有任何网络权限，包内资源全部本地文件。",
+  "禁止读密钥与未授权数据：API Key 存本机安全区，任何插件都读不到，也永不进入备份包；聊天/记忆/人设默认不可见。",
+  "权限声明与授权：安装前逐条明示（读什么、占哪些 slot、作用域），更新扩权必须重新授权，不能静默扩权。",
+  "异常自动回滚：校验失败、对比度/触控下限不达标或渲染异常，宿主自动停用并恢复原版，不需手动救火。",
+  "包体上限：主题包 ≤20MB、单字体 ≤8MB、自定义 CSS ≤64KB、单张图片 ≤4MB，超限拒绝安装并指出文件。",
+  "审核与签名：市场包 sha256 校验不过不安装；本地未签名包明确标注、二次确认后隔离运行。",
+  "卸载与备份：卸载删除入口、样式层与插件命名空间数据；备份默认不含插件数据与任何密钥。",
+];
 
 export function TokenspecPage(): ReactElement {
   return (
     <section className="secondary-page" data-testid="page-tokenspec" aria-label="设计规格">
       <PageHeader title="设计规格" onBack={() => goBack("me")} testId="tokenspec-header" />
       <div className="page-scroll" data-testid="tokenspec-scroll">
-        <h3 className="section-title">色彩 Token（亮色基准 · 暗色见 tokens.css 深色块）</h3>
-        <div className="card">
-          {COLOR_ROWS.map(([name, use, val]) => (
-            <div className="spec-row" key={name}>
-              <span className="spec-row__swatch" style={{ background: val }} aria-hidden="true" />
-              <span className="spec-row__name">{name}</span>
-              <span className="spec-row__use">{use}</span>
-            </div>
-          ))}
-        </div>
+        <p className="placeholder-note">
+          原版主题 · 极简白底、克制蓝灰强调；触控目标 ≥44px，360/390/412 三档无横滚。
+        </p>
 
-        <h3 className="section-title">间距刻度（4/8 网格）</h3>
-        <div className="card">
-          {SPACE_ROWS.map((v) => (
-            <div className="spec-row" key={v}>
-              <span
-                className="spec-row__swatch spec-row__swatch--bar"
-                style={{ width: `calc(var(${v}) * 2)` }}
-                aria-hidden="true"
-              />
-              <span className="spec-row__name">{v}</span>
-            </div>
-          ))}
-        </div>
+        <FoldSection title="色彩 Token" testId="tokenspec-fold-color" defaultOpen>
+          <div className="card">
+            {COLOR_ROWS.map(([name, use, val]) => (
+              <div className="spec-row" key={name}>
+                <span className="spec-row__swatch" style={{ background: val }} aria-hidden="true" />
+                <span className="spec-row__name">{name}</span>
+                <span className="spec-row__use">{use}</span>
+              </div>
+            ))}
+          </div>
+        </FoldSection>
 
-        <h3 className="section-title">字号刻度</h3>
-        <div className="card">
-          {FONT_ROWS.map((v) => (
-            <div className="spec-row" key={v}>
-              <span className="spec-row__font" style={{ fontSize: `var(${v})` }}>
-                絮语
+        <FoldSection title="间距 / 字号 / 圆角刻度" testId="tokenspec-fold-scale">
+          <div className="card">
+            {SPACE_ROWS.map((v) => (
+              <div className="spec-row" key={v}>
+                <span
+                  className="spec-row__swatch spec-row__swatch--bar"
+                  style={{ width: `calc(var(${v}) * 2)` }}
+                  aria-hidden="true"
+                />
+                <span className="spec-row__name">{v}</span>
+              </div>
+            ))}
+            {FONT_ROWS.map((v) => (
+              <div className="spec-row" key={v}>
+                <span className="spec-row__font" style={{ fontSize: `var(${v})` }}>
+                  絮语
+                </span>
+                <span className="spec-row__name">{v}</span>
+              </div>
+            ))}
+            {RADIUS_ROWS.map(([v, base]) => (
+              <div className="spec-row" key={v}>
+                <span
+                  className="spec-row__swatch"
+                  style={{ width: 24, height: 24, borderRadius: `var(${v})` }}
+                  aria-hidden="true"
+                />
+                <span className="spec-row__name">{v}</span>
+                <span className="spec-row__use">{base}</span>
+              </div>
+            ))}
+          </div>
+        </FoldSection>
+
+        <FoldSection title="外观层叠优先级（低 → 高）" testId="tokenspec-fold-layers">
+          <div className="layer-bar" data-testid="tokenspec-layer-bar">
+            {LAYERS.map((l, i) => (
+              <span className="layer-bar__cell" key={l} data-level={i}>
+                {l}
               </span>
-              <span className="spec-row__name">{v}</span>
-            </div>
-          ))}
-        </div>
+            ))}
+          </div>
+          <p className="placeholder-note">
+            原版 &lt; 主题包 tokens/变体 &lt; 用户手调 &lt; 按朋友覆盖 &lt; 自定义 CSS；
+            停用、卸载、「恢复原版外观」都整表移除该层，立即回原版。
+          </p>
+        </FoldSection>
 
-        <h3 className="section-title">圆角刻度</h3>
-        <div className="card">
-          {RADIUS_ROWS.map(([v, base]) => (
-            <div className="spec-row" key={v}>
-              <span
-                className="spec-row__swatch"
-                style={{ width: 24, height: 24, borderRadius: `var(${v})` }}
-                aria-hidden="true"
-              />
-              <span className="spec-row__name">{v}</span>
-              <span className="spec-row__use">{base}</span>
-            </div>
-          ))}
-        </div>
+        <FoldSection title="插件扩展挂点（12 slot）" testId="tokenspec-fold-slots">
+          <div className="card">
+            {PLUGIN_SLOT_IDS.map((s) => (
+              <div className="spec-row" key={s}>
+                <span className="spec-row__name">{s}</span>
+                <span className="spec-row__use">宿主位已留 · 空槽不占位</span>
+              </div>
+            ))}
+          </div>
+          <p className="placeholder-note">
+            未装/停用/卸载后入口立即消失，不留空洞；插件运行时注入未生效前，启用插件也不会在各处出现入口。
+          </p>
+        </FoldSection>
 
-        <h3 className="section-title">外观层叠优先级（低 → 高）</h3>
-        <div className="layer-bar" data-testid="tokenspec-layer-bar">
-          {LAYERS.map((l, i) => (
-            <span className="layer-bar__cell" key={l} data-level={i}>
-              {l}
-            </span>
-          ))}
-        </div>
-        <p className="placeholder-note">层叠实现：tokens.css → applyTheme cssVars → 按朋友聊天背景 → applyCustomCss（最高层，可一键恢复）。</p>
-
-        <h3 className="section-title">插件扩展挂点（12 slot 中已有宿主的 5 个）</h3>
-        <div className="card">
-          {PLUGIN_SLOT_IDS.map((s) => (
-            <div className="spec-row" key={s}>
-              <span className="spec-row__name">{s}</span>
-              <span className="spec-row__use">已留位</span>
-            </div>
-          ))}
-        </div>
-
-        <h3 className="section-title">安全界限（规格栏原文）</h3>
-        <ul className="usage-list" data-testid="tokenspec-safety">
-          <li>任何插件与主题不得绕过本地数据层，不得上传聊天/记忆/人设。</li>
-          <li>API Key 只在 Rust 层 Keystore 取用，前端与插件永远拿不到明文。</li>
-          <li>自定义 CSS 只作用于展示层，禁止 position:fixed 全屏遮罩劫持输入。</li>
-          <li>插件无代码声明式：清单声明能力，运行时无任意 JS 执行。</li>
-        </ul>
+        <FoldSection title="安全界限（插件 / 主题包 / 自定义 CSS）" testId="tokenspec-fold-safety">
+          <ul className="usage-list" data-testid="tokenspec-safety">
+            {SAFETY.map((line) => (
+              <li key={line}>{line}</li>
+            ))}
+          </ul>
+        </FoldSection>
       </div>
     </section>
   );

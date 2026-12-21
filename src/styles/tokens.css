@@ -15,15 +15,15 @@
   --line-2: #e1e5ea;
   --ink: #1c1e21;
   --ink-2: #5f666e;
-  --ink-3: #757d86;
+  --ink-3: #656f79; /* 次要文字：白底 5.12:1、surface-2 上 4.69:1（Demo #757d86 仅 4.17，未达 4.5 故加深） */
   --accent: #476b9c;
   --accent-ink: #ffffff;
   --accent-soft: #edf2f8;
   --bubble-self: #e6edf6;
   --bubble-other: #f4f5f7;
-  --ok: #2e9e5b;
-  --warn: #d9930d;
-  --danger: #cf4b47;
+  --ok: #1f7a3d; /* 白底 5.37:1 */
+  --warn: #8f5f06; /* 白底 5.52:1 */
+  --danger: #bc3f3b; /* 白底 5.37:1 */
   --rest: #c2c8cf;
 
   /* 间距：4/8 网格 */
@@ -236,6 +236,9 @@
   --shadow-sheet: 0 -8px 32px rgba(0, 0, 0, 0.5);
   /* Demo 深色块未覆盖 ok/warn/danger；rest 压暗以适配深底（浅色值过亮） */
   --rest: #6b727b;
+  --ok: #4cc38a; /* 深底 8.04:1 */
+  --warn: #e8a93d; /* 深底 8.62:1 */
+  --danger: #e07a76; /* 深底 6.12:1 */
 
   --glass: rgba(29, 31, 34, 0.86);
   --glass-strong: rgba(29, 31, 34, 0.93);
@@ -268,6 +271,9 @@
     --bubble-other: #26292d;
     --shadow-sheet: 0 -8px 32px rgba(0, 0, 0, 0.5);
     --rest: #6b727b;
+  --ok: #4cc38a; /* 深底 8.04:1 */
+  --warn: #e8a93d; /* 深底 8.62:1 */
+  --danger: #e07a76; /* 深底 6.12:1 */
     --glass: rgba(29, 31, 34, 0.86);
     --glass-strong: rgba(29, 31, 34, 0.93);
     --mask: rgba(0, 0, 0, 0.55);
@@ -287,10 +293,10 @@
 
 /* —— 主题色 accent 档（data-accent 切换；blue 为 Demo 蓝灰） —— */
 [data-accent="blue"] { --accent: #476b9c; --accent-soft: #edf2f8; }
-[data-accent="green"] { --accent: #34a853; --accent-soft: rgba(52, 168, 83, 0.12); }
-[data-accent="violet"] { --accent: #8a5cf6; --accent-soft: rgba(138, 92, 246, 0.12); }
-[data-accent="pink"] { --accent: #e5648c; --accent-soft: rgba(229, 100, 140, 0.12); }
-[data-accent="orange"] { --accent: #ef8a2f; --accent-soft: rgba(239, 138, 47, 0.13); }
+[data-accent="green"] { --accent: #1f7a3d; --accent-soft: rgba(52, 168, 83, 0.12); }
+[data-accent="violet"] { --accent: #7048c9; --accent-soft: rgba(138, 92, 246, 0.12); }
+[data-accent="pink"] { --accent: #c2255c; --accent-soft: rgba(229, 100, 140, 0.12); }
+[data-accent="orange"] { --accent: #b85c00; --accent-soft: rgba(239, 138, 47, 0.13); }
 
 /* 全局 reduced-motion：压时长 */
 @media (prefers-reduced-motion: reduce) {
