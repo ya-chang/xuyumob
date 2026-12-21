@@ -3,7 +3,7 @@ on:
   workflow_dispatch:
   push:
     branches: [main]
-    paths: ["src/**", "src-tauri/**", "scripts/ci-build.sh", ".github/workflows/build-apk.yml"]
+    paths: ["src/**", "src-tauri/**", "scripts/ci-build.sh"]
 jobs:
   build:
     runs-on: ubuntu-latest
@@ -17,11 +17,6 @@ jobs:
         with: { targets: aarch64-linux-android }
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: src-tauri }
-      - name: Android SDK 37 + NDK
-        run: |
-          yes | $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager --licenses >/dev/null || true
-          $ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager "platforms;android-37" "build-tools;37.0.0" "ndk;28.2.13676358"
-          echo "NDK_HOME=$ANDROID_HOME/ndk/28.2.13676358" >> $GITHUB_ENV
       - name: CI signing
         run: |
           keytool -genkeypair -keystore $RUNNER_TEMP/ci.keystore -alias ci -keyalg RSA -keysize 2048 -validity 3650 -storepass ci123456 -keypass ci123456 -dname "CN=Xuyu CI"
