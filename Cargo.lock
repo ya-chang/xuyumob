@@ -4754,6 +4754,7 @@ dependencies = [
  "regex",
  "reqwest",
  "rusqlite",
+ "rustls",
  "serde",
  "serde_json",
  "serde_yaml",
@@ -4763,6 +4764,7 @@ dependencies = [
  "tokio",
  "url",
  "uuid",
+ "webpki-root-certs",
 ]
 
 [[package]]

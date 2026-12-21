@@ -1,4 +1,5 @@
 import { Sheet } from "../components/Sheet";
+import { useToast } from "../hooks/useToast";
 // P06 朋友详情完整版（M2-B：封面头 / 关系数据 / 专属模型 / ···菜单）。
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Icon } from "../components/Icon";
@@ -68,7 +69,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
   const [stats, setStats] = useState<RelationStats | null>(null);
   const [menuOpen, setMenuOpen] = useState(false);
   const [confirmAction, setConfirmAction] = useState<"clear" | "delete" | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useToast();
   const [personaFull, setPersonaFull] = useState(false);
   const [flags, setFlags] = useState<{ pinned: boolean; muted: boolean }>({ pinned: false, muted: false });
   // 作息总开关 + 休息时回复子设置：后端 schedule 为准，详情切换即写后端；
@@ -89,6 +90,8 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
   const [packEstimate, setPackEstimate] = useState<FriendPackEstimateView | null>(null);
   const [cardOpen, setCardOpen] = useState(false);
   const [exportingCard, setExportingCard] = useState(false);
+  const [groupSaving, setGroupSaving] = useState(false);
+  const [bindingSaving, setBindingSaving] = useState(false);
 
   // M9⑩：导出弹层打开时按勾选范围估大小（后端 friend_pack_estimate）
   useEffect(() => {
@@ -101,13 +104,6 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
     };
     m9Api.friendPackEstimate(friendId, sections).then(setPackEstimate).catch(() => setPackEstimate(null));
   }, [exportOpen, exportScope, friendId]);
-
-  // Toast 轻提示自动消失，不常驻遮挡内容
-  useEffect(() => {
-    if (!toast) return;
-    const t = setTimeout(() => setToast(null), 2600);
-    return () => clearTimeout(t);
-  }, [toast]);
 
   // 人设简介摘要（M2-B）：结构化取背景/性格，自由文本取全文。
   const personaSummary = useMemo(() => {
@@ -230,6 +226,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
   };
 
   const saveBinding = async () => {
+    if (bindingSaving) return;
     if (!pick.providerId) {
       setBindError("请先添加并选择一个模型服务商");
       return;
@@ -244,12 +241,15 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
       model: pick.model.trim(),
       contextWindow: pick.contextWindow.trim() ? Number(pick.contextWindow.trim()) : null,
     };
+    setBindingSaving(true);
     try {
       await api.friendBindModel(friendId, JSON.stringify(payload));
       setBinding({ providerId: payload.providerId, model: payload.model, contextWindow: payload.contextWindow });
       setBindingOpen(false);
     } catch (e) {
       setBindError(String(e));
+    } finally {
+      setBindingSaving(false);
     }
   };
 
@@ -270,6 +270,8 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
   };
 
   const saveGroup = async () => {
+    if (groupSaving) return;
+    setGroupSaving(true);
     const next = groupDraft.trim() || null;
     try {
       await api.friendSetGroup(friendId, next);
@@ -278,6 +280,8 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
       setToast(next ? `已移到分组「${next}」` : "已移到「未分组」");
     } catch (e) {
       setToast(`分组保存失败：${String(e)}`);
+    } finally {
+      setGroupSaving(false);
     }
   };
 
@@ -531,7 +535,10 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                   onChange={(e) => {
                     const next = e.target.checked;
                     setFlags((f) => ({ ...f, pinned: next }));
-                    void socialApi.conversationSetFlags(friendId, next, null).catch(() => undefined);
+                    void socialApi.conversationSetFlags(friendId, next, null).catch(() => {
+                      setFlags((f) => ({ ...f, pinned: !next }));
+                      setToast("置顶没成功，再试一次");
+                    });
                   }}
                 />
               </label>
@@ -544,7 +551,10 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                   onChange={(e) => {
                     const next = e.target.checked;
                     setFlags((f) => ({ ...f, muted: next }));
-                    void socialApi.conversationSetFlags(friendId, null, next).catch(() => undefined);
+                    void socialApi.conversationSetFlags(friendId, null, next).catch(() => {
+                      setFlags((f) => ({ ...f, muted: !next }));
+                      setToast("免打扰没成功，再试一次");
+                    });
                   }}
                 />
               </label>
@@ -864,8 +874,8 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
             <button type="button" className="ghost-button" onClick={() => setGroupOpen(false)}>
               取消
             </button>
-            <button type="button" className="primary-button" data-testid="p06-group-save" onClick={() => void saveGroup()}>
-              保存分组
+            <button type="button" className="primary-button" data-testid="p06-group-save" disabled={groupSaving} onClick={() => void saveGroup()}>
+              {groupSaving ? "保存中…" : "保存分组"}
             </button>
           </div>
         </Sheet>
@@ -889,6 +899,11 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
               <p className="state-card__hint">聊得多了，重要的事会被记下来，之后每轮自动带上（上限见上）。</p>
             </div>
           )}
+          <div className="form-actions">
+            <button type="button" className="ghost-button" onClick={() => setMemoryOpen(false)}>
+              关闭
+            </button>
+          </div>
         </Sheet>
       ) : null}
 
@@ -1097,8 +1112,8 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                   <button type="button" className="ghost-button" onClick={() => setBindingOpen(false)}>
                     取消
                   </button>
-                  <button type="button" className="primary-button" onClick={() => void saveBinding()} data-testid="p06-binding-save">
-                    保存绑定
+                  <button type="button" className="primary-button" disabled={bindingSaving} onClick={() => void saveBinding()} data-testid="p06-binding-save">
+                    {bindingSaving ? "保存中…" : "保存绑定"}
                   </button>
                 </div>
               </>

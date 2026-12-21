@@ -79,10 +79,9 @@ fn request_body_no_stream_options(request: &ChatRequest, stream: bool) -> Value 
 }
 
 fn client() -> Result<Client, String> {
-    Client::builder()
-        .timeout(Duration::from_secs(300))
-        .build()
-        .map_err(|error| error.to_string())
+    // 统一走 providers::http_client（预配置 rustls 根证书；reqwest 默认
+    // platform-verifier 在 Android 未初始化会 panic，见 providers 注释）
+    crate::providers::http_client(Duration::from_secs(300), None)
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]

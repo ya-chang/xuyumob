@@ -97,11 +97,11 @@ pub fn parse_manifest(text: &str) -> Result<UpdateManifest, EngineError> {
 
 /// 依次尝试清单源（xuyu.lxi.be 镜像优先，仓库 raw 兜底），全失败报错。
 pub async fn fetch_manifest(urls: &[&str]) -> Result<UpdateManifest, EngineError> {
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(20))
-        .redirect(whitelist_redirect_policy())
-        .build()
-        .map_err(|e| err(e.to_string()))?;
+    let client = crate::providers::http_client(
+        std::time::Duration::from_secs(20),
+        Some(whitelist_redirect_policy()),
+    )
+    .map_err(err)?;
     let mut last = "无可用清单源".to_string();
     for url in urls {
         match client.get(*url).send().await {
@@ -148,11 +148,11 @@ pub async fn download_apk(
         return Err(err("期望 sha256 非法"));
     }
     std::fs::create_dir_all(dir).map_err(|e| err(e.to_string()))?;
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(600))
-        .redirect(whitelist_redirect_policy())
-        .build()
-        .map_err(|e| err(e.to_string()))?;
+    let client = crate::providers::http_client(
+        std::time::Duration::from_secs(600),
+        Some(whitelist_redirect_policy()),
+    )
+    .map_err(err)?;
     let resp = client
         .get(url)
         .send()

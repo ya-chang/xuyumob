@@ -1,4 +1,5 @@
 import { Sheet } from "../components/Sheet";
+import { useToast } from "../hooks/useToast";
 // P14 设置（M3，R1A–R7A 全 A）：分组列表 / 聊天细节 / 通知 / 语音 / 应用锁 / 语言 / 危险区。
 // 开关与 P05 聊天页同源（settings 表），即时生效；打开页面零 Token。
 // UI 重做轮 M6U-B：分组折叠（FoldSection）+ 设置写失败回滚 + 开发文案清零。
@@ -28,8 +29,9 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
   const [values, setValues] = useState<Record<string, string>>({});
   const [confirmWipe, setConfirmWipe] = useState(false);
   const [wipeAck, setWipeAck] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useToast();
   const [notifyGranted, setNotifyGranted] = useState<boolean | null>(null);
+  const [wiping, setWiping] = useState(false);
 
   useEffect(() => {
     void (async () => {
@@ -215,7 +217,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
                       setNotifyGranted(r.granted);
                       if (!r.granted && r.requested) setToast("请在系统弹窗中允许通知");
                     })
-                    .catch(() => undefined);
+                    .catch(() => setToast("申请通知权限失败，请到系统设置里开启"));
                 }}
               >
                 申请通知权限
@@ -337,15 +339,17 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
               <input type="checkbox" checked={wipeAck} onChange={(e) => setWipeAck(e.target.checked)} />
             </label>
             <div className="form-actions">
-              <button type="button" className="ghost-button" onClick={() => setConfirmWipe(false)}>
+              <button type="button" className="ghost-button" disabled={wiping} onClick={() => setConfirmWipe(false)}>
                 取消
               </button>
               <button
                 type="button"
                 className="danger-button"
-                disabled={!wipeAck}
+                disabled={!wipeAck || wiping}
                 data-testid="p14-wipe-confirm"
                 onClick={async () => {
+                  if (wiping) return;
+                  setWiping(true);
                   try {
                     await api.dataWipeAll();
                     try {
@@ -358,10 +362,12 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
                     setToast("已清空全部数据，应用回到首次使用状态");
                   } catch (e) {
                     setToast(String(e));
+                  } finally {
+                    setWiping(false);
                   }
                 }}
               >
-                确认清空
+                {wiping ? "清空中…" : "确认清空"}
               </button>
             </div>
         </Sheet>

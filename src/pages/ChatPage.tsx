@@ -1,4 +1,5 @@
 import { Sheet } from "../components/Sheet";
+import { useToast } from "../hooks/useToast";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { Icon } from "../components/Icon";
@@ -604,6 +605,8 @@ export function ChatPage({
   const [memStats, setMemStats] = useState<MemoryLayerStatsView | null>(null);
   const [memEntries, setMemEntries] = useState<MemoryEntryView[]>([]);
   const [anchorInput, setAnchorInput] = useState("");
+  const [anchorSaving, setAnchorSaving] = useState(false);
+  const [packSaving, setPackSaving] = useState(false);
   const [dbPacks, setDbPacks] = useState<PromptPackView[]>([]);
   const [packFormOpen, setPackFormOpen] = useState(false);
   const [packForm, setPackForm] = useState({ name: "", content: "", scope: "global" });
@@ -633,7 +636,7 @@ export function ChatPage({
     actionLockRef.current.set(key, nowMs);
     return true;
   }, []);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, showToast] = useToast(2200);
   // 审计⑫：未绑模型引导跳转绑定页（非仅 toast）
   const [bindGuide, setBindGuide] = useState(false);
   const [showThinkingOn, setShowThinkingOn] = useState(true);
@@ -678,11 +681,6 @@ export function ChatPage({
     setPatSuffixState(readPatSuffix(friendId));
     setNow(new Date());
   }, [friendId]);
-
-  const showToast = useCallback((text: string) => {
-    setToast(text);
-    setTimeout(() => setToast(null), 2200);
-  }, []);
 
   // M9②：作息三件套真入库（schedule JSON 随 friend_save 落库、进备份；
   // localStorage presence 同步写仅作状态点即时呈现，不再是唯一存储）。
@@ -751,6 +749,7 @@ export function ChatPage({
   // eslint-disable-next-line react-hooks/exhaustive-deps
   const sendAttachment = useCallback(
     async (kind: "image" | "camera" | "file" | "location", data: string, name?: string) => {
+      if (!lockAction(`attach-${kind}`)) return;
       try {
         await m9Api.sendAttachment(friendId, kind, data, name);
         showToast(kind === "location" ? "位置已发送" : "附件已发送");
@@ -882,12 +881,12 @@ export function ChatPage({
       if (voiceRef.current) { try { voiceRef.current.abort(); } catch { /* 已停 */ } voiceRef.current = null; }
     };
   }, []);
-  // 输入框自适应高（Demo：min 44 / max 110，超出内滚）
+  // 输入框自适应高（胶囊总高 56 = padding 4+4 + 边框 2 + textarea min 46；max 110 内滚）
   useEffect(() => {
     const el = inputRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(110, Math.max(44, el.scrollHeight))}px`;
+    el.style.height = `${Math.min(110, Math.max(46, el.scrollHeight))}px`;
   }, [input]);
 
   // P14（M4 审计① P1）：读取聊天偏好，回车/分条/语速/通知全部真实消费。
@@ -1707,7 +1706,7 @@ export function ChatPage({
       {/* UI 重做轮 M6U-B：未绑模型引导可达（常驻提示 + 去绑定按钮） */}
       {!init.bound ? (
         <div className="chat-unbound-bar" data-testid="chat-unbound-bar">
-          <span className="chat-unbound-bar__text">尚未绑定模型，绑定后即可发送消息</span>
+          <span className="chat-unbound-bar__text">未绑定模型，绑定后可发送</span>
           <button
             type="button"
             className="ghost-button ghost-button--sm"
@@ -1760,8 +1759,8 @@ export function ChatPage({
         </span>
         <span className="chat-ctxbar__cap">
           <span className="chat-ctxbar__text">
-            上下文占用（上一轮真实输入）
-            {init.promptPackTokens > 0 ? ` · 含提示词包约 ${formatTokens(init.promptPackTokens)}（估算）` : ""}
+            上下文占用
+            {init.promptPackTokens > 0 ? ` · 提示词包约 ${formatTokens(init.promptPackTokens)}` : ""}
             {contextEstimate.used != null && contextLevel(contextEstimate.used, contextEstimate.window) === "danger"
               ? " · 建议压缩"
               : ""}
@@ -1776,7 +1775,7 @@ export function ChatPage({
             }`}
           >
             {contextEstimate.used == null
-              ? "发送后显示（按服务商真实用量）"
+              ? "发送后显示"
               : contextEstimate.window
                 ? `${formatTokens(contextEstimate.used)} / ${formatTokens(contextEstimate.window)} · ${Math.min(
                     100,
@@ -1815,7 +1814,7 @@ export function ChatPage({
           data-testid="chat-attach"
           onClick={() => setPanel((p) => (p === "attach" ? "none" : "attach"))}
         >
-          <InlineIcon kind="plus-circle" size={24} />
+          <InlineIcon kind="plus-circle" size={22} />
         </button>
         {/* 插件宿主：附件区扩展位（无插件时不占位） */}
         <PluginSlot id="chat.attach" />
@@ -1847,7 +1846,7 @@ export function ChatPage({
           data-testid="chat-mic"
           onClick={() => (voiceOn ? stopVoice(true) : startVoice())}
         >
-          <InlineIcon kind="mic" size={20} />
+          <InlineIcon kind="mic" size={19} />
         </button>
         <button
           type="button"
@@ -1857,7 +1856,7 @@ export function ChatPage({
           data-testid="chat-emoji"
           onClick={() => setPanel((p) => (p === "emoji" ? "none" : "emoji"))}
         >
-          <Icon name="smile" size={22} />
+          <Icon name="smile" size={20} />
         </button>
         {/* 插件宿主：表情区扩展位（无插件时不占位） */}
         <PluginSlot id="chat.emoji" />
@@ -2076,9 +2075,13 @@ export function ChatPage({
                 className="ghost-button"
                 data-testid="msg-action-copy"
                 onClick={() => {
-                  void navigator.clipboard?.writeText(menuFor.content).catch(() => undefined);
-                  showToast("已复制");
+                  const text = menuFor.content;
                   setMenuFor(null);
+                  if (!navigator.clipboard) { showToast("这台设备不支持复制"); return; }
+                  void navigator.clipboard.writeText(text).then(
+                    () => showToast("已复制"),
+                    () => showToast("复制没成功，再试一次"),
+                  );
                 }}
               >
                 <span className="chat-menu-item__ic"><InlineIcon kind="copy" size={20} /></span>复制
@@ -2172,8 +2175,8 @@ export function ChatPage({
                 }} />
             </label>
             {scheduleOn ? (
-              <fieldset className="chat-rest-modes" data-testid="chat-rest-modes">
-                <legend className="chat-setting__lab">休息时回复</legend>
+              <div className="chat-rest-modes" role="radiogroup" aria-label="休息时回复" data-testid="chat-rest-modes">
+                <p className="chat-setting__lab">休息时回复</p>
                 {([["normal", "正常回复", "休息时段照常发送"],
                    ["sleepy", "困倦简短", "照常发送，发送时提示"],
                    ["offline", "不回，等在线", "前端拦截不发送，不耗 Token"]] as Array<[RestReplyMode, string, string]>)
@@ -2185,7 +2188,7 @@ export function ChatPage({
                     <span>{label}<small className="chat-setting__sub">{sub}</small></span>
                   </label>
                 ))}
-              </fieldset>
+              </div>
             ) : null}
             <div className="chat-pat-row">
               <label className="chat-setting__lab" htmlFor="chat-pat-suffix">
@@ -2205,7 +2208,10 @@ export function ChatPage({
                 onChange={(e) => {
                   const on = e.target.checked;
                   setShowThinkingOn(on);
-                  void api.settingSet(SETTING_KEYS.showThinking, on ? "1" : "0").catch(() => undefined);
+                  void api.settingSet(SETTING_KEYS.showThinking, on ? "1" : "0").catch(() => {
+                    setShowThinkingOn(!on);
+                    showToast("设置保存失败，已还原");
+                  });
                 }} />
             </label>
             <div className="leave-actions">
@@ -2366,25 +2372,26 @@ export function ChatPage({
                   value={anchorInput} maxLength={120} placeholder="添加核心锚点（最长 120 字）" autoComplete="off"
                   onChange={(e) => setAnchorInput(e.target.value)} />
                 <button type="button" className="primary-button" data-testid="memory-anchor-add"
-                  disabled={!anchorInput.trim()}
+                  disabled={!anchorInput.trim() || anchorSaving}
                   onClick={() => {
                     const v = anchorInput.trim();
-                    if (!v) return;
-                    void m9Api.memoryAnchorAdd(friendId, v).then(() => { setAnchorInput(""); reloadMemory(); showToast("锚点已添加"); }).catch((e) => showToast(String(e)));
-                  }}>添加</button>
+                    if (!v || anchorSaving) return;
+                    setAnchorSaving(true);
+                    void m9Api.memoryAnchorAdd(friendId, v).then(() => { setAnchorInput(""); reloadMemory(); showToast("锚点已添加"); }).catch((e) => showToast(String(e))).finally(() => setAnchorSaving(false));
+                  }}>{anchorSaving ? "添加中…" : "添加"}</button>
               </div>
               <ul className="usage-list" data-testid="memory-anchor-list">
                 {memEntries.filter((e) => e.layer === 0).map((e) => (
                   <li key={e.id}>
                     {e.content}
                     <button type="button" className="ghost-button" data-testid="memory-anchor-del"
-                      onClick={() => { void m9Api.memoryAnchorDelete(friendId, e.id).then(() => reloadMemory()).catch(() => undefined); }}>删除</button>
+                      onClick={() => { void m9Api.memoryAnchorDelete(friendId, e.id).then(() => reloadMemory()).catch(() => showToast("删除锚点没成功，再试一次")); }}>删除</button>
                   </li>
                 ))}
                 {memEntries.filter((e) => e.layer === 0).length === 0 ? <li>还没有核心锚点</li> : null}
               </ul>
               <button type="button" className="danger-button" data-testid="memory-anchor-clear"
-                onClick={() => { void m9Api.memoryAnchorClear(friendId).then((n) => { reloadMemory(); showToast(`已清空 ${n} 条锚点`); }).catch(() => undefined); }}>清空核心锚点</button>
+                onClick={() => { if (!lockAction("anchor-clear")) return; void m9Api.memoryAnchorClear(friendId).then((n) => { reloadMemory(); showToast(`已清空 ${n} 条锚点`); }).catch(() => showToast("清空锚点没成功，再试一次")); }}>清空核心锚点</button>
             </div>
             <button type="button" className="ghost-button" onClick={() => setMemoryOpen(false)}>关闭</button>
         </Sheet>
@@ -2406,22 +2413,22 @@ export function ChatPage({
                   <li key={pack.id} data-testid="db-pack-item">
                     {pack.name} · {pack.scope === "global" ? "全局" : "仅本朋友"} · {pack.enabled ? "自动注入" : "已停用"}
                     <button type="button" className="ghost-button" data-testid="db-pack-toggle"
-                      onClick={() => { void m9Api.promptPackSetEnabled(pack.id, !pack.enabled).then(reloadDbPacks).catch(() => undefined); }}>
+                      onClick={() => { void m9Api.promptPackSetEnabled(pack.id, !pack.enabled).then(reloadDbPacks).catch(() => showToast("提示词包切换没成功，再试一次")); }}>
                       {pack.enabled ? "停用" : "启用"}</button>
                     <button type="button" className="ghost-button" data-testid="db-pack-up" disabled={idx === 0}
                       onClick={() => {
                         const ids = dbPacks.map((p) => p.id);
                         [ids[idx - 1], ids[idx]] = [ids[idx], ids[idx - 1]];
-                        void m9Api.promptPackReorder(ids).then(reloadDbPacks).catch(() => undefined);
+                        void m9Api.promptPackReorder(ids).then(reloadDbPacks).catch(() => showToast("排序没成功，再试一次"));
                       }}>上移</button>
                     <button type="button" className="ghost-button" data-testid="db-pack-down" disabled={idx === dbPacks.length - 1}
                       onClick={() => {
                         const ids = dbPacks.map((p) => p.id);
                         [ids[idx + 1], ids[idx]] = [ids[idx], ids[idx + 1]];
-                        void m9Api.promptPackReorder(ids).then(reloadDbPacks).catch(() => undefined);
+                        void m9Api.promptPackReorder(ids).then(reloadDbPacks).catch(() => showToast("排序没成功，再试一次"));
                       }}>下移</button>
                     <button type="button" className="ghost-button" data-testid="db-pack-del"
-                      onClick={() => { void m9Api.promptPackDelete(pack.id).then(() => { reloadDbPacks(); showToast("已删除"); }).catch(() => undefined); }}>删除</button>
+                      onClick={() => { if (!lockAction(`pack-del-${pack.id}`)) return; void m9Api.promptPackDelete(pack.id).then(() => { reloadDbPacks(); showToast("已删除"); }).catch(() => showToast("删除提示词包没成功，再试一次")); }}>删除</button>
                   </li>
                 ))}
                 {packList.map((pack) => (
@@ -2446,16 +2453,18 @@ export function ChatPage({
                   <option value="friend">仅本朋友</option>
                 </select>
                 <button type="button" className="primary-button" data-testid="db-pack-save"
-                  disabled={!packForm.name.trim() || !packForm.content.trim()}
+                  disabled={!packForm.name.trim() || !packForm.content.trim() || packSaving}
                   onClick={() => {
+                    if (packSaving) return;
+                    setPackSaving(true);
                     void m9Api.promptPackSave({
                       name: packForm.name.trim(),
                       content: packForm.content.trim(),
                       scope: packForm.scope,
                       friendId: packForm.scope === "friend" ? friendId : null,
                       enabled: true,
-                    }).then(() => { setPackForm({ name: "", content: "", scope: "global" }); setPackFormOpen(false); reloadDbPacks(); showToast("提示词包已创建"); }).catch((e) => showToast(String(e)));
-                  }}>保存并启用</button>
+                    }).then(() => { setPackForm({ name: "", content: "", scope: "global" }); setPackFormOpen(false); reloadDbPacks(); showToast("提示词包已创建"); }).catch((e) => showToast(String(e))).finally(() => setPackSaving(false));
+                  }}>{packSaving ? "保存中…" : "保存并启用"}</button>
               </div>
             ) : null}
             <p className="sheet__hint">启用 = 每轮自动注入（按生效范围）；停用即不注入。表情面板底部的临时芯片只插入一次、仅本次。插件包在插件中心管理。</p>

@@ -7,6 +7,8 @@
 *::before,
 *::after {
   box-sizing: border-box;
+  /* 真机点击蓝色阴影：WebView 默认 tap 高亮全站关闭（键盘焦点环见 :focus-visible） */
+  -webkit-tap-highlight-color: transparent;
 }
 
 html,
@@ -50,6 +52,8 @@ button {
   font: inherit;
   color: inherit;
   cursor: pointer;
+  /* 清 UA padding：防 picker 类按钮图片内缩露容器底色（各按钮类自带 padding） */
+  padding: 0;
 }
 
 img {
@@ -597,25 +601,6 @@ img {
   text-align: center;
   padding: var(--space-6) var(--page-pad);
   margin: 0;
-}
-
-/* —— Toast（06 Demo .toast：底部居中、玻璃）—— */
-.toast {
-  position: fixed;
-  bottom: calc(88px + var(--safe-bottom));
-  left: 50%;
-  transform: translateX(-50%);
-  background: var(--glass-strong);
-  -webkit-backdrop-filter: blur(var(--glass-blur));
-  backdrop-filter: blur(var(--glass-blur));
-  color: var(--text);
-  border: 0.5px solid var(--hairline);
-  border-radius: var(--radius-pill);
-  padding: var(--space-2) var(--space-4);
-  font-size: var(--font-sm);
-  z-index: 60;
-  box-shadow: var(--shadow-float);
-  max-width: calc(100% - var(--space-8));
 }
 
 /* —— 头像（06 Demo .avatar：30% 方圆、placeholder 首字）—— */

@@ -111,7 +111,9 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
               setCustomCss("");
               setCustomCssError(null);
               applyCustomCss(null);
-              await api.settingSet(CUSTOM_CSS_SETTING_KEY, "").catch(() => undefined);
+              await api.settingSet(CUSTOM_CSS_SETTING_KEY, "").catch(() =>
+                setCustomCssError("外观已恢复，但自定义 CSS 清除保存失败，重启后可能恢复，请重试"),
+              );
             }}
           >
             恢复原版外观
@@ -406,7 +408,9 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
                 setCustomCss("");
                 setCustomCssError(null);
                 applyCustomCss(null);
-                await api.settingSet(CUSTOM_CSS_SETTING_KEY, "").catch(() => undefined);
+                await api.settingSet(CUSTOM_CSS_SETTING_KEY, "").catch(() =>
+                  setCustomCssError("已移除，但保存失败，重启后可能恢复，请重试"),
+                );
               }}
             >
               一键恢复
@@ -429,7 +433,9 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
                 }
                 setCustomCssError(null);
                 applyCustomCss(checked.css);
-                await api.settingSet(CUSTOM_CSS_SETTING_KEY, checked.css.trim()).catch(() => undefined);
+                await api.settingSet(CUSTOM_CSS_SETTING_KEY, checked.css.trim()).catch(() =>
+                  setCustomCssError("已应用，但保存失败，重启后会丢失，请重试保存"),
+                );
               }}
             >
               保存并应用

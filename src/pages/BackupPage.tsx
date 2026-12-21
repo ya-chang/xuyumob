@@ -1,4 +1,5 @@
 import { Sheet } from "../components/Sheet";
+import { useToast } from "../hooks/useToast";
 // P13 数据备份（M4，O1B O2A O3A O4B O5A O6A O7B）：
 // 数据概览卡 / 分项勾选导出（默认全勾）/ 导入先预览 → 冲突合并·覆盖 / 校验失败不动数据 /
 // 导入前自动快照可回滚 / 自动备份保留份数（本地不上传）/ 桌面互通说明与真实能力一致。
@@ -42,7 +43,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
     plugins: true,
   });
   const [exported, setExported] = useState<BackupExportResult | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useToast();
   const [busy, setBusy] = useState<string | null>(null);
   const [preview, setPreview] = useState<{ b64: string; view: BackupPreviewView; fileName: string; desktop?: boolean } | null>(null);
   // M9⑩：备份加密（AES-256-GCM + 密码派生；忘记密码无法恢复）
@@ -140,7 +141,8 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
   };
 
   const shareExport = async () => {
-    if (!exported) return;
+    if (!exported || busy === "share") return;
+    setBusy("share");
     try {
       const bin = Uint8Array.from(atob(exported.b64), (c) => c.charCodeAt(0));
       const file = new File([bin], exported.fileName, { type: "application/zip" });
@@ -155,6 +157,8 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
       }
     } catch (e) {
       setToast(String(e));
+    } finally {
+      setBusy(null);
     }
   };
 
@@ -377,7 +381,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
                 <span>
                   已生成 {exported.fileName}（{fmtBytes(exported.sizeBytes)}），保存于应用私有目录 exports/。
                 </span>
-                <button type="button" className="ghost-button ghost-button--sm" data-testid="p13-share" onClick={() => void shareExport()}>
+                <button type="button" className="ghost-button ghost-button--sm" data-testid="p13-share" disabled={busy === "share"} onClick={() => void shareExport()}>
                   系统分享 / 保存到文件
                 </button>
               </div>
@@ -396,8 +400,8 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
             </label>
             {/* M9⑩：单朋友 .xuyu 包导入入口（格式/加密/内容在预览里核对） */}             <div className="form-actions">               <button type="button" className="ghost-button" data-testid="p13-pack-import"                 disabled={packBusy} onClick={() => packRef.current?.click()}>                 {packBusy ? "解析中…" : "恢复单朋友数据包（.xuyu）"}               </button>               <input ref={packRef} type="file" accept=".xuyu,.json,application/json" hidden                 data-testid="p13-pack-import-input"                 onChange={(e) => {                   const f = e.target.files?.[0];                   if (f) void onPickPack(f);                   e.target.value = "";                 }} />             </div>
             <div className="form-actions">
-              <button type="button" className="ghost-button" data-testid="p13-import" onClick={() => fileRef.current?.click()}>
-                选择备份文件（先预览再导入）
+              <button type="button" className="ghost-button" data-testid="p13-import" disabled={busy === "preview"} onClick={() => fileRef.current?.click()}>
+                {busy === "preview" ? "解析中…" : "选择备份文件（先预览再导入）"}
               </button>
               <input
                 ref={fileRef}
@@ -528,13 +532,14 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
             </div>
             {desktopOpen ? (
               <div className="detail-actions" data-testid="p13-desktop-actions">
-                <label className="ghost-button" data-testid="p13-desktop-import">
-                  导入桌面版数据（选桌面导出包）
+                <label className="ghost-button" data-testid="p13-desktop-import" aria-disabled={busy === "desktop"}>
+                  {busy === "desktop" ? "解析中…" : "导入桌面版数据（选桌面导出包）"}
                   <input
                     type="file"
                     accept=".zip,application/zip"
                     hidden
                     data-testid="p13-desktop-import-input"
+                    disabled={busy === "desktop"}
                     onChange={(e) => {
                       const f = e.target.files?.[0];
                       if (f) void onPickDesktopFile(f);
@@ -546,9 +551,10 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
                   type="button"
                   className="ghost-button"
                   data-testid="p13-desktop-export"
+                  disabled={busy === "desktopExport"}
                   onClick={() => void doDesktopExport()}
                 >
-                  导出为桌面版格式
+                  {busy === "desktopExport" ? "导出中…" : "导出为桌面版格式"}
                 </button>
               </div>
             ) : null}

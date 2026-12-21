@@ -1370,16 +1370,19 @@
 }
 
 .chat-rest-modes {
-  border: none;
   margin: 0;
   padding: 0 0 var(--sp-2) var(--sp-4);
   display: flex;
   flex-direction: column;
+  min-width: 0;
 }
 
-.chat-rest-modes legend {
+.chat-rest-modes > .chat-setting__lab {
+  margin: 0;
   padding: var(--sp-1) 0;
 }
+.chat-rest-modes__row input { flex: none; }
+.chat-rest-modes__row > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 
 .chat-rest-modes__row {
   display: flex;
@@ -1406,10 +1409,7 @@
 }
 
 .chat-page .toast {
-  max-width: calc(100% - 2 * var(--page-x));
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  max-width: min(88vw, 320px);
 }
 
 /* 减弱动态 */

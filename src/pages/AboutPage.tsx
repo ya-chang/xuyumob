@@ -74,6 +74,8 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
 
   const currentCode = info?.versionCode ?? 0;
   const [installMsg, setInstallMsg] = useState("");
+  const [installing, setInstalling] = useState(false);
+  const [diagError, setDiagError] = useState("");
 
   // M4-C：检查更新走 Rust 清单链路（HTTPS 白名单 + 版本码比较）
   const checkUpdate = async () => {
@@ -113,6 +115,8 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
 
   // M4-C：Kotlin 签名校验（证书指纹比对）→ FileProvider 调起系统安装器
   const install = async (path: string) => {
+    if (installing) return;
+    setInstalling(true);
     setInstallMsg("正在校验 APK 签名…");
     try {
       const v = await updateApi.verifySignature(path);
@@ -121,6 +125,8 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
       setInstallMsg(r.launched ? "签名与哈希双重校验通过，已调起系统安装器" : "安装未调起");
     } catch (e) {
       setInstallMsg(`安装失败：${String(e)}`);
+    } finally {
+      setInstalling(false);
     }
   };
 
@@ -217,9 +223,10 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
                 type="button"
                 className="primary-button"
                 data-testid="p15-install"
+                disabled={installing}
                 onClick={() => void install(update.path)}
               >
-                校验签名并安装
+                {installing ? "校验中…" : "校验签名并安装"}
               </button>
             </div>
           ) : null}
@@ -255,6 +262,7 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
             className="ghost-button"
             data-testid="p15-copy-diag"
             onClick={() => {
+              setDiagError("");
               void logTail()
                 .then((t) => setDiagLog(t))
                 .catch(() => setDiagLog(""));
@@ -275,6 +283,7 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
       {diagOpen ? (
         <Sheet onClose={() => setDiagOpen(false)} testId="p15-diag-dialog" title={<>诊断信息预览</>}>
             <p className="placeholder-note">以下内容将复制到剪贴板（不含聊天/人设/Key）：</p>
+            {diagError ? <p className="form-error" role="alert">{diagError}</p> : null}
             <pre className="diag-preview" data-testid="p15-diag-preview">
               {buildDiagnostic(info, diagLog)}
             </pre>
@@ -290,7 +299,7 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
                   try {
                     await navigator.clipboard.writeText(buildDiagnostic(info, diagLog));
                   } catch {
-                    setInstallMsg("复制失败，请长按预览文本手动复制");
+                    setDiagError("复制失败，请长按预览文本手动复制");
                     return;
                   }
                   setDiagOpen(false);

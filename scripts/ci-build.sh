@@ -6659,7 +6659,17 @@ PYEOF
 npm ci
 npm install --no-save @tauri-apps/cli-linux-x64-gnu || true
 npm run build:renderer
-npx tauri android build --apk --target aarch64
+# APK_TARGET/APK_DEBUG 参数化：默认 aarch64 release（发版流水线不变）；
+# 模拟器全测用 APK_TARGET=x86_64 APK_DEBUG=1，产物 dist/xuyu-test.apk
+TARGET="${APK_TARGET:-aarch64}"
+ARGS=(--apk --target "$TARGET")
+[ "${APK_DEBUG:-}" = "1" ] && ARGS+=(--debug)
+npx tauri android build "${ARGS[@]}"
 mkdir -p dist
-cp "$(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' | head -1)" dist/xuyu-arm64.apk
+APK="$(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' -printf '%T@ %p\n' | sort -nr | head -1 | cut -d' ' -f2-)"
+if [ "$TARGET" = "aarch64" ] && [ "${APK_DEBUG:-}" != "1" ]; then
+  cp "$APK" dist/xuyu-arm64.apk
+else
+  cp "$APK" dist/xuyu-test.apk
+fi
 ls -lh dist/

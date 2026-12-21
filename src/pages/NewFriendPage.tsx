@@ -284,7 +284,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
                 取消
               </button>
               <button type="button" className="primary-button" onClick={() => void confirmImport("fresh")} disabled={busy} data-testid="p08-preview-confirm">
-                确认导入
+                {busy ? "导入中…" : "确认导入"}
               </button>
             </div>
         </Sheet>
@@ -293,13 +293,13 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
       {dup ? (
         <Sheet onClose={() => setDup(null)} testId="p08-dup-dialog" closeOnMask={false} title={<>已有同网名朋友「{dup.name}」</>}>
             <div className="leave-actions">
-              <button type="button" className="primary-button" onClick={() => void confirmImport("replace")} data-testid="p08-dup-replace">
+              <button type="button" className="primary-button" disabled={busy} onClick={() => void confirmImport("replace")} data-testid="p08-dup-replace">
                 覆盖（用导入内容替换他）
               </button>
-              <button type="button" className="ghost-button" onClick={() => void confirmImport("copy")} data-testid="p08-dup-copy">
+              <button type="button" className="ghost-button" disabled={busy} onClick={() => void confirmImport("copy")} data-testid="p08-dup-copy">
                 存为副本
               </button>
-              <button type="button" className="ghost-button" onClick={() => setDup(null)} data-testid="p08-dup-cancel">
+              <button type="button" className="ghost-button" disabled={busy} onClick={() => setDup(null)} data-testid="p08-dup-cancel">
                 取消
               </button>
             </div>

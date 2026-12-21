@@ -1,0 +1,91 @@
+# 草稿：放到仓库 .github/workflows/emulator-test.yml（workflow 文件 Muse 的 GitHub App 写不了，需用户手动粘贴一次；
+# scripts/emulator-smoke.sh、scripts/mock-provider.py、scripts/ci-build.sh 改动 Muse 可直接 push）
+name: emulator-test
+
+on:
+  workflow_dispatch:
+    inputs:
+      api-level:
+        description: "模拟器 API level（默认 34；测最低版本填 29）"
+        default: "34"
+  # 需要时再打开：只在发版前手动跑，不跟每次 push（单次约 20–30 分钟）
+  # push:
+  #   paths: ["src/**", "src-tauri/**", "scripts/emulator-*"]
+
+concurrency:
+  group: emulator-test-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  emulator-test:
+    runs-on: ubuntu-latest   # 公开仓标准 runner 免费、4 核；自带嵌套虚拟化（2024-04 起标准 runner 也有 KVM）
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Enable KVM group perms
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
+          sudo udevadm control --reload-rules
+          sudo udevadm trigger --name-match=kvm
+          ls -l /dev/kvm
+
+      - uses: actions/setup-node@v4
+        with: { node-version: 22, cache: npm }
+      - uses: actions/setup-java@v4
+        with: { distribution: temurin, java-version: "21" }
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-linux-android   # 现有 CI 只装/只编 aarch64，模拟器必须 x86_64
+      - uses: Swatinem/rust-cache@v2
+        with: { workspaces: src-tauri }
+
+      # AVD 快照缓存：第二次起省 1–3 分钟开机 + 系统镜像下载
+      - name: AVD cache
+        uses: actions/cache@v4
+        id: avd-cache
+        with:
+          path: |
+            ~/.android/avd/*
+            ~/.android/adb*
+          key: avd-api${{ inputs.api-level || 34 }}-google_apis-x86_64
+
+      - name: Build x86_64 debug APK（模拟器专用，不进 Release）
+        env:
+          APK_TARGET: x86_64
+          APK_DEBUG: "1"
+        run: bash scripts/ci-build.sh
+        # ci-build.sh 需先按方案 §1.3 参数化：APK_TARGET 默认 aarch64、APK_DEBUG=1 时加 --debug，
+        # 产物统一 cp 到 dist/xuyu-test.apk（debug 包自动用 debug key 签名，不需要正式签名）
+
+      - name: Start mock provider（中转站替身，跑在 runner 本机）
+        run: |
+          nohup python3 scripts/mock-provider.py 18080 > /tmp/mock.log 2>&1 &
+          sleep 1
+          curl -s http://127.0.0.1:18080/v1/models
+          # 模拟器里访问宿主机 = 10.0.2.2，所以 App 里填 http://10.0.2.2:18080/v1
+          # App 已 usesCleartextTraffic=true（局域网 Ollama 需要），明文 http 可通；
+          # 但 Rust 侧 check_base_url 是否放行 10.* 私网地址，第一跑要确认（见方案 §4）
+
+      - name: Run emulator + smoke flows
+        uses: reactivecircus/android-emulator-runner@v2
+        with:
+          api-level: ${{ inputs.api-level || 34 }}
+          target: google_apis
+          arch: x86_64
+          profile: pixel_6
+          force-avd-creation: ${{ steps.avd-cache.outputs.cache-hit != 'true' }}
+          emulator-options: -no-window -gpu swiftshader_indirect -no-snapshot-save -noaudio -no-boot-anim -camera-back emulated
+          disable-animations: true
+          script: bash scripts/emulator-smoke.sh dist/xuyu-test.apk
+
+      - name: Upload screenshots + logs（失败也传）
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: emulator-screenshots-${{ github.run_number }}
+          path: |
+            screenshots/
+            /tmp/mock.log
+          retention-days: 7
+          if-no-files-found: warn

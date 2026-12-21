@@ -1,4 +1,5 @@
 import { Sheet } from "../components/Sheet";
+import { useToast } from "../hooks/useToast";
 import { Icon } from "../components/Icon";
 import { useEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
@@ -20,7 +21,7 @@ export function MeEditPage(): ReactElement {
   // M9②：拍自己时的后缀（全局设置 me.pat_suffix，随备份走 settings 表，聊天页拍一拍消费）
   const [patSuffix, setPatSuffix] = useState("");
   const patBase = useRef("");
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useToast();
   // M3 审计⑫：未保存返回三选一守卫（保存并退出 / 不保存退出 / 继续编辑）
   const baseline = useRef<MeProfile | null>(null);
   const [confirmLeave, setConfirmLeave] = useState<LeaveIntent | null>(null);
@@ -55,12 +56,6 @@ export function MeEditPage(): ReactElement {
 
   useEffect(load, []);
 
-  // Toast 自动消失，不常驻
-  useEffect(() => {
-    if (!toast) return;
-    const t = setTimeout(() => setToast(null), 2600);
-    return () => clearTimeout(t);
-  }, [toast]);
 
   useEffect(() => {
     setLeaveGuard((intent) => {
@@ -84,7 +79,7 @@ export function MeEditPage(): ReactElement {
     try {
       const next = { ...profile, name: profile.name.trim() };
       await socialApi.meProfileSet(next);
-      await api.settingSet("me.pat_suffix", patSuffix).catch(() => undefined);
+      await api.settingSet("me.pat_suffix", patSuffix);
       patBase.current = patSuffix;
       baseline.current = next;
       setProfile(next);
@@ -210,6 +205,7 @@ export function MeEditPage(): ReactElement {
               <button
                 type="button"
                 className="primary-button"
+                disabled={saving}
                 data-testid="me-edit-leave-save"
                 onClick={async () => {
                   const intent = confirmLeave;
@@ -226,6 +222,7 @@ export function MeEditPage(): ReactElement {
               <button
                 type="button"
                 className="danger-button"
+                disabled={saving}
                 data-testid="me-edit-leave-discard"
                 onClick={() => {
                   const intent = confirmLeave;

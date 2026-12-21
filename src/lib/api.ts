@@ -300,6 +300,22 @@ export function roughTokens(text: string): number {
   return cjk + Math.ceil(other / 4);
 }
 
+/**
+ * 网络类 invoke 超时兜底：后端探测已有 15s 硬封顶，这里再加 20s 前端竞速，
+ * 保证后端任何异常（任务 panic/无回调）时按钮 loading 也必然复位并给出中文
+ * 错误，而不是无限转圈。
+ */
+function withInvokeTimeout<T>(p: Promise<T>, label: string, ms = 20_000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(
+      () => reject(new Error(`${label}超时：${ms / 1000} 秒无响应，请检查网络与 baseUrl 后重试`)),
+      ms,
+    );
+  });
+  return Promise.race([p, timeout]).finally(() => clearTimeout(timer));
+}
+
 export const api = {
   /** M5 修复轮 P1-24：库状态（含坏库自愈说明 recovery） */
   dbStatus: (): Promise<DbStatus> => invoke<DbStatus>("db_status"),
@@ -307,10 +323,10 @@ export const api = {
   providerSave: (input: ProviderInput) => invoke<ProviderView>("provider_save", { input }),
   providerUsage: (id: string) => invoke<FriendBrief[]>("provider_usage", { id }),
   providerDelete: (id: string) => invoke<void>("provider_delete", { id }),
-  providerTest: (id: string) => invoke<TestResult>("provider_test", { id }),
-  providerModels: (id: string) => invoke<ModelInfo[]>("provider_models", { id }),
+  providerTest: (id: string) => withInvokeTimeout(invoke<TestResult>("provider_test", { id }), "测试连接"),
+  providerModels: (id: string) => withInvokeTimeout(invoke<ModelInfo[]>("provider_models", { id }), "拉取模型列表"),
   providerProbe: (baseUrl: string, apiKey: string | null, allowPrivateHttp: boolean) =>
-    invoke<TestResult>("provider_probe", { baseUrl, apiKey, allowPrivateHttp }),
+    withInvokeTimeout(invoke<TestResult>("provider_probe", { baseUrl, apiKey, allowPrivateHttp }), "测试连接"),
   /**
    * 「更新可用模型」：后端命令 provider_fetch_models（与后端路约定）。
    * 入参沿用现有 provider 命令结构：已保存服务商传 providerId（后端用密钥库
@@ -324,7 +340,7 @@ export const api = {
     apiKey: string | null;
     allowPrivateHttp: boolean;
   }): Promise<string[]> => {
-    const raw = await invoke<Array<string | ModelInfo>>("provider_fetch_models", { id: args.providerId, baseUrl: args.baseUrl, apiKey: args.apiKey, allowPrivateHttp: args.allowPrivateHttp });
+    const raw = await withInvokeTimeout(invoke<Array<string | ModelInfo>>("provider_fetch_models", { id: args.providerId, baseUrl: args.baseUrl, apiKey: args.apiKey, allowPrivateHttp: args.allowPrivateHttp }), "更新可用模型");
     const ids = (raw ?? []).map((m) => (typeof m === "string" ? m : m?.id)).filter(Boolean) as string[];
     return Array.from(new Set(ids));
   },

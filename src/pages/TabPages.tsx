@@ -1,4 +1,5 @@
 import { Sheet } from "../components/Sheet";
+import { useToast } from "../hooks/useToast";
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { PointerEvent as ReactPointerEvent, ReactElement, ReactNode } from "react";
 import { Icon } from "../components/Icon";
@@ -134,6 +135,7 @@ export function LongPressable({
         if (!lp.shouldSuppressClick()) onClick();
       }}
       onKeyDown={(e) => {
+        if (e.target !== e.currentTarget) return;
         if (e.key === "Enter" || e.key === " ") {
           e.preventDefault();
           onClick();
@@ -265,6 +267,7 @@ function MessagesTab() {
   const [loadError, setLoadError] = useState(false);
   const [searchBusy, setSearchBusy] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
+  const [toast, setToast] = useToast();
   const [hintDismissed, setHintDismissed] = useState(() => {
     try {
       return localStorage.getItem("xuyu.dismiss.modelHint") === "1";
@@ -300,9 +303,11 @@ function MessagesTab() {
   useEffect(() => {
     if (!searching || !query.trim()) {
       setHits(null);
+      setSearchBusy(false);
       return;
     }
     setSearchBusy(true);
+    let alive = true;
     const timer = setTimeout(() => {
       const q = query.trim().toLowerCase();
       const localFriends = friends
@@ -311,13 +316,14 @@ function MessagesTab() {
       void socialApi
         .searchAll(query)
         .then((remote) => {
+          if (!alive) return;
           const seen = new Set(remote.friends.map((h) => h.friendId));
           setHits({ friends: [...remote.friends, ...localFriends.filter((h) => !seen.has(h.friendId))], messages: remote.messages, moments: remote.moments ?? [] });
         })
-        .catch(() => setHits({ friends: localFriends, messages: [], moments: [] }))
-        .finally(() => setSearchBusy(false));
+        .catch(() => { if (alive) setHits({ friends: localFriends, messages: [], moments: [] }); })
+        .finally(() => { if (alive) setSearchBusy(false); });
     }, 250);
-    return () => clearTimeout(timer);
+    return () => { alive = false; clearTimeout(timer); };
   }, [query, searching, friends]);
 
   // 空状态三情形（02 D1/D2/D3）
@@ -510,12 +516,13 @@ function MessagesTab() {
                           data-testid={`search-message-${h.messageId}`}
                           onClick={() => {
                             void socialApi.messageFriend(h.messageId ?? "").then((fid) => {
+                              if (!fid) setToast("这条消息找不到了");
                               if (fid) {
                                 // 审计⑨：点命中句定位到该消息（ChatPage 挂载时滚动+高亮）
                                 navHint.chatAnchor = h.messageId ?? undefined;
                                 navigate(`/chat/${fid}`);
                               }
-                            });
+                            }).catch(() => setToast("打开消息失败，再试一次"));
                           }}
                         >
                           <Avatar src={h.avatar} name={h.friendName} size={36} />
@@ -579,12 +586,12 @@ function MessagesTab() {
                         {
                           label: "标为已读",
                           testId: `conversation-swipe-read-${c.friendId}`,
-                          onClick: () => void socialApi.conversationMarkRead(c.friendId).then(reload),
+                          onClick: () => void socialApi.conversationMarkRead(c.friendId).then(reload).catch(() => setToast("标为已读没成功，再试一次")),
                         },
                         {
                           label: c.muted ? "取消免打扰" : "免打扰",
                           testId: `conversation-swipe-mute-${c.friendId}`,
-                          onClick: () => void socialApi.conversationSetFlags(c.friendId, null, !c.muted).then(reload),
+                          onClick: () => void socialApi.conversationSetFlags(c.friendId, null, !c.muted).then(reload).catch(() => setToast("免打扰切换没成功，再试一次")),
                         },
                         {
                           label: "删除",
@@ -712,7 +719,7 @@ function MessagesTab() {
                 onClick={() => {
                   const c = actionFor;
                   setActionFor(null);
-                  void socialApi.conversationMarkRead(c.friendId).then(reload);
+                  void socialApi.conversationMarkRead(c.friendId).then(reload).catch(() => setToast("标为已读没成功，再试一次"));
                 }}
               >
                 标为已读
@@ -726,7 +733,8 @@ function MessagesTab() {
                   setActionFor(null);
                   void socialApi
                     .conversationSetFlags(c.friendId, !c.pinned, null)
-                    .then(reload);
+                    .then(reload)
+                    .catch(() => setToast("置顶切换没成功，再试一次"));
                 }}
               >
                 {actionFor.pinned ? "取消置顶" : "置顶"}
@@ -740,7 +748,8 @@ function MessagesTab() {
                   setActionFor(null);
                   void socialApi
                     .conversationSetFlags(c.friendId, null, !c.muted)
-                    .then(reload);
+                    .then(reload)
+                    .catch(() => setToast("免打扰切换没成功，再试一次"));
                 }}
               >
                 {actionFor.muted ? "取消免打扰" : "免打扰"}
@@ -781,17 +790,23 @@ function MessagesTab() {
                   setDeleteBusy(true);
                   void socialApi
                     .conversationDelete(c.friendId)
-                    .then(reload)
-                    .finally(() => {
-                      setDeleteBusy(false);
+                    .then(async () => {
+                      await reload();
                       setConfirmDelete(null);
-                    });
+                    })
+                    .catch(() => setToast("删除会话没成功，再试一次"))
+                    .finally(() => setDeleteBusy(false));
                 }}
               >
                 {deleteBusy ? "删除中…" : "确认删除"}
               </button>
             </div>
         </Sheet>
+      ) : null}
+      {toast ? (
+        <div className="toast" role="status" data-testid="messages-toast">
+          {toast}
+        </div>
       ) : null}
     </>
   );
@@ -875,7 +890,7 @@ function ContactsTab() {
   const [filterGroup, setFilterGroup] = useState<string | null>(null);
   const [knownGroups, setKnownGroups] = useState<string[]>(loadKnownGroups);
   const [pinnedIds, setPinnedIds] = useState<Set<string>>(new Set());
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useToast();
   const pinBusy = useRef(false);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const anchors = useRef<Map<string, HTMLDivElement>>(new Map());
@@ -944,11 +959,6 @@ function ContactsTab() {
   useEffect(() => {
     if (filterGroup != null && !groupCounts.some(([g]) => g === filterGroup)) setFilterGroup(null);
   }, [filterGroup, groupCounts]);
-  useEffect(() => {
-    if (!toast) return;
-    const t = setTimeout(() => setToast(null), 2600);
-    return () => clearTimeout(t);
-  }, [toast]);
 
   // 定版 Demo 字母索引全表（无 I/O/U/V 常用拼音首字母位）
   const letters = useMemo(() => "ABCDEFGHJKLMNPQRSTWXYZ".split(""), []);
@@ -1297,17 +1307,20 @@ function ContactsTab() {
                 disabled={deleting}
                 data-testid="contacts-delete-confirm"
                 onClick={async () => {
+                  if (deleting) return;
                   setDeleting(true);
                   try {
                     await api.friendDelete(confirmDelete.id);
                     setConfirmDelete(null);
                     await reload();
+                  } catch {
+                    setToast("删除朋友没成功，再试一次");
                   } finally {
                     setDeleting(false);
                   }
                 }}
               >
-                确认删除
+                {deleting ? "删除中…" : "确认删除"}
               </button>
             </div>
         </Sheet>
@@ -1334,7 +1347,8 @@ function ContactsTab() {
                           try {
                             const gs = await m9Api.groupList();
                             const target = gs.find((x) => x.name === g);
-                            if (target) await m9Api.groupRename(target.id, name);
+                            if (!target) throw new Error("group-not-found");
+                            await m9Api.groupRename(target.id, name);
                             setRenameFor(null);
                             setToast(`已改名为「${name}」`);
                             void reload();
@@ -1354,7 +1368,8 @@ function ContactsTab() {
                           try {
                             const gs = await m9Api.groupList();
                             const target = gs.find((x) => x.name === g);
-                            if (target) await m9Api.groupDelete(target.id);
+                            if (!target) throw new Error("group-not-found");
+                            await m9Api.groupDelete(target.id);
                             setToast(`已删除分组「${g}」，组内朋友不受影响`);
                             void reload();
                           } catch {
@@ -1413,7 +1428,8 @@ function ContactsTab() {
                           try {
                             const gs = await m9Api.groupList();
                             const target = gs.find((x) => x.name === g);
-                            if (target) await m9Api.groupRename(target.id, name);
+                            if (!target) throw new Error("group-not-found");
+                            await m9Api.groupRename(target.id, name);
                             setRenameFor(null);
                             setToast(`已改名为「${name}」`);
                             void reload();
@@ -1433,7 +1449,8 @@ function ContactsTab() {
                           try {
                             const gs = await m9Api.groupList();
                             const target = gs.find((x) => x.name === g);
-                            if (target) await m9Api.groupDelete(target.id);
+                            if (!target) throw new Error("group-not-found");
+                            await m9Api.groupDelete(target.id);
                             setToast(`已删除分组「${g}」，组内朋友不受影响`);
                             void reload();
                           } catch {
@@ -1495,7 +1512,7 @@ function MomentsTab() {
   const [loaded, setLoaded] = useState(false);
   const [menuFor, setMenuFor] = useState<Awaited<ReturnType<typeof socialApi.momentList>>[number] | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<Awaited<ReturnType<typeof socialApi.momentList>>[number] | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useToast();
   // H2A：封面 + 我的头像名字顶部
   const [me, setMe] = useState<MeProfile | null>(null);
   // 动态作者显示名：MomentRow 只有 authorName（网名），按 authorFriendId 映射备注
@@ -1506,6 +1523,7 @@ function MomentsTab() {
   // localStorage 镜像兜底（无后端预览环境）；空 = 默认蓝灰渐变。
   const [cover, setCover] = useState<string | null>(null);
   const [coverCropFile, setCoverCropFile] = useState<File | null>(null);
+  const [loadMoreBusy, setLoadMoreBusy] = useState(false);
   const coverInputRef = useRef<HTMLInputElement>(null);
 
   const reload = () =>
@@ -1520,12 +1538,6 @@ function MomentsTab() {
         setLoadError(true);
         setLoaded(true);
       });
-
-  useEffect(() => {
-    if (!toast) return;
-    const t = setTimeout(() => setToast(null), 2600);
-    return () => clearTimeout(t);
-  }, [toast]);
 
   /** 封面持久化：settings 表（随备份）+ localStorage 镜像；空串 = 恢复默认渐变。 */
   const persistCover = async (dataUrl: string | null) => {
@@ -1598,7 +1610,7 @@ function MomentsTab() {
               aria-label="更换动态封面背景"
               onClick={() => coverInputRef.current?.click()}
             >
-              <Icon name="image-plus" size={16} />
+              <Icon name="image-plus" size={14} />
               换封面
             </button>
             {cover ? (
@@ -1609,7 +1621,7 @@ function MomentsTab() {
                 aria-label="恢复默认封面"
                 onClick={() => void persistCover(null)}
               >
-                <Icon name="rotate-ccw" size={16} />
+                <Icon name="rotate-ccw" size={14} />
                 默认
               </button>
             ) : null}
@@ -1727,15 +1739,19 @@ function MomentsTab() {
                 type="button"
                 className="ghost-button conv-loadmore"
                 data-testid="moments-loadmore"
+                disabled={loadMoreBusy}
                 onClick={() => {
+                  if (loadMoreBusy) return;
+                  setLoadMoreBusy(true);
                   const last = moments[moments.length - 1];
                   void socialApi
                     .momentList(null, 50, last?.createdAt ?? null)
                     .then((rows) => setMoments((prev) => [...prev, ...rows.filter((r) => !prev.some((x) => x.id === r.id))]))
-                    .catch(() => setToast("加载更多没成功，再试一次"));
+                    .catch(() => setToast("加载更多没成功，再试一次"))
+                    .finally(() => setLoadMoreBusy(false));
                 }}
               >
-                加载更多动态
+                {loadMoreBusy ? "加载中…" : "加载更多动态"}
               </button>
             ) : null}
           </div>
@@ -1752,6 +1768,10 @@ function MomentsTab() {
                 onClick={() => {
                   const text = menuFor.content;
                   setMenuFor(null);
+                  if (!text) {
+                    setToast("这条动态没有文字可复制");
+                    return;
+                  }
                   if (!navigator.clipboard) {
                     setToast("这台设备不支持复制");
                     return;
@@ -1901,7 +1921,8 @@ function MeTab() {
   const [budget, setBudget] = useState<Awaited<ReturnType<typeof m9Api.tokenBudget>> | null>(null);
   const [usage, setUsage] = useState<Awaited<ReturnType<typeof m9Api.localUsage>> | null>(null);
   const [budgetText, setBudgetText] = useState("");
-  const [toast, setToast] = useState<string | null>(null);
+  const [budgetSaving, setBudgetSaving] = useState(false);
+  const [toast, setToast] = useToast();
 
   useEffect(() => {
     if (!active) return;
@@ -2020,7 +2041,10 @@ function MeTab() {
                 type="button"
                 className="ghost-button token-card__budget-save"
                 data-testid="me-budget-save"
+                disabled={budgetSaving}
                 onClick={() => {
+                  if (budgetSaving) return;
+                  setBudgetSaving(true);
                   const n = Math.max(0, Number(budgetText) || 0);
                   m9Api
                     .tokenBudgetSet(n)
@@ -2029,10 +2053,11 @@ function MeTab() {
                       setBudget(b);
                       setToast(n > 0 ? "预算已保存" : "已取消预算限制");
                     })
-                    .catch(() => setToast("预算保存失败，再试一次"));
+                    .catch(() => setToast("预算保存失败，再试一次"))
+                    .finally(() => setBudgetSaving(false));
                 }}
               >
-                保存预算
+                {budgetSaving ? "保存中…" : "保存预算"}
               </button>
             </div>
             <p className="token-card__hint">预算只存本机，超 80% 在本页提醒。</p>

@@ -703,11 +703,11 @@ pub async fn fetch_registry(urls: &[String]) -> Result<(String, serde_json::Valu
             continue;
         }
         // M5 修复轮 P1-29：重定向仅同 host https（防 302 绕过源校验）+ 清单 2MB 限流。
-        let client = reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(8))
-            .redirect(crate::providers::same_host_redirect_policy(url))
-            .build()
-            .map_err(|e| err(format!("网络初始化失败: {e}")))?;
+        let client = crate::providers::http_client(
+            std::time::Duration::from_secs(8),
+            Some(crate::providers::same_host_redirect_policy(url)),
+        )
+        .map_err(|e| err(format!("网络初始化失败: {e}")))?;
         match client.get(url).send().await {
             Ok(resp) if resp.status().is_success() => {
                 let limited = resp
@@ -740,11 +740,11 @@ pub async fn download_verified(url: &str, expect_sha256: &str) -> Result<Vec<u8>
     }
     // M5 修复轮 P1-29：重定向仅同 host https + 下载体积上限（与备份/更新同口径）。
     const MAX_PLUGIN_ZIP_BYTES: u64 = 200 * 1024 * 1024;
-    let client = reqwest::Client::builder()
-        .timeout(std::time::Duration::from_secs(120))
-        .redirect(crate::providers::same_host_redirect_policy(url))
-        .build()
-        .map_err(|e| err(format!("网络初始化失败: {e}")))?;
+    let client = crate::providers::http_client(
+        std::time::Duration::from_secs(120),
+        Some(crate::providers::same_host_redirect_policy(url)),
+    )
+    .map_err(|e| err(format!("网络初始化失败: {e}")))?;
     let resp = client
         .get(url)
         .send()

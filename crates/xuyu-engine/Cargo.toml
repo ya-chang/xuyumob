@@ -17,6 +17,11 @@ aes-gcm = "0.10"
 rand = "0.8"
 sha2 = "0.10"
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "stream"] }
+# TLS 根证书：reqwest 0.13 的 rustls 走 rustls-platform-verifier，Android 上需
+# JNI 初始化 + Kotlin 组件，未初始化时首次 https 请求 panic（invoke 永不返回、
+# 前端一直转圈）。改走预配置 rustls + 内置 Mozilla 根证书，见 providers::http_client。
+rustls = { version = "0.23", default-features = false, features = ["aws_lc_rs", "std", "tls12"] }
+webpki-root-certs = "1"
 url = "2"
 base64 = "0.22"
 flate2 = "1"

@@ -116,8 +116,14 @@ pub fn provider_list(state: State<'_, AppState>) -> Result<Vec<ProviderView>, St
 /// 新建 / 更新服务商。Key 明文只进 Keystore；返回掩码状态。
 #[tauri::command]
 pub fn provider_save(state: State<'_, AppState>, input: ProviderInput) -> Result<ProviderView, String> {
-    xuyu_engine::providers::check_base_url(&input.base_url, input.allow_private_http.unwrap_or(false))
-        .map_err(|e| e.to_string())?;
+    // 与探测同口径归一后落库：补协议（api.xxx.com/v1）、去尾斜杠与
+    // /chat/completions、/models 后缀，避免「测试能过、保存被拒/聊天拼错」。
+    let base_url = xuyu_engine::providers::normalize_base_url(&xuyu_engine::providers::ensure_scheme(
+        &input.base_url,
+        input.allow_private_http.unwrap_or(false),
+    ));
+    xuyu_engine::providers::check_base_url(&base_url, input.allow_private_http.unwrap_or(false))
+        .map_err(|e| format!("{}（{}）", e.kind().message(), e.detail()))?;
     if input.name.trim().is_empty() {
         return Err("服务商名称不能为空".to_string());
     }
@@ -148,7 +154,7 @@ pub fn provider_save(state: State<'_, AppState>, input: ProviderInput) -> Result
         id: id.clone(),
         name: input.name.trim().to_string(),
         preset_id: input.preset_id,
-        base_url: input.base_url.trim().to_string(),
+        base_url,
         key_ref: Some(key_ref_for(&id)),
         model: input.model,
         context_window: input.context_window,
@@ -215,7 +221,41 @@ pub struct TestResult {
 
 fn classify_msg(e: &ProviderApiError) -> (String, String) {
     let k = e.kind();
-    (serde_json::to_value(k).ok().and_then(|v| v.as_str().map(|s| s.to_string())).unwrap_or_else(|| "unknown".into()), k.message().to_string())
+    let kind = serde_json::to_value(k)
+        .ok()
+        .and_then(|v| v.as_str().map(|s| s.to_string()))
+        .unwrap_or_else(|| "unknown".into());
+    // 细节（HTTP 状态码/请求地址/传输错误原文）必须回显，否则用户只看到
+    // 「连接异常」无从排查；detail 不含 Key（Key 只在 Authorization 头）。
+    let detail = e.detail().trim();
+    let msg = if detail.is_empty() || k.message().contains(detail) {
+        k.message().to_string()
+    } else {
+        format!("{}（{}）", k.message(), detail)
+    };
+    (kind, msg)
+}
+
+/// 防御层：probe 包一层 tokio::spawn，内部 panic 转成 Err 回包。
+/// Tauri async command 回包路径无 catch_unwind，任务 panic 时 invoke 永不
+/// 返回、前端无限转圈（1.0.1 转圈根因的放大器）；spawn 后 panic 只死子任务，
+/// JoinHandle 以 JoinError 返回，这里转中文错误保证必回包。
+async fn probe_guarded(
+    base_url: String,
+    api_key: Option<String>,
+    allow_private_http: bool,
+) -> Result<xuyu_engine::providers::ModelProbe, ProviderApiError> {
+    match tokio::spawn(async move {
+        probe_models(&base_url, api_key.as_deref(), allow_private_http).await
+    })
+    .await
+    {
+        Ok(r) => r,
+        Err(join_err) => Err(ProviderApiError::Api {
+            kind: ApiErrorKind::Unknown,
+            detail: format!("探测任务异常终止（panic 已拦截）：{join_err}"),
+        }),
+    }
 }
 
 async fn probe_for_provider(state: &State<'_, AppState>, id: &str) -> Result<TestResult, String> {
@@ -235,7 +275,7 @@ async fn probe_for_provider(state: &State<'_, AppState>, id: &str) -> Result<Tes
         (p.base_url, meta.allow_private_http, key)
     };
 
-    match probe_models(&base_url, key.as_deref(), allow_private_http).await {
+    match probe_guarded(base_url.clone(), key.clone(), allow_private_http).await {
         Ok(probe) => Ok(TestResult {
             ok: true,
             latency_ms: probe.latency_ms,
@@ -294,6 +334,11 @@ pub async fn provider_test(state: State<'_, AppState>, id: String) -> Result<Tes
             result.error_kind.as_deref().unwrap_or("-")
         ),
     );
+    if let Some(detail) = &result.error_detail {
+        if !result.ok {
+            state.log("WARN", &format!("provider test id={id} detail={detail}"));
+        }
+    }
     Ok(result)
 }
 
@@ -351,7 +396,7 @@ pub async fn provider_fetch_models(
             (base, allow_private_http.unwrap_or(false), api_key)
         }
     };
-    match probe_models(&base, key.as_deref(), allow_private).await {
+    match probe_guarded(base.clone(), key.clone(), allow_private).await {
         Ok(probe) => {
             state.log(
                 "INFO",
@@ -361,7 +406,7 @@ pub async fn provider_fetch_models(
         }
         Err(e) => {
             let (kind, msg) = classify_msg(&e);
-            state.log("WARN", &format!("provider fetch_models failed kind={kind}"));
+            state.log("WARN", &format!("provider fetch_models failed kind={kind} detail={}", e.detail()));
             Err(msg)
         }
     }
@@ -370,11 +415,12 @@ pub async fn provider_fetch_models(
 /// 编辑页「测试连接」：对未保存的表单配置直接探测（Key 只进 Rust，不落库不回读）。
 #[tauri::command]
 pub async fn provider_probe(
+    state: State<'_, AppState>,
     base_url: String,
     api_key: Option<String>,
     allow_private_http: bool,
 ) -> Result<TestResult, String> {
-    match probe_models(&base_url, api_key.as_deref(), allow_private_http).await {
+    match probe_guarded(base_url.clone(), api_key.clone(), allow_private_http).await {
         Ok(probe) => Ok(TestResult {
             ok: true,
             latency_ms: probe.latency_ms,
@@ -384,6 +430,10 @@ pub async fn provider_probe(
         }),
         Err(e) => {
             let (kind, msg) = classify_msg(&e);
+            state.log(
+                "WARN",
+                &format!("provider probe failed kind={kind} detail={}", e.detail()),
+            );
             Ok(TestResult {
                 ok: false,
                 latency_ms: 0,

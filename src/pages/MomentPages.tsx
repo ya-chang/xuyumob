@@ -1,4 +1,5 @@
 import { Sheet } from "../components/Sheet";
+import { useToast } from "../hooks/useToast";
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { Icon } from "../components/Icon";
@@ -75,8 +76,9 @@ export function MomentPublishPage(): ReactElement {
   const [draft, setDraft] = useState<Draft>(loadDraft);
   const [publishing, setPublishing] = useState(false);
   const publishLock = useRef(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useToast();
   const [confirmLeave, setConfirmLeave] = useState(false);
+  const [picking, setPicking] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
   useEffect(() => {
@@ -106,7 +108,9 @@ export function MomentPublishPage(): ReactElement {
   };
 
   const pickImages = async (files: FileList | null) => {
-    if (!files) return;
+    if (!files || picking) return;
+    setPicking(true);
+    try {
     const room = 9 - draft.images.length;
     const picked = [...files].slice(0, room);
     const compressed: DraftImage[] = [];
@@ -125,6 +129,11 @@ export function MomentPublishPage(): ReactElement {
       if (full) compressed.push({ full, thumb: thumb || full });
     }
     setDraft((d) => ({ ...d, images: [...d.images, ...compressed].slice(0, 9) }));
+    } catch {
+      setToast("图片处理失败，请换一张再试");
+    } finally {
+      setPicking(false);
+    }
   };
 
   const publish = useCallback(async () => {
@@ -169,11 +178,11 @@ export function MomentPublishPage(): ReactElement {
           <button
             type="button"
             className="send-button"
-            disabled={publishing}
+            disabled={publishing || picking}
             onClick={() => void publish()}
             data-testid="moment-publish-btn"
           >
-            {publishing ? "发表中…" : "发表"}
+            {publishing ? "发表中…" : picking ? "处理图片…" : "发表"}
           </button>
         }
       />
@@ -269,6 +278,7 @@ export function MomentPublishPage(): ReactElement {
               className="moment-grid__add"
               aria-label="添加图片"
               data-testid="moment-add-image"
+              disabled={picking}
               onClick={() => fileRef.current?.click()}
             >
               <Icon name="plus" size={22} />
@@ -303,8 +313,8 @@ export function MomentPublishPage(): ReactElement {
           />
         </label>
         {/* M9⑦：谁可以看（全部朋友 / 仅自己）真生效，随 moment_save 的 visibility 入库 */}
-        <fieldset className="moment-visibility" data-testid="moment-visibility">
-          <legend className="moment-field-hint">谁可以看</legend>
+        <div className="moment-visibility" role="radiogroup" aria-label="谁可以看" data-testid="moment-visibility">
+          <p className="moment-visibility__title">谁可以看</p>
           <label className="moment-visibility__row">
             <input type="radio" name="moment-visibility" data-testid="moment-visibility-all"
               checked={draft.visibility !== "private"}
@@ -317,7 +327,7 @@ export function MomentPublishPage(): ReactElement {
               onChange={() => setDraft((d) => ({ ...d, visibility: "private" }))} />
             <span>仅自己（只在自己的动态里可见）</span>
           </label>
-        </fieldset>
+        </div>
         <p className="moment-field-hint">动态只保存在本机，不联网同步。</p>
       </div>
 
@@ -391,7 +401,9 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
   }, [moment?.id]);
   useEffect(() => { reloadSocial(); }, [reloadSocial]);
   const touchX = useRef<number | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useToast();
+  const [commentBusy, setCommentBusy] = useState(false);
+  const [likeBusy, setLikeBusy] = useState(false);
   const authorMap = useAuthorMap();
 
   useEffect(() => {
@@ -466,8 +478,8 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
               <p className="moment-private-badge" data-testid="moment-private">仅自己可见</p>
             ) : null}
             <div className="moment-social" data-testid="moment-social">
-              <button type="button" className="ghost-button" data-testid="moment-like"
-                onClick={() => { void m9Api.momentLikeToggle(moment.id).then(() => reloadSocial()).catch(() => undefined); }}>
+              <button type="button" className="ghost-button" data-testid="moment-like" disabled={likeBusy}
+                onClick={() => { if (likeBusy) return; setLikeBusy(true); void m9Api.momentLikeToggle(moment.id).then(() => reloadSocial()).catch(() => setToast("点赞没成功，再试一次")).finally(() => setLikeBusy(false)); }}>
                 {social?.likedByMe ? "已赞" : "点赞"}{social ? `（${social.likeCount}）` : ""}</button>
               <span className="moment-social__count" data-testid="moment-comment-count">评论 {social?.commentCount ?? comments.length} 条</span>
             </div>
@@ -477,7 +489,7 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
                   <b>{c.authorName}</b>：{c.content}
                   {c.authorKind === "me" ? (
                     <button type="button" className="ghost-button" data-testid="moment-comment-del"
-                      onClick={() => { void m9Api.momentCommentDelete(c.id).then(() => reloadSocial()).catch(() => undefined); }}>删除</button>
+                      onClick={() => { void m9Api.momentCommentDelete(c.id).then(() => reloadSocial()).catch(() => setToast("删除评论没成功，再试一次")); }}>删除</button>
                   ) : null}
                 </li>
               ))}
@@ -486,12 +498,13 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
               <input className="text-input" data-testid="moment-comment-text" value={commentText} maxLength={200}
                 placeholder="评论（上限 200 字）" autoComplete="off" onChange={(e) => setCommentText(e.target.value)} />
               <button type="button" className="primary-button" data-testid="moment-comment-send"
-                disabled={!commentText.trim() || commentText.length > 200}
+                disabled={!commentText.trim() || commentText.length > 200 || commentBusy}
                 onClick={() => {
                   const v = commentText.trim();
-                  if (!v) return;
-                  void m9Api.momentCommentAdd(moment.id, v).then(() => { setCommentText(""); reloadSocial(); }).catch((e) => setToast(String(e)));
-                }}>发送</button>
+                  if (!v || commentBusy) return;
+                  setCommentBusy(true);
+                  void m9Api.momentCommentAdd(moment.id, v).then(() => { setCommentText(""); reloadSocial(); }).catch((e) => setToast(String(e))).finally(() => setCommentBusy(false));
+                }}>{commentBusy ? "发送中…" : "发送"}</button>
             </div>
             <div className="detail-actions">
               <button
@@ -499,6 +512,10 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
                 className="ghost-button"
                 data-testid="moment-copy-text"
                 onClick={() => {
+                  if (!moment.content) {
+                    setToast("这条动态没有文字可复制");
+                    return;
+                  }
                   if (!navigator.clipboard) {
                     setToast("这台设备不支持复制");
                     return;

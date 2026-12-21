@@ -1,4 +1,5 @@
 import { Sheet } from "../components/Sheet";
+import { useToast } from "../hooks/useToast";
 // P12 模型服务页（S2 2L：N1A N2A N3A N4A N5B N6A N7A）。
 // 打开页面零请求零 Token：只读本地 DB（服务商/设置），测试连接是用户主动动作。
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -122,7 +123,10 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
   const [budgetSaved, setBudgetSaved] = useState(false);
   const [fetchedModels, setFetchedModels] = useState<string[]>([]);
   const [fetchingModels, setFetchingModels] = useState(false);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useToast();
+  const [saving, setSaving] = useState(false);
+  const [deleteBusy, setDeleteBusy] = useState(false);
+  const [budgetSaving, setBudgetSaving] = useState(false);
 
   const reload = useCallback(async () => {
     setState("loading");
@@ -210,12 +214,13 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
           return next;
         });
       }
-    } catch {
+    } catch (e) {
+      // 不吞错误：超时/后端异常原文回显，用户能判断是网络还是地址问题
       setProbe({
         ok: false,
         latencyMs: 0,
         errorKind: "unknown",
-        errorDetail: "测试连接失败，请稍后重试",
+        errorDetail: e instanceof Error && e.message ? e.message : String(e) || "测试连接失败，请稍后重试",
         models: [],
       });
     } finally {
@@ -254,7 +259,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
   };
 
   const save = async () => {
-    if (!draft) return;
+    if (!draft || saving) return;
     setSaveError(null);
     // 审计⑫：删后不复活——保存前校验编辑对象仍存在，写回已删对象被拒绝。
     if (draft.id && !providers.some((p) => p.id === draft.id)) {
@@ -281,12 +286,15 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
       allowPrivateHttp: draft.allowPrivateHttp,
       apiKey: draft.clearKey ? "" : draft.apiKey ? draft.apiKey : null,
     };
+    setSaving(true);
     try {
       await api.providerSave(input);
       setDraft(null);
       await reload();
     } catch (e) {
       setSaveError(String(e));
+    } finally {
+      setSaving(false);
     }
   };
 
@@ -303,12 +311,16 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
   };
 
   const confirmDelete = async () => {
-    if (!deleting) return;
+    if (!deleting || deleteBusy) return;
+    setDeleteBusy(true);
     try {
       await api.providerDelete(deleting.id);
-    } catch {
-      /* 重复删除忽略 */
+    } catch (e) {
+      setToast(`删除失败：${String(e)}`);
+      setDeleteBusy(false);
+      return;
     }
+    setDeleteBusy(false);
     // 审计⑫：删除后关闭该对象的编辑器，防止旧草稿保存「复活」已删服务商
     setDraft((d) => (d && d.id === deleting.id ? null : d));
     setDeleting(null);
@@ -317,7 +329,15 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
   };
 
   const [budgetError, setBudgetError] = useState<string | null>(null);
+  // 「已保存」是轻提示不是常驻状态：2.6s 自动消失（saveBudget 先置 false，重复保存重新计时）
+  useEffect(() => {
+    if (!budgetSaved) return;
+    const t = setTimeout(() => setBudgetSaved(false), 2600);
+    return () => clearTimeout(t);
+  }, [budgetSaved]);
   const saveBudget = async () => {
+    if (budgetSaving) return;
+    setBudgetSaving(true);
     // 保存前统一钳制（手输越界/空值不落库）；计数只认接口 usage，这里只是阈值。
     const next = {
       maxOutputTokens: clampNumStr(budget.maxOutputTokens, 1, Number.MAX_SAFE_INTEGER) || DEFAULT_BUDGET.maxOutputTokens,
@@ -338,6 +358,8 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
       setBudgetSaved(true);
     } catch (e) {
       setBudgetError(`预算保存失败：${String(e)}`);
+    } finally {
+      setBudgetSaving(false);
     }
   };
 
@@ -522,7 +544,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
               </span>
             </label>
 
-            <button type="button" className="primary-button" onClick={() => void saveBudget()} data-testid="p12-budget-save">
+            <button type="button" className="primary-button" disabled={budgetSaving} onClick={() => void saveBudget()} data-testid="p12-budget-save">
               保存预算设置
             </button>
             {budgetSaved ? (
@@ -595,12 +617,12 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
             </label>
             <label className="field">
               <span className="field__label">API Key（只进系统密钥库，永不回显明文）</span>
-              <div className="field__row">
+              <div className="field__row field__row--key">
                 <input
                   className="field__input"
                   type={keyVisible ? "text" : "password"}
                   value={draft.apiKey}
-                  placeholder={draft.id ? "已保存（不回显）；留空则不修改" : "sk-..."}
+                  placeholder={draft.id ? "已保存，留空不改" : "sk-..."}
                   onChange={(e) => setDraft({ ...draft, apiKey: e.target.value, clearKey: false })}
                   data-testid="p12-input-key"
                 />
@@ -713,8 +735,8 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
               <button type="button" className="ghost-button" onClick={() => void runProbe()} disabled={probing} data-testid="p12-test">
                 {probing ? "测试中…" : "测试连接"}
               </button>
-              <button type="button" className="primary-button" onClick={() => void save()} data-testid="p12-save">
-                保存
+              <button type="button" className="primary-button" disabled={saving} onClick={() => void save()} data-testid="p12-save">
+                {saving ? "保存中…" : "保存"}
               </button>
             </div>
 
@@ -732,7 +754,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
             ) : null}
 
             <div className="form-actions">
-              <button type="button" className="ghost-button" onClick={() => setDraft(null)} data-testid="p12-editor-cancel">
+              <button type="button" className="ghost-button" disabled={saving} onClick={() => setDraft(null)} data-testid="p12-editor-cancel">
                 取消
               </button>
               {draft.id ? (
@@ -772,7 +794,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
               <button
                 type="button"
                 className="danger-button"
-                disabled={deleteQueryFailed || deleteTargets == null}
+                disabled={deleteQueryFailed || deleteTargets == null || deleteBusy}
                 onClick={() => void confirmDelete()}
                 data-testid="p12-delete-confirm"
               >

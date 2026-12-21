@@ -69,6 +69,13 @@ impl ProviderApiError {
             ProviderApiError::Api { kind, .. } => *kind,
         }
     }
+
+    /// 细节（HTTP 状态码 / 传输错误原文等），回显给用户定位问题，不含 Key。
+    pub fn detail(&self) -> &str {
+        match self {
+            ProviderApiError::Api { detail, .. } => detail,
+        }
+    }
 }
 
 fn api_err(kind: ApiErrorKind, detail: impl Into<String>) -> ProviderApiError {
@@ -163,19 +170,21 @@ pub fn check_base_url(base_url: &str, allow_private_http: bool) -> Result<(), Pr
     }
 }
 
-/// M5 修复轮 P1-29：重定向仅允许 https 且与初始 host 相同（防 302 重定向 SSRF/劫持）。
+/// 重定向策略（M5 修复轮 P1-29 + 中转站兼容）：禁止降级 http、禁止跳私网 host
+/// （防 302 SSRF/劫持）；同 host 或 https 公网 host 放行——中转站常把
+/// `https://x/models` 302 到 `https://www.x/v1/models`，旧「仅同 host」会停在
+/// 3xx 被误报连接异常。
 pub fn same_host_redirect_policy(first_url: &str) -> reqwest::redirect::Policy {
     let host = url::Url::parse(first_url)
         .ok()
         .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
         .unwrap_or_default();
     reqwest::redirect::Policy::custom(move |attempt| {
-        let prev_same = attempt
-            .url()
-            .host_str()
-            .map(|h| h.eq_ignore_ascii_case(&host))
-            .unwrap_or(false);
-        if attempt.url().scheme() == "https" && prev_same {
+        let url = attempt.url();
+        let target_host = url.host_str().unwrap_or("");
+        let same_host = target_host.eq_ignore_ascii_case(&host);
+        let https_public = url.scheme() == "https" && !is_private_host(target_host);
+        if https_public || same_host {
             attempt.follow()
         } else {
             attempt.stop()
@@ -183,13 +192,98 @@ pub fn same_host_redirect_policy(first_url: &str) -> reqwest::redirect::Policy {
     })
 }
 
-/// 兼容用户把完整端点粘进来的情况（移植自桌面 engine/router.rs）。
+/// 用户没写协议时补齐：中转站地址常被粘成 `api.xxx.com/v1`。
+/// 私网 host 且用户已勾选允许明文时补 http（Ollama），其余一律 https。
+pub fn ensure_scheme(base: &str, allow_private_http: bool) -> String {
+    let trimmed = base.trim();
+    if trimmed.contains("://") {
+        return trimmed.to_string();
+    }
+    let rest = trimmed.trim_start_matches('/');
+    let host_port = rest.split('/').next().unwrap_or("");
+    let host = host_port
+        .rsplit('@')
+        .next()
+        .unwrap_or(host_port)
+        .split(':')
+        .next()
+        .unwrap_or("");
+    if allow_private_http && is_private_host(host) {
+        format!("http://{rest}")
+    } else {
+        format!("https://{rest}")
+    }
+}
+
+/// 兼容用户把完整端点粘进来的情况：去掉尾斜杠与 `/chat/completions`、`/models`
+/// 后缀（可叠加），没写协议时补 https。返回可直接拼 `/models`、`/chat/completions`
+/// 的 base。
 pub fn normalize_base_url(base: &str) -> String {
-    let trimmed = base.trim().trim_end_matches('/');
-    let stripped = trimmed
-        .strip_suffix("/chat/completions")
-        .unwrap_or(trimmed);
-    stripped.trim_end_matches('/').to_string()
+    let mut s = ensure_scheme(base, false);
+    loop {
+        let t = s.trim_end_matches('/').to_string();
+        let stripped = t
+            .strip_suffix("/chat/completions")
+            .or_else(|| t.strip_suffix("/models"))
+            .map(|x| x.to_string());
+        match stripped {
+            Some(x) if x != s => s = x,
+            _ => {
+                s = t;
+                break;
+            }
+        }
+    }
+    s
+}
+
+/// `/models` 候选地址：先按用户填的 base 拼；base 不以 `/v1` 结尾时再备一个
+/// `/v1/models`（很多中转站只给域名、接口在 /v1 下）。首选 404/405 时才试备选。
+pub fn models_candidates(base: &str) -> Vec<String> {
+    let base = normalize_base_url(base);
+    let mut out = vec![format!("{base}/models")];
+    if !base.ends_with("/v1") {
+        out.push(format!("{base}/v1/models"));
+    }
+    out
+}
+
+/// 全仓统一 HTTP 客户端构建（探测 / 聊天 / 插件市场 / 更新共用）。
+///
+/// 根因修复：reqwest 0.13 的 `rustls` feature 走 rustls-platform-verifier，
+/// Android 上必须先用 JNI 初始化并打包其 Kotlin 组件；本工程两者都没做，
+/// 首次 https 请求在 TLS 验签时 panic（expect
+/// "Expect rustls-platform-verifier to be initialized"），async Tauri command
+/// 任务死掉、invoke 永不返回，前端「测试连接/更新可用模型」一直转圈。
+/// 这里给 reqwest 预配置 rustls ClientConfig（内置 Mozilla 根证书
+/// webpki-root-certs），不再依赖平台 verifier，Android/桌面行为一致。
+pub fn http_client(
+    timeout: Duration,
+    redirect: Option<reqwest::redirect::Policy>,
+) -> Result<reqwest::Client, String> {
+    use std::sync::OnceLock;
+    static TLS: OnceLock<rustls::ClientConfig> = OnceLock::new();
+    let tls = TLS.get_or_init(|| {
+        let mut roots = rustls::RootCertStore::empty();
+        roots.add_parsable_certificates(webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().cloned());
+        let mut config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+            rustls::crypto::aws_lc_rs::default_provider(),
+        ))
+        .with_safe_default_protocol_versions()
+        .expect("rustls 默认协议版本可用")
+        .with_root_certificates(roots)
+        .with_no_client_auth();
+        config.alpn_protocols = vec![b"http/1.1".to_vec()];
+        config
+    });
+    let mut builder = reqwest::Client::builder()
+        .timeout(timeout)
+        .connect_timeout(timeout.min(Duration::from_secs(15)))
+        .tls_backend_preconfigured(tls.clone());
+    if let Some(policy) = redirect {
+        builder = builder.redirect(policy);
+    }
+    builder.build().map_err(|e| e.to_string())
 }
 
 /// HTTP 状态码 → 错误分类。
@@ -197,6 +291,8 @@ pub fn classify_status(status: u16) -> ApiErrorKind {
     match status {
         401 | 403 => ApiErrorKind::Auth,
         429 => ApiErrorKind::RateLimited,
+        // 路径不存在：多半是 baseUrl 拼错（缺 /v1 或多了路径），归地址错误给可操作提示
+        404 | 405 => ApiErrorKind::Address,
         _ => ApiErrorKind::Unknown,
     }
 }
@@ -232,30 +328,72 @@ fn extract_context_window(v: &serde_json::Value) -> Option<i64> {
 }
 
 /// 带 Key 探测 `{base}/models`：返回延迟与模型列表（测试连接与拉模型共用）。
+/// 总时限 15s 硬封顶（含候选地址重试）：任何路径都必须在 15s 内返回结果或
+/// 中文错误，绝不让前端无限转圈。
 pub async fn probe_models(
     base_url: &str,
     api_key: Option<&str>,
     allow_private_http: bool,
 ) -> Result<ModelProbe, ProviderApiError> {
-    check_base_url(base_url, allow_private_http)?;
-    let url = format!("{}/models", normalize_base_url(base_url));
-    let client = reqwest::Client::builder()
-        .timeout(PROBE_TIMEOUT)
-        // M5 修复轮 P1-29：重定向仅同 host https（防 302 重定向 SSRF）+ 响应体限流。
-        .redirect(same_host_redirect_policy(&url))
-        .build()
+    probe_models_with_timeout(base_url, api_key, allow_private_http, PROBE_TIMEOUT).await
+}
+
+async fn probe_models_with_timeout(
+    base_url: &str,
+    api_key: Option<&str>,
+    allow_private_http: bool,
+    budget: Duration,
+) -> Result<ModelProbe, ProviderApiError> {
+    let fut = probe_models_inner(base_url, api_key, allow_private_http, budget);
+    match tokio::time::timeout(budget, fut).await {
+        Ok(r) => r,
+        Err(_) => Err(api_err(
+            ApiErrorKind::Timeout,
+            format!("{} 秒内无响应", budget.as_secs()),
+        )),
+    }
+}
+
+async fn probe_models_inner(
+    base_url: &str,
+    api_key: Option<&str>,
+    allow_private_http: bool,
+    budget: Duration,
+) -> Result<ModelProbe, ProviderApiError> {
+    let schemed = ensure_scheme(base_url, allow_private_http);
+    check_base_url(&schemed, allow_private_http)?;
+    let candidates = models_candidates(&schemed);
+    let client = http_client(budget, Some(same_host_redirect_policy(&candidates[0])))
         .map_err(|e| api_err(ApiErrorKind::Address, format!("HTTP 客户端初始化失败：{e}")))?;
 
-    let mut req = client.get(&url);
-    if let Some(key) = api_key.filter(|k| !k.trim().is_empty()) {
-        req = req.bearer_auth(key.trim());
-    }
-
     let started = Instant::now();
-    let resp = req
-        .send()
-        .await
-        .map_err(|e| api_err(classify_transport(&e), format!("请求失败：{e}")))?;
+    let mut last_not_found: Option<String> = None;
+    let mut resp = None;
+    for (i, url) in candidates.iter().enumerate() {
+        let mut req = client.get(url);
+        if let Some(key) = api_key.filter(|k| !k.trim().is_empty()) {
+            req = req.bearer_auth(key.trim());
+        }
+        let r = req.send().await.map_err(|e| {
+            if e.is_timeout() {
+                api_err(
+                    ApiErrorKind::Timeout,
+                    format!("请求超时：{} 秒内无响应（{url}）", budget.as_secs().max(1)),
+                )
+            } else {
+                api_err(classify_transport(&e), format!("请求 {url} 失败：{e}"))
+            }
+        })?;
+        let code = r.status().as_u16();
+        // base 没带 /v1 时首选常 404：试备选 /v1/models；其余状态立即定性返回
+        if (code == 404 || code == 405) && i + 1 < candidates.len() {
+            last_not_found = Some(format!("HTTP {code}（{url}）"));
+            continue;
+        }
+        resp = Some(r);
+        break;
+    }
+    let resp = resp.expect("候选列表非空，循环必有响应或已返回错误");
     let latency_ms = started.elapsed().as_millis() as u64;
     let status = resp.status();
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
@@ -265,10 +403,16 @@ pub async fn probe_models(
         return Err(api_err(ApiErrorKind::Auth, format!("HTTP {status}")));
     }
     if !status.is_success() {
-        return Err(api_err(
-            classify_status(status.as_u16()),
-            format!("HTTP {status}"),
-        ));
+        let hint = match (status.as_u16(), &last_not_found) {
+            (404 | 405, Some(prev)) => format!(
+                "HTTP {status}，且 {prev} 也不存在：请检查 baseUrl（中转站通常形如 https://域名/v1）"
+            ),
+            (404 | 405, None) => {
+                format!("HTTP {status}：接口路径不存在，请检查 baseUrl（通常形如 https://域名/v1）")
+            }
+            _ => format!("HTTP {status}"),
+        };
+        return Err(api_err(classify_status(status.as_u16()), hint));
     }
 
     // M5 修复轮 P1-29：响应限流——models 清单 4MB 封顶，防超大响应耗尽内存。
@@ -283,7 +427,13 @@ pub async fn probe_models(
     let raw = resp
         .bytes()
         .await
-        .map_err(|e| api_err(ApiErrorKind::Unknown, format!("响应读取失败：{e}")))?;
+        .map_err(|e| {
+            if e.is_timeout() {
+                api_err(ApiErrorKind::Timeout, "响应读取超时：服务商迟迟不返回完整响应")
+            } else {
+                api_err(classify_transport(&e), format!("响应读取失败：{e}"))
+            }
+        })?;
     if raw.len() > MAX_MODELS_BYTES {
         return Err(api_err(ApiErrorKind::Unknown, "模型清单响应超出大小上限"));
     }
@@ -407,5 +557,144 @@ mod tests {
         assert_eq!(extract_context_window(&none), None, "禁止猜测窗口大小");
         let zero = serde_json::json!({"id": "m", "context_length": 0});
         assert_eq!(extract_context_window(&zero), None);
+    }
+
+    /// 中转站 baseUrl 各种粘法都必须拼对 /models。
+    #[test]
+    fn normalize_and_candidates_cover_relay_paste_forms() {
+        // 带 /v1、尾斜杠：只拼一个候选
+        assert_eq!(models_candidates("https://x.com/v1"), ["https://x.com/v1/models"]);
+        assert_eq!(models_candidates("https://x.com/v1/"), ["https://x.com/v1/models"]);
+        // 不带 /v1：先 /models，404 再 /v1/models
+        assert_eq!(
+            models_candidates("https://x.com"),
+            ["https://x.com/models", "https://x.com/v1/models"]
+        );
+        assert_eq!(
+            models_candidates("https://x.com/"),
+            ["https://x.com/models", "https://x.com/v1/models"]
+        );
+        // 没写协议
+        assert_eq!(models_candidates("api.x.com/v1"), ["https://api.x.com/v1/models"]);
+        assert_eq!(ensure_scheme("192.168.1.5:11434/v1", true), "http://192.168.1.5:11434/v1");
+        assert_eq!(ensure_scheme("192.168.1.5:11434/v1", false), "https://192.168.1.5:11434/v1");
+        // 粘了完整端点
+        assert_eq!(normalize_base_url("https://x.com/v1/models"), "https://x.com/v1");
+        assert_eq!(normalize_base_url("https://x.com/v1/models/"), "https://x.com/v1");
+        assert_eq!(normalize_base_url(" https://x.com/v1/chat/completions/ "), "https://x.com/v1");
+        // 404 归地址错误（可操作），不是「连接异常」
+        assert_eq!(classify_status(404), ApiErrorKind::Address);
+    }
+
+    /// TLS 预配置客户端必须能构建（旧默认构建在 Android 未初始化
+    /// platform-verifier 时 panic；这里构建路径与平台无关）。
+    #[test]
+    fn http_client_builds_with_preconfigured_tls() {
+        assert!(http_client(Duration::from_secs(15), None).is_ok());
+    }
+
+    /// 本地 mock HTTP 服务：按路径表回响应，记录请求行与 Authorization。
+    fn mock_server(
+        routes: Vec<(&'static str, u16, &'static str)>,
+    ) -> (String, std::sync::Arc<std::sync::Mutex<Vec<String>>>) {
+        use std::io::{Read, Write};
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let seen = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
+        let seen2 = seen.clone();
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { break };
+                let routes = routes.clone();
+                let seen = seen2.clone();
+                std::thread::spawn(move || {
+                    let mut buf = [0u8; 4096];
+                    let n = stream.read(&mut buf).unwrap_or(0);
+                    let req = String::from_utf8_lossy(&buf[..n]).to_string();
+                    let path = req.split_whitespace().nth(1).unwrap_or("").to_string();
+                    seen.lock().unwrap().push(req);
+                    if path.contains("hang") {
+                        std::thread::sleep(Duration::from_secs(30));
+                        return;
+                    }
+                    let (code, body) = routes
+                        .iter()
+                        .find(|(p, _, _)| *p == path)
+                        .map(|(_, c, b)| (*c, *b))
+                        .unwrap_or((404, "{\"error\":\"not found\"}"));
+                    let resp = format!(
+                        "HTTP/1.1 {code} X\r\ncontent-type: application/json\r\ncontent-length: {}\r\nconnection: close\r\n\r\n{body}",
+                        body.len()
+                    );
+                    let _ = stream.write_all(resp.as_bytes());
+                });
+            }
+        });
+        (format!("http://{addr}"), seen)
+    }
+
+    const MODELS_JSON: &str = r#"{"data":[{"id":"m-b"},{"id":"m-a","context_length":131072}]}"#;
+
+    #[tokio::test]
+    async fn probe_ok_with_v1_and_bearer() {
+        let (base, seen) = mock_server(vec![("/v1/models", 200, MODELS_JSON)]);
+        let probe = probe_models(&format!("{base}/v1/"), Some("sk-test"), true)
+            .await
+            .unwrap();
+        assert_eq!(probe.models.len(), 2);
+        assert_eq!(probe.models[0].id, "m-a");
+        assert_eq!(probe.models[0].context_window, Some(131072));
+        let reqs = seen.lock().unwrap();
+        assert!(reqs[0].starts_with("GET /v1/models"), "实际请求行: {}", reqs[0]);
+        assert!(reqs[0].to_lowercase().contains("authorization: bearer sk-test"));
+    }
+
+    #[tokio::test]
+    async fn probe_retries_v1_when_base_has_no_v1() {
+        let (base, seen) = mock_server(vec![("/v1/models", 200, MODELS_JSON)]);
+        // base 不带 /v1：/models 404 后自动试 /v1/models
+        let probe = probe_models(&base, Some("sk-test"), true).await.unwrap();
+        assert_eq!(probe.models.len(), 2);
+        let paths: Vec<String> = seen
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r.split_whitespace().nth(1).unwrap_or("").to_string())
+            .collect();
+        assert_eq!(paths, ["/models", "/v1/models"]);
+    }
+
+    #[tokio::test]
+    async fn probe_401_is_auth_and_404_is_address() {
+        let (base, _) = mock_server(vec![("/v1/models", 401, "{}")]);
+        let err = probe_models(&format!("{base}/v1"), Some("bad"), true)
+            .await
+            .unwrap_err();
+        assert_eq!(err.kind(), ApiErrorKind::Auth);
+        assert!(err.detail().contains("401"));
+
+        let (base, _) = mock_server(vec![]);
+        let err = probe_models(&base, Some("k"), true).await.unwrap_err();
+        assert_eq!(err.kind(), ApiErrorKind::Address);
+        assert!(err.detail().contains("404"), "detail: {}", err.detail());
+    }
+
+    #[tokio::test]
+    async fn probe_hanging_server_times_out_with_chinese_error() {
+        // 首选候选 /hang/models 命中 mock 的 hang 分支（30s 不响应），
+        // 预算 800ms 必须封顶返回 Timeout，而不是无限等待。
+        let (base, _) = mock_server(vec![]);
+        let started = Instant::now();
+        let err = probe_models_with_timeout(
+            &format!("{base}/hang"),
+            None,
+            true,
+            Duration::from_millis(800),
+        )
+        .await
+        .unwrap_err();
+        assert_eq!(err.kind(), ApiErrorKind::Timeout);
+        assert!(err.detail().contains("无响应"), "detail: {}", err.detail());
+        assert!(started.elapsed() < Duration::from_secs(5), "耗时 {:?}", started.elapsed());
     }
 }

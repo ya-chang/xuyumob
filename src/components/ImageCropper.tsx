@@ -172,6 +172,11 @@ export function ImageCropper({ file, aspect, title, onCancel, onConfirm }: Image
   const confirm = async () => {
     if (busy) return;
     setBusy(true);
+    if (error) {
+      // 图片已解析失败：不许静默退化原图冒充裁剪结果
+      setBusy(false);
+      return;
+    }
     try {
       const img = imgRef.current;
       if (!img || !natural) throw new Error("图片还没加载好");
@@ -261,7 +266,7 @@ export function ImageCropper({ file, aspect, title, onCancel, onConfirm }: Image
             {error}
           </p>
         ) : null}
-        <label className="cropper__zoom">
+        <div className="cropper__zoom">
           <Icon name="zoom-in" size={18} />
           <span>缩放</span>
           <input
@@ -283,7 +288,7 @@ export function ImageCropper({ file, aspect, title, onCancel, onConfirm }: Image
             <Icon name="rotate-ccw" size={16} />
             重置
           </button>
-        </label>
+        </div>
         <div className="cropper__actions">
           <button type="button" className="ghost-button" data-testid="cropper-cancel" onClick={onCancel}>
             <Icon name="x" size={18} />

@@ -456,6 +456,11 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
             <div className="skeleton-row" />
           </div>
         ) : null}
+        {saveError ? (
+          <div className="form-error" role="alert" data-testid="p07-save-error">
+            {saveError}
+          </div>
+        ) : null}
         <div className="segmented" role="tablist" aria-label="编辑分段">
           {(["basic", "persona", "advanced"] as const).map((t) => (
             <button
@@ -1069,11 +1074,6 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
           </div>
         ) : null}
 
-        {saveError ? (
-          <div className="form-error" data-testid="p07-save-error">
-            {saveError}
-          </div>
-        ) : null}
       </div>
 
       {cropTarget ? (
@@ -1092,13 +1092,14 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
         <Sheet onClose={() => setLeaveDialog(null)} testId="p07-leave-dialog" closeOnMask={false} title={<>有未保存的修改</>}>
             <p className="hint-line">离开前要保存对这位朋友的修改吗？</p>
             <div className="leave-actions">
-              <button type="button" className="primary-button" onClick={() => void saveAndExit(leaveDialog)} data-testid="p07-leave-save">
+              <button type="button" className="primary-button" disabled={saving} onClick={() => void saveAndExit(leaveDialog)} data-testid="p07-leave-save">
                 <Icon name="save" size={20} />
                 保存并退出
               </button>
               <button
                 type="button"
                 className="danger-button"
+                disabled={saving}
                 onClick={() => {
                   setLeaveGuard(null);
                   setLeaveDialog(null);
@@ -1120,13 +1121,13 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
       {dup ? (
         <Sheet onClose={() => void resolveDup("cancel")} testId="p07-dup-dialog" closeOnMask={false} title={<>已有同网名朋友「{dup.name}」</>}>
             <div className="leave-actions">
-              <button type="button" className="primary-button" onClick={() => void resolveDup("replace")} data-testid="p07-dup-replace">
+              <button type="button" className="primary-button" disabled={saving} onClick={() => void resolveDup("replace")} data-testid="p07-dup-replace">
                 覆盖（用当前内容替换他）
               </button>
-              <button type="button" className="ghost-button" onClick={() => void resolveDup("copy")} data-testid="p07-dup-copy">
+              <button type="button" className="ghost-button" disabled={saving} onClick={() => void resolveDup("copy")} data-testid="p07-dup-copy">
                 存为副本
               </button>
-              <button type="button" className="ghost-button" onClick={() => void resolveDup("cancel")} data-testid="p07-dup-cancel">
+              <button type="button" className="ghost-button" disabled={saving} onClick={() => void resolveDup("cancel")} data-testid="p07-dup-cancel">
                 取消
               </button>
             </div>

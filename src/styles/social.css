@@ -1112,10 +1112,16 @@
 [data-testid^="moment-identity-"],
 [data-testid^="contact-group-toggle"],
 .search-box__cancel,
-.identity-chip,
-.ghost-button--sm {
+.identity-chip {
   min-height: 44px !important;
   min-width: 44px !important;
+  box-sizing: border-box;
+}
+/* ghost-button--sm 不再 !important 兜底：行内小操作（清除/去绑定/取消）由
+   页面级规则定尺寸，默认 forms 层 40px；避免被撑成大圆（真机截图根因） */
+.ghost-button--sm {
+  min-height: 44px;
+  min-width: 44px;
   box-sizing: border-box;
 }
 
@@ -2670,3 +2676,250 @@
 .moments-cover__action:active { background: rgba(28, 30, 33, 0.58); }
 /* 表情包区底部插件提示（内置包之下，不再整区空态） */
 .chat-panel-empty--inline { padding: var(--sp-3) 0 var(--sp-2); text-align: center; }
+
+/* ========================================================================
+   真机截图细节修复轮（social.css 最后加载，本层压旧规则）
+   1 头像/封面圆角露底色边 3 API Key 行 4 谁可以看溢出 5 换封面胶囊
+   6 动态封面头像压边 7 未绑横幅+输入胶囊 9 点击蓝影/focus
+   ======================================================================== */
+
+/* —— 9 点击蓝色阴影：tap 高亮全关；触屏 focus 不留描边，键盘 :focus-visible 保留 —— */
+button, a, input, textarea, select, label, [role="button"] {
+  -webkit-tap-highlight-color: transparent;
+}
+:focus:not(:focus-visible) { outline: none; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+
+/* —— 1 头像/封面圆角露底色边 ——
+   根因：img 自带 surface-2 底在圆角抗锯齿边缘透出灰边；picker 按钮未清
+   UA padding，图内缩一圈露出容器底色且图角与容器圆角不一致。 */
+img.avatar, .chat-page .msg-avatar, img.detail-cover__avatar,
+img.detail-head__avatar, img.friend-row__avatar, img.chat-topbar__avatar,
+.moment-grid__img, .detail-cover__img {
+  background: transparent;
+}
+img.avatar { display: block; }
+.detail-cover__img { display: block; }
+.avatar-picker, .cover-picker {
+  position: relative;
+  padding: 0;
+  overflow: hidden;
+}
+.avatar-picker > img, .cover-picker > img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+  border-radius: inherit;
+  background: transparent;
+}
+/* 有图时「头像」字样降为底部小胶囊，不再与图上下挤压 */
+.avatar-picker:has(> img) > span {
+  position: absolute;
+  left: 50%;
+  bottom: 6px;
+  transform: translateX(-50%);
+  z-index: 1;
+  padding: 1px 8px;
+  border-radius: var(--r-pill);
+  background: rgba(28, 30, 33, 0.42);
+  color: #fff;
+  font-size: var(--fs-cap);
+  line-height: 1.5;
+  white-space: nowrap;
+}
+.chat-page .msg-avatar-btn { overflow: hidden; padding: 0; }
+.moment-grid__cell { overflow: hidden; border-radius: var(--r-md); }
+.moment-grid__cell .moment-grid__img { display: block; border-radius: inherit; }
+.conversation-row__avatarwrap { line-height: 0; }
+
+/* —— 3 API Key 行：输入框保底宽、徽标不换行、放不下整组换行；清除钮正常胶囊 —— */
+.field__row--key { flex-wrap: wrap; align-items: center; gap: var(--sp-2); }
+.field__row--key > .field__input { flex: 1 1 170px; min-width: 0; }
+.field__row--key .key-masked-badge {
+  flex: none;
+  white-space: nowrap;
+  line-height: 20px;
+}
+.field__row--key .ghost-button--sm {
+  flex: none;
+  height: 40px;
+  min-height: 40px !important;
+  min-width: 0 !important;
+  padding: 0 14px;
+  border-radius: var(--r-pill);
+  font-size: var(--fs-sub);
+}
+.field__row--key [data-testid="p12-key-toggle-vis"] { width: 40px; padding: 0; }
+
+/* —— 4 动态「谁可以看」：fieldset 默认 min-content 撑宽，文字允许换行不截断 —— */
+[data-testid="moment-publish-page"] .moment-visibility {
+  width: 100%;
+  min-width: 0;
+  box-sizing: border-box;
+}
+[data-testid="moment-publish-page"] .moment-visibility__row { min-width: 0; }
+[data-testid="moment-publish-page"] .moment-visibility__row input { flex: none; }
+[data-testid="moment-publish-page"] .moment-visibility__row > span {
+  flex: 1;
+  min-width: 0;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+/* —— 5/6 动态封面：换封面/默认收为 32 小胶囊；名字+头像压边对齐 —— */
+.moments-cover__actions { left: var(--page-x); bottom: 10px; gap: 6px; }
+.moments-cover__action {
+  height: 32px;
+  min-height: 32px;
+  min-width: 0;
+  padding: 0 10px;
+  gap: 4px;
+  font-size: 12px;
+  line-height: 1;
+  white-space: nowrap;
+}
+.app-shell .tab-panel .moments-cover {
+  height: 210px;
+  margin: 0 0 38px;
+  overflow: visible;
+}
+.app-shell .tab-panel .moments-cover__bg { border-radius: 0; }
+.app-shell .tab-panel .moments-cover__who {
+  right: var(--page-x);
+  bottom: -24px;
+  align-items: flex-end;
+  gap: 10px;
+  padding: 0;
+  max-width: calc(100% - 2 * var(--page-x));
+}
+.app-shell .tab-panel .moments-cover__name {
+  padding-bottom: 28px;
+  line-height: 1.3;
+}
+.app-shell .tab-panel .moments-cover__avatar {
+  flex: none;
+  display: flex;
+  width: 68px;
+  height: 68px;
+  padding: 0;
+  overflow: hidden;
+  border: 2px solid var(--surface);
+  border-radius: 18px;
+  background: var(--surface);
+  line-height: 0;
+}
+.app-shell .tab-panel .moments-cover__avatar .avatar {
+  width: 64px;
+  height: 64px;
+  border-radius: 16px;
+}
+
+/* —— 7 未绑模型横幅 + 聊天输入：横幅钮 32（压过 44 !important 兜底），
+      胶囊单行精确 56（padding 4+4 + 边框 2 + textarea 46） —— */
+.chat-page .chat-unbound-bar {
+  margin: 6px var(--sp-3) 0;
+  padding: 6px 8px 6px var(--sp-3);
+  gap: var(--sp-2);
+  border-radius: var(--r-md);
+  font-size: var(--fs-sub);
+  line-height: 1.4;
+}
+.chat-page .chat-unbound-bar__text {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.chat-page .chat-unbound-bar .ghost-button {
+  flex: none;
+  height: 32px;
+  min-height: 32px !important;
+  min-width: 0 !important;
+  padding: 0 14px;
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  font-size: var(--fs-sub);
+  white-space: nowrap;
+}
+.chat-page .chat-ctxbar { padding: 6px var(--page-x) 0; }
+.chat-page .chat-inputbar {
+  padding: 2px var(--sp-3) calc(6px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
+}
+.chat-page .chat-pill {
+  min-height: 56px;
+  padding: 4px 6px 4px 16px;
+  border-radius: 28px;
+}
+.chat-page .chat-input {
+  min-height: 46px;
+  padding: 12px 0 10px;
+}
+.chat-page .chat-pill-btn {
+  width: 38px;
+  height: 46px;
+  min-height: 46px;
+}
+.chat-page .send-button { margin-bottom: 4px; }
+.chat-page .chat-plus-btn { height: 56px; min-height: 56px; }
+
+/* 全按钮排查：长文本溢出兜底（分组名/插件槽标签/详情名/角色卡预览名） */
+.group-manage__row { display: flex; align-items: center; gap: var(--sp-2); }
+.group-manage__name { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.plugin-slot__item { max-width: 100%; min-width: 0; }
+.plugin-slot__item > span { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+[data-testid="secondary-P06"] .detail-cover__name { max-width: 100%; overflow-wrap: anywhere; }
+.preview-name { overflow-wrap: anywhere; }
+.friend-chip { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+
+/* —— 残留补齐轮：谁可以看标题 / 封面名字 scrim / 动态条目密度 —— */
+[data-testid="moment-publish-page"] .moment-visibility {
+  padding: var(--sp-2) var(--page-x) var(--sp-2);
+}
+[data-testid="moment-publish-page"] .moment-visibility__title {
+  margin: 0;
+  padding: var(--sp-2) 0 2px;
+  font-size: var(--fs-sub);
+  color: var(--ink-2);
+  line-height: 1.4;
+}
+[data-testid="moment-publish-page"] .moment-visibility__row { min-height: 44px; }
+
+/* 封面底部 scrim：浅色封面图上白字名字可读；who/actions 压在 scrim 之上 */
+.app-shell .tab-panel .moments-cover::after {
+  content: "";
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 96px;
+  background: linear-gradient(to top, rgba(20, 24, 28, 0.32), transparent);
+  pointer-events: none;
+  z-index: 1;
+}
+.app-shell .tab-panel .moments-cover__who { z-index: 2; }
+.moments-cover__actions { z-index: 3; }
+.app-shell .tab-panel .moments-cover__name {
+  text-shadow: 0 1px 4px rgba(20, 24, 28, 0.45);
+}
+.moments-cover__action { background: rgba(28, 30, 33, 0.32); }
+
+/* 动态条目密度：padding 20→16、meta 贴紧、详情行不再撑高 */
+.app-shell .tab-panel .moment-card { padding: var(--sp-4) var(--page-x); }
+.app-shell .tab-panel .moment-card__text { margin-top: 2px; line-height: 1.55; }
+.app-shell .tab-panel .moment-card__meta {
+  margin-top: 4px;
+  font-size: 12px;
+  line-height: 1.4;
+}
+.app-shell .tab-panel .moment-card__time,
+.app-shell .tab-panel .moment-card__location { font-size: 12px; }
+.app-shell .tab-panel .moment-card__detail {
+  min-height: 24px;
+  padding: 0 2px;
+  font-size: 12px;
+}
+.secondary-page .moment-card { padding: var(--sp-4) 0; }
+.secondary-page .moment-card__text { margin-top: 2px; line-height: 1.55; }
+.secondary-page .moment-card__location { margin-top: 4px; font-size: 12px; }

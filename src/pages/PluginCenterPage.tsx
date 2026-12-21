@@ -1,4 +1,5 @@
 import { Sheet } from "../components/Sheet";
+import { useToast } from "../hooks/useToast";
 // P11 插件中心（M3，L1A–L7A 全 A）：五分类页签 / 紧凑行卡片 / 搜索 / 本地导入 /
 // 详情先看权限再装 / 启停卸载更新红点 / registry 三源降级 + 缓存 + 重试不白屏 /
 // 包校验回滚（Rust 侧 manifest/zip-slip/上限/sha256）/ 浏览零 Token。
@@ -150,10 +151,13 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
   const [detail, setDetail] = useState<MarketItem | null>(null);
   const [detailKind, setDetailKind] = useState<"market" | "local">("market");
   const [busy, setBusy] = useState<string | null>(null);
-  const [toast, setToast] = useState<string | null>(null);
+  const [toast, setToast] = useToast();
   const [confirmRemove, setConfirmRemove] = useState<InstalledPluginInfo | null>(null);
   /** M4 审计③：本地导入先解析展示权限，用户确认后才安装。 */
   const [pendingLocal, setPendingLocal] = useState<{ b64: string } | null>(null);
+  const [marketBusy, setMarketBusy] = useState(false);
+  const [toggling, setToggling] = useState<string | null>(null);
+  const [removing, setRemoving] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
 
   const refreshInstalled = async () => {
@@ -165,6 +169,8 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
   };
 
   const loadMarket = async () => {
+    if (marketBusy) return;
+    setMarketBusy(true);
     setMarketError(null);
     try {
       const res = await pluginApi.registryFetch(REGISTRY_SOURCES);
@@ -193,6 +199,8 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
       } catch {
         setMarketError(`市场连接失败：${String(e)}`);
       }
+    } finally {
+      setMarketBusy(false);
     }
   };
 
@@ -317,7 +325,10 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
       setToast("没有可更新的插件");
       return;
     }
+    if (busy) return;
+    setBusy("update-all");
     let okCount = 0;
+    try {
     for (const p of updatables) {
       try {
         const remote = market.find((m) => m.id === p.id)!;
@@ -330,6 +341,9 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
     }
     await refreshInstalled();
     setToast(`一键更新完成：${okCount}/${updatables.length} 个成功`);
+    } finally {
+      setBusy(null);
+    }
   };
 
   return (
@@ -349,9 +363,10 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
             type="button"
             className="ghost-button ghost-button--sm"
             data-testid="p11-import"
+            disabled={busy === "local"}
             onClick={() => fileRef.current?.click()}
           >
-            本地导入
+            {busy === "local" ? "解析中…" : "本地导入"}
           </button>
           <input
             ref={fileRef}
@@ -398,7 +413,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
           <div className="notice-card notice-card--warn" data-testid="p11-market-error">
             <Icon name="circle-alert" size={16} />
             <span>{marketError}</span>
-            <button type="button" className="ghost-button ghost-button--sm" data-testid="p11-market-retry" onClick={() => void loadMarket()}>
+            <button type="button" className="ghost-button ghost-button--sm" data-testid="p11-market-retry" disabled={marketBusy} onClick={() => void loadMarket()}>
               重试
             </button>
           </div>
@@ -422,9 +437,10 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                     type="button"
                     className="ghost-button ghost-button--sm"
                     data-testid="p11-update-all"
+                    disabled={busy === "update-all"}
                     onClick={() => void doUpdateAll()}
                   >
-                    一键更新全部
+                    {busy === "update-all" ? "更新中…" : "一键更新全部"}
                   </button>
                 </h3>
               ) : null}
@@ -459,17 +475,24 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                         aria-label={`${p.enabled ? "停用" : "启用"}插件 ${p.name}`}
                         className={`plugin-switch ${p.enabled ? "is-on" : ""}`}
                         data-testid={`p11-toggle-${p.id}`}
+                        disabled={toggling === p.id}
                         onClick={async () => {
+                          if (toggling) return;
+                          setToggling(p.id);
                           try {
                             await pluginApi.setEnabled(p.id, !p.enabled);
                             // M9⑫：启停即时生效——广播刷新各挂点注入
                             window.dispatchEvent(new CustomEvent("xuyu-plugins-changed"));
                           } catch (e) {
                             setToast(String(e));
+                            setToggling(null);
                             return;
                           }
-                          if (p.kind === "theme") await syncThemePack(p.id, !p.enabled).catch(() => undefined);
+                          if (p.kind === "theme") await syncThemePack(p.id, !p.enabled).catch(() =>
+                            setToast("插件已切换，但主题同步失败，重启后生效"),
+                          );
                           await refreshInstalled();
+                          setToggling(null);
                         }}
                       >
                         <span className="sr-only">{p.enabled ? "停用" : "启用"}</span>
@@ -520,7 +543,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
             {visibleMarket.length === 0 && !marketError ? (
               <div className="empty-block" data-testid="p11-market-empty">
                 <p>{market.length === 0 ? "市场暂时没有可展示的插件（服务端清单为空或不可达）。" : "没有匹配的插件。"}</p>
-                <button type="button" className="ghost-button" onClick={() => void loadMarket()}>
+                <button type="button" className="ghost-button" disabled={marketBusy} onClick={() => void loadMarket()}>
                   刷新市场（手动，零 Token）
                 </button>
               </div>
@@ -635,18 +658,22 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
         <Sheet onClose={() => setConfirmRemove(null)} testId="p11-remove-dialog" closeOnMask={false} title={<>卸载「{confirmRemove.name}」？</>}>
             <p className="form-error">将删除插件文件并恢复原有外观/提示词/表情状态，不影响聊天数据。</p>
             <div className="form-actions">
-              <button type="button" className="ghost-button" onClick={() => setConfirmRemove(null)}>
+              <button type="button" className="ghost-button" disabled={removing} onClick={() => setConfirmRemove(null)}>
                 取消
               </button>
               <button
                 type="button"
                 className="danger-button"
                 data-testid="p11-remove-confirm"
+                disabled={removing}
                 onClick={async () => {
+                  if (removing) return;
+                  setRemoving(true);
                   try {
                     await pluginApi.uninstall(confirmRemove.id);
                   } catch (e) {
                     setToast(String(e));
+                    setRemoving(false);
                     return;
                   }
                   if (confirmRemove.kind === "theme")
@@ -654,9 +681,10 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                   setToast("已卸载，入口与样式已移除");
                   setConfirmRemove(null);
                   await refreshInstalled();
+                  setRemoving(false);
                 }}
               >
-                确认卸载
+                {removing ? "卸载中…" : "确认卸载"}
               </button>
             </div>
         </Sheet>
