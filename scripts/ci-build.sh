@@ -6635,7 +6635,7 @@ VXoAMBbsj5QIRWZ3lTknmJUxF1X4Y5JhQurAlQYXJswVgBKljhgSEpJ0oSfcAsAFBwZIKIV7DlySp2zK
 XH3uCoDlwdp3KfT/AxDjkW8RYgJMAAAAAElFTkSuQmCC""")
 os.makedirs('assets', exist_ok=True)
 open('assets/app-icon.png','wb').write(data)
-src = Image.open('assets/app-icon.png').convert('RGB')
+src = Image.open('assets/app-icon.png').convert('RGBA')
 def save(sz, path):
     os.makedirs(os.path.dirname(path), exist_ok=True)
     src.resize((sz,sz), Image.LANCZOS).save(path, optimize=True)
