@@ -17,11 +17,13 @@
   isolation: isolate;
 }
 
-.chat-page button:focus-visible,
-.chat-page input:focus-visible,
-.chat-page textarea:focus-visible {
+.chat-page button:focus-visible {
   outline: 2px solid var(--accent);
   outline-offset: 2px;
+}
+.chat-page input:focus-visible,
+.chat-page textarea:focus-visible {
+  outline: none;
 }
 
 /* —— 顶栏（Demo .topbar+.chat-head）：52 高、无底边、返回+显示名17/500+8 状态点+三点 —— */
@@ -285,9 +287,7 @@
 
 /* 气泡内引用块（Demo .bub .quoted）：13 字、圆角 8、padding 6/9、≤2 行截断，点按跳原消息 */
 .chat-page .msg-quote {
-  display: -webkit-box;
-  -webkit-line-clamp: 2;
-  -webkit-box-orient: vertical;
+  display: block;
   overflow: hidden;
   width: 100%;
   max-width: 100%;
@@ -316,7 +316,12 @@
 }
 
 .chat-page .msg-quote__text {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
   overflow-wrap: anywhere;
+  line-height: 1.5;
 }
 
 /* 墓碑态：原消息已删除 */
@@ -604,8 +609,7 @@
 .chat-page .chat-to-bottom {
   position: absolute;
   right: var(--page-x);
-  bottom: 12px;
-  transform: translateY(-300px);
+  bottom: calc(132px + env(safe-area-inset-bottom, 0px));
   border: 1px solid var(--line);
   background: var(--surface);
   border-radius: var(--r-pill);
@@ -1425,4 +1429,12 @@
   .chat-page .chat-ctxbar__fill {
     transition: none;
   }
+}
+
+/* 1.0.3 模型思考标注：与朋友气泡视觉分离 */
+.chat-page .msg-thinking__note {
+  display: block;
+  font-size: var(--fs-cap);
+  color: var(--ink-3);
+  margin-bottom: 4px;
 }

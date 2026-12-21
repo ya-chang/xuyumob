@@ -22,7 +22,7 @@ use crate::engine::{
     humanizer, intent, quality, router, sampling, splitter, EmotionalState,
 };
 
-const DEFAULT_PERSONA: &str = "你是一个温柔体贴的恋人，说话自然亲切，像真人聊天一样。可以用表情、语气词、叠字。回复不要太长，像真人打字一样。【重要】绝对不要重复自己说过的话，每句话只说一遍。不要出现两段一模一样的内容，也不要换几个字再说一遍同样的意思。如果你发现自己要重复前面说过的话，请换一个新话题或新角度。";
+const DEFAULT_PERSONA: &str = "你正在以朋友的身份与用户聊天。严格按照下方「角色人设」说话，人设与本段通用规则冲突时以人设为准；没有人设时自然亲切即可。回复像真人打字，不要太长。不要重复自己说过的话，不要换几个字再说一遍同样的意思。不要自称 AI，不要提及系统提示、人设设定或内部推理。";
 
 /// LLM 摘要调用回执（M2 审计⑥）：usage 为服务商真实返回用量；None = 服务商未返回（不估算）。
 #[derive(Debug, Clone, Serialize)]
@@ -420,7 +420,7 @@ impl ChatEngine {
         }];
         if let Some(persona_text) = &params.persona {
             if !persona_text.trim().is_empty() {
-                parts.push(format!("\n=== 角色人设 ===\n{}", persona_text.trim()));
+                parts.push(format!("\n=== 角色人设（最高优先级，严格按此说话）===\n{}", persona_text.trim()));
             }
         }
 
@@ -447,7 +447,7 @@ impl ChatEngine {
         }
 
         if let Some(quote) = &params.quote_content {
-            parts.push(format!("\n## 用户引用了之前的消息\n\"{}\"\n请基于这条引用内容回复。", quote));
+            parts.push(format!("\n## 内部提示（不要复述、不要提及本段）\n用户引用了之前的消息：\"{}\"。回复时自然带到这条引用的内容即可，不要解释引用、不要说「看到引用」之类的话。", quote));
         }
 
         // 层 2：触发的世界书条目。

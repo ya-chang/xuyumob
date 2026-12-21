@@ -107,10 +107,10 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
         <FoldSection title="聊天细节" testId="p14-fold-chat">
         <div className="detail-actions detail-actions--switches">
           <label className="switch-row" data-testid="p14-show-thinking">
-            <span>显示思考过程<small>默认开、折叠一行；关闭只隐藏展示</small></span>
+            <span>显示模型思考<small>默认关；模型内部推理，非朋友发言，开启后折叠一行</small></span>
             <input
               type="checkbox"
-              checked={toggle(SETTING_KEYS.showThinking, true)}
+              checked={toggle(SETTING_KEYS.showThinking, false)}
               onChange={(e) => set(SETTING_KEYS.showThinking, e.target.checked ? "1" : "0")}
             />
           </label>

@@ -377,9 +377,9 @@ const MessageBubble = memo(function MessageBubble({
               onClick={() => setThinkOpen((v) => !v)}
             >
               <Icon name={thinkOpen ? "chevron-down" : "chevron-right"} size={14} />
-              思考过程
+              模型思考（非朋友发言）
             </button>
-            {thinkOpen ? <p className="msg-thinking__body">{bubble.thinking}</p> : null}
+            {thinkOpen ? <p className="msg-thinking__body"><span className="msg-thinking__note">以下为模型内部推理，不是朋友说的话</span>{bubble.thinking}</p> : null}
           </div>
         ) : null}
         {row.contentType === "emoji" ? (
@@ -425,7 +425,7 @@ const MessageBubble = memo(function MessageBubble({
               ) : null}
             </>
           ) : null}
-          {!mine && isGroupLast && row.usageTotal == null && row.usageSource == null && row.status === "done" ? (
+          {!mine && isGroupLast && showUsage && row.usageTotal == null && row.usageSource == null && row.status === "done" ? (
             <span className="msg-usage-missing">服务商未返回用量</span>
           ) : null}
           {/* M5 修复轮 P1-14：真实解析的缓存命中量展示（服务商未返回则不显示，不估算） */}
@@ -650,6 +650,10 @@ export function ChatPage({
   initRef.current = init;
   const [nearBottom, setNearBottom] = useState(true);
   const nearBottomRef = useRef(true);
+  // 1.0.3 滚动锚定：pinned=贴底跟随（新消息/流式/键盘弹起自动滚底）；
+  // 用户手动上滑离底 >120px 解除，点回到底部/自己发送重新贴底。
+  const pinnedRef = useRef(true);
+  const programmaticScrollUntilRef = useRef(0);
   const scrollRef = useRef<HTMLDivElement | null>(null);
   const draftTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   // M5 修复轮 P1-34：load 代次 / 流片去重 / 乐观气泡 id（竞态治理）。
@@ -793,14 +797,24 @@ export function ChatPage({
 
   const scrollToBottom = useCallback((smooth = false) => {
     const el = scrollRef.current;
-    if (!el) return;
-    if (typeof el.scrollTo === "function") {
-      el.scrollTo({ top: el.scrollHeight, behavior: smooth && !prefersReducedMotion() ? "smooth" : "auto" });
-    } else {
-      el.scrollTop = el.scrollHeight; // jsdom 等无滚动实现的环境
-    }
-    setNearBottom(true);
+    pinnedRef.current = true;
     nearBottomRef.current = true;
+    setNearBottom(true);
+    if (!el) return;
+    // 双 rAF：等新气泡真正进 DOM、布局完成后再量 scrollHeight
+    // （旧实现发送时同步滚，量的是旧高度，列表往上走不锚底）。
+    programmaticScrollUntilRef.current = Date.now() + 600;
+    requestAnimationFrame(() => {
+      requestAnimationFrame(() => {
+        const node = scrollRef.current;
+        if (!node) return;
+        if (typeof node.scrollTo === "function") {
+          node.scrollTo({ top: node.scrollHeight, behavior: smooth && !prefersReducedMotion() ? "smooth" : "auto" });
+        } else {
+          node.scrollTop = node.scrollHeight;
+        }
+      });
+    });
   }, []);
 
   const load = useCallback(async () => {
@@ -1109,12 +1123,27 @@ export function ChatPage({
     const near = distance < 100;
     setNearBottom(near);
     nearBottomRef.current = near;
+    // 程序滚动（平滑动画途中 distance 暂大）不解除贴底；用户手动上滑才解除
+    if (Date.now() > programmaticScrollUntilRef.current) {
+      pinnedRef.current = distance < 120;
+    }
   };
 
+  // 贴底跟随：新消息落库/流式增量/思考行变化时滚底；用户上滑看历史不拉回
   useEffect(() => {
-    if (nearBottom && (streamBubbles.length > 0 || busy)) scrollToBottom();
+    if (pinnedRef.current) scrollToBottom(false);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [streamBubbles, busy]);
+  }, [bubbles.length, streamBubbles, streamReasoning, busy]);
+
+  // 键盘弹起/收起（visualViewport 变化）时贴底保持最新消息可见
+  useEffect(() => {
+    const vv = window.visualViewport;
+    if (!vv) return;
+    const onResize = () => { if (pinnedRef.current) scrollToBottom(false); };
+    vv.addEventListener("resize", onResize);
+    return () => vv.removeEventListener("resize", onResize);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   // P14（M4 审计① P1）：「分条回复节奏」消费——按 pace 间隔逐条呈现分条。
   useEffect(() => {
@@ -1777,10 +1806,11 @@ export function ChatPage({
             {contextEstimate.used == null
               ? "发送后显示"
               : contextEstimate.window
-                ? `${formatTokens(contextEstimate.used)} / ${formatTokens(contextEstimate.window)} · ${Math.min(
-                    100,
-                    Math.round((contextEstimate.used / contextEstimate.window) * 100),
-                  )}%`
+                ? `${formatTokens(contextEstimate.used)} / ${formatTokens(contextEstimate.window)} · ${
+                    contextEstimate.used / contextEstimate.window < 0.01
+                      ? "<1"
+                      : Math.min(100, Math.round((contextEstimate.used / contextEstimate.window) * 100))
+                  }%`
                 : `${formatTokens(contextEstimate.used)} Token / 窗口未知`}
           </span>
         </span>

@@ -2398,6 +2398,11 @@ mod tests {
         assert!(p.persona_prompt.contains("示例对话"), "{}", p.persona_prompt);
         assert!(p.persona_prompt.contains("晚安呀"), "{}", p.persona_prompt);
         let s = parse_persona(r#"{"mode":"structured","fields":{"personality":"温柔"},"examples":"示例：好呀"}"#);
+        // 1.0.3 证据链：结构化五字段全部进 persona_prompt（最终进 system 人设段）
+        let full = parse_persona(r#"{"mode":"structured","fields":{"personality":"毒舌","background":"退役剑客","speaking":"短句","relation":"损友","bottomLine":"不提往事"}}"#);
+        for kw in ["毒舌", "退役剑客", "短句", "损友", "不提往事"] {
+            assert!(full.persona_prompt.contains(kw), "人设字段 {kw} 必须进 prompt: {}", full.persona_prompt);
+        }
         assert!(s.persona_prompt.contains("示例对话") && s.persona_prompt.contains("好呀"));
     }
 

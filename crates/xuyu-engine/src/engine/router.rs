@@ -180,6 +180,59 @@ fn parse_sse_line(line: &str) -> (Option<String>, Option<String>, bool, Option<T
     (content, reasoning, false, usage)
 }
 
+
+/// 1.0.3：部分中转站把思考以 <think>…</think> 内联进 content（无 reasoning_content），
+/// 必须剥离进 Reasoning 通道，绝不混排进朋友正文。流式跨 chunk 用状态机。
+#[derive(Default)]
+struct ThinkSplitter {
+    in_think: bool,
+    pending: String,
+}
+impl ThinkSplitter {
+    fn feed(&mut self, text: &str) -> (String, String) {
+        self.pending.push_str(text);
+        let mut content = String::new();
+        let mut reasoning = String::new();
+        loop {
+            if self.in_think {
+                if let Some(i) = self.pending.find("</think>") {
+                    reasoning.push_str(&self.pending[..i]);
+                    self.pending.drain(..i + 8);
+                    self.in_think = false;
+                } else {
+                    let keep = self.pending.len().saturating_sub(7);
+                    let cut = (0..=keep).rev().find(|&i| self.pending.is_char_boundary(i)).unwrap_or(0);
+                    reasoning.push_str(&self.pending[..cut]);
+                    self.pending.drain(..cut);
+                    break;
+                }
+            } else if let Some(i) = self.pending.find("<think>") {
+                content.push_str(&self.pending[..i]);
+                self.pending.drain(..i + 7);
+                self.in_think = true;
+            } else {
+                let keep = self.pending.len().saturating_sub(6);
+                let cut = (0..=keep).rev().find(|&i| self.pending.is_char_boundary(i)).unwrap_or(0);
+                content.push_str(&self.pending[..cut]);
+                self.pending.drain(..cut);
+                break;
+            }
+        }
+        (content, reasoning)
+    }
+    fn finish(&mut self) -> (String, String) {
+        let rest = std::mem::take(&mut self.pending);
+        if self.in_think { (String::new(), rest) } else { (rest, String::new()) }
+    }
+}
+
+fn strip_think(text: &str) -> String {
+    let mut sp = ThinkSplitter::default();
+    let (a, _) = sp.feed(text);
+    let (b, _) = sp.finish();
+    format!("{a}{b}").trim().to_string()
+}
+
 /// 流式调用：每解析出一个增量就通过 tx 推送（正文与思考过程分开），
 /// 返回完整正文与 token 用量。
 /// 用量只认服务商在流里真实回传的 usage（M2 审计③：请求带 stream_options.include_usage，
@@ -233,6 +286,7 @@ pub async fn chat_stream(
     let mut stream = response.bytes_stream();
     let mut buffer = String::new();
     let mut full_content = String::new();
+    let mut think_splitter = ThinkSplitter::default();
     let mut usage: Option<TokenUsage> = None;
     let mut done = false;
 
@@ -261,8 +315,12 @@ pub async fn chat_stream(
                 let _ = tx.send(ModelDelta::Reasoning(reasoning));
             }
             if let Some(delta) = delta {
-                full_content.push_str(&delta);
-                let _ = tx.send(ModelDelta::Content(delta));
+                let (content, reasoning) = think_splitter.feed(&delta);
+                if !reasoning.is_empty() { let _ = tx.send(ModelDelta::Reasoning(reasoning)); }
+                if !content.is_empty() {
+                    full_content.push_str(&content);
+                    let _ = tx.send(ModelDelta::Content(content));
+                }
             }
         }
     }
@@ -278,11 +336,23 @@ pub async fn chat_stream(
             let _ = tx.send(ModelDelta::Reasoning(reasoning));
         }
         if let Some(delta) = delta {
-            full_content.push_str(&delta);
-            let _ = tx.send(ModelDelta::Content(delta));
+            let (content, reasoning) = think_splitter.feed(&delta);
+            if !reasoning.is_empty() { let _ = tx.send(ModelDelta::Reasoning(reasoning)); }
+            if !content.is_empty() {
+                full_content.push_str(&content);
+                let _ = tx.send(ModelDelta::Content(content));
+            }
         }
     }
 
+    {
+        let (content, reasoning) = think_splitter.finish();
+        if !reasoning.is_empty() { let _ = tx.send(ModelDelta::Reasoning(reasoning)); }
+        if !content.is_empty() {
+            full_content.push_str(&content);
+            let _ = tx.send(ModelDelta::Content(content));
+        }
+    }
     // 2.2.13：模型返回空正文不再静默替换为随机兜底——直接报错让前端提示
     // 「可能触发内容审核 / 额度不足」，用户能知道发生了什么并重试。
     if full_content.is_empty() {
@@ -326,6 +396,7 @@ pub async fn chat(request: &ChatRequest) -> Result<(String, Option<TokenUsage>),
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
+    let content = strip_think(&content);
     if content.is_empty() {
         return Err("模型返回为空（可能触发内容审核、额度不足，或该模型不支持当前接口）".to_string());
     }
@@ -352,6 +423,18 @@ mod tests {
                 presence_penalty: 0.0,
             },
         }
+    }
+
+    #[test]
+    fn think_tags_split_from_content_across_chunks() {
+        let mut sp = ThinkSplitter::default();
+        let (c1, r1) = sp.feed("<thi");
+        let (c2, r2) = sp.feed("nk>内部推理</thi");
+        let (c3, r3) = sp.feed("nk>你好呀");
+        let (c4, r4) = sp.finish();
+        assert_eq!(format!("{c1}{c2}{c3}{c4}"), "你好呀");
+        assert_eq!(format!("{r1}{r2}{r3}{r4}"), "内部推理");
+        assert_eq!(strip_think("<think>想</think>正文"), "正文");
     }
 
     #[test]
