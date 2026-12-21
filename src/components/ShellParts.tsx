@@ -22,7 +22,10 @@ export function PageHeader({ title, onBack, right, children, testId }: PageHeade
           </button>
         ) : null}
         <h1 className="page-header__title">{title}</h1>
-        <div className="page-header__right">{right}</div>
+        {/* M8 插件挂点：顶栏动作区（PLUGIN_SLOT_IDS 注册表同源） */}
+        <div className="page-header__right" data-plugin-slot="topbar-actions">
+          {right}
+        </div>
       </div>
       {children ? <div className="page-header__extra">{children}</div> : null}
     </header>

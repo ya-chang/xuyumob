@@ -188,6 +188,44 @@ export function applyTheme(cfg: ThemeConfig): void {
   void systemSetAppearance(isDarkNow(cfg)).catch(() => undefined);
 }
 
+/* —— M8 双层扩展（06 Demo 插件扩展位规格栏）——
+ * 层叠优先级（自低到高）：原版 tokens < 主题包 cssVars < 用户手调（同 cssVars 层，applyTheme 覆盖写）
+ * < 按朋友聊天背景 < 自定义 CSS（最高层，独立 style 元素，可一键恢复）。
+ * 插件 UI 挂点注册表：Demo 12 slot 中前端存在真实宿主的 5 个先落点，其余 7 个留 M9（诚实标注）。
+ */
+export const PLUGIN_SLOT_IDS = [
+  "topbar-actions",
+  "chat-ctxbar-extra",
+  "chat-composer-tools",
+  "chat-emoji-tabs",
+  "me-entry-grid",
+] as const;
+
+export type PluginSlotId = (typeof PLUGIN_SLOT_IDS)[number];
+
+const CUSTOM_CSS_STYLE_ID = "xuyu-custom-css";
+export const CUSTOM_CSS_SETTING_KEY = "theme.customCss";
+
+/** 应用自定义 CSS 层（最高优先级；来自 P10 外观页文本域，经后端 settingGet 传入）。 */
+export function applyCustomCss(css: string | null | undefined): void {
+  let el = document.getElementById(CUSTOM_CSS_STYLE_ID) as HTMLStyleElement | null;
+  if (!css || !css.trim()) {
+    el?.remove();
+    return;
+  }
+  if (!el) {
+    el = document.createElement("style");
+    el.id = CUSTOM_CSS_STYLE_ID;
+    document.head.appendChild(el);
+  }
+  el.textContent = css;
+}
+
+/** 一键恢复：清自定义 CSS 层（主题包/手调层由 resetTheme 负责）。 */
+export function resetCustomCss(): void {
+  document.getElementById(CUSTOM_CSS_STYLE_ID)?.remove();
+}
+
 /** 每位朋友单独的聊天背景（P06 聊天背景行与此同源，M3 审计⑫）。
  *  返回原始值（bgfile:<path> 或旧 data URL）；渲染用 chatBgCss() 转 URL。 */
 export function chatBgFor(friendId: string | null | undefined): string | null {

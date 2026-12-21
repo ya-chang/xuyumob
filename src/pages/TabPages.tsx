@@ -1339,6 +1339,7 @@ const ME_ENTRIES: ReadonlyArray<{
   { path: "/model-service", pageId: "P12", title: "模型服务", icon: "server" },
   { path: "/backup", pageId: "P13", title: "数据备份", icon: "database", badge: "" },
   { path: "/settings", pageId: "P14", title: "设置", icon: "settings" },
+  { path: "/tokenspec", pageId: "P16", title: "设计规格", icon: "palette" },
   { path: "/about", pageId: "P15", title: "关于", icon: "info" },
 ];
 
@@ -1429,7 +1430,7 @@ function MeTab() {
           <Icon name="chevron-right" size={18} className="entry-row__chevron" />
         </button>
 
-        <div className="entry-grid" data-testid="me-entry-grid">
+        <div className="entry-grid" data-testid="me-entry-grid" data-plugin-slot="me-entry-grid">
           {ME_ENTRIES.map((e) => (
             <button
               type="button"

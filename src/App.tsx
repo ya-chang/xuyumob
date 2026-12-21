@@ -2,8 +2,9 @@ import { useEffect, useState } from "react";
 import { TabBar } from "./components/TabBar";
 import { useKeyboardWatcher } from "./hooks/useKeyboardWatcher";
 import { api, backupApi } from "./lib/api";
-import { TABS, useNav } from "./lib/router";
-import { applyTheme, loadTheme, saveTheme } from "./lib/theme";
+import { HOME_PATH, TABS, navigate, useNav } from "./lib/router";
+import { applyCustomCss, applyTheme, loadTheme, saveTheme } from "./lib/theme";
+import { onboardingDone } from "./pages/OnboardingPage";
 import { SecondaryPage } from "./pages/SecondaryPage";
 import { TAB_CONTENT } from "./pages/TabPages";
 
@@ -20,9 +21,23 @@ export default function App() {
     }
   }, [route]);
 
+  // M8：首次启动引导（Demo onboarding 屏）——未完成过引导且落在首页时直达引导页
+  useEffect(() => {
+    if (route.kind === "tab" && route.tab === "messages" && window.location.pathname === HOME_PATH && !onboardingDone()) {
+      navigate("/onboarding");
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
+
   useEffect(() => {
     // P10：冷启动恢复主题（设计变量即时生效、持久化不丢）
     applyTheme(loadTheme());
+
+    // M8 双层扩展：启动恢复自定义 CSS 层（最高优先级层，设置来源 theme.customCss）
+    void api
+      .settingGet("theme.customCss")
+      .then((css) => applyCustomCss(css))
+      .catch(() => undefined);
 
 // M5 修复轮 P1-33：主题进备份——settings 表为备份载体；重装/备份恢复后
 // localStorage 为空时从 settings 回填主题（旧主题只存 localStorage，恢复即丢）。

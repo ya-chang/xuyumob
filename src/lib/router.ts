@@ -41,6 +41,9 @@ export const SECONDARY_ROUTES: readonly SecondaryDef[] = [
   { path: "/backup", pageId: "P13", title: "数据备份", parentTab: "me" },
   { path: "/settings", pageId: "P14", title: "设置", parentTab: "me" },
   { path: "/about", pageId: "P15", title: "关于", parentTab: "me" },
+  // M8 新增（Demo 第 18 屏）：设计规格展示页 / 首次启动引导
+  { path: "/tokenspec", pageId: "P16", title: "设计规格", parentTab: "me" },
+  { path: "/onboarding", pageId: "P00", title: "新手引导", parentTab: "me" },
 ] as const;
 
 export type Route =

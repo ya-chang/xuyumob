@@ -201,3 +201,36 @@
 @media (prefers-reduced-motion: reduce) {
   :root { --dur-fast: 1ms; --dur: 1ms; --dur-slow: 1ms; }
 }
+
+/* —— M8 迁移别名：M7 语义变量 → Demo Token（forms/social 旧样式平滑过渡层） —— */
+:root {
+  --color-on-accent: var(--on-accent);
+  --color-accent-soft: var(--accent-soft);
+  --color-danger-soft: var(--danger-soft);
+  --color-danger-bg: var(--danger-soft);
+  --color-danger-text: var(--danger);
+  --color-success: var(--ok);
+  --color-warning-bg: var(--warning-soft);
+  --color-warning-text: var(--warning);
+  --color-skeleton: var(--surface-3);
+  --color-skeleton-soft: var(--surface-2);
+  --color-tab-inactive: var(--text-3);
+  --color-tab-active: var(--accent);
+  --color-tabbar-bg: var(--glass);
+  --color-border-strong: var(--hairline-strong);
+  --color-text-secondary: var(--text-2);
+  --color-overlay: var(--mask);
+  --color-scrim: var(--mask);
+  --color-scrim-btn: rgba(0, 0, 0, 0.55);
+  --font-weight-medium: 500;
+  --font-weight-semibold: 600;
+  --font-weight-bold: 700;
+  --line-height-base: 1.5;
+  --ease-standard: var(--ease);
+  --radius-smooth: var(--radius-lg);
+  --radius-tabbar: 0px;
+  --shadow-control: 0 1px 4px rgba(0, 0, 0, 0.05);
+  --shadow-bubble: none;
+  --touch-key: 48px;
+  --dur-base: var(--dur);
+}

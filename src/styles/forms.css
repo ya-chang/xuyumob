@@ -1,4 +1,4 @@
-MISS: .segmented--sub MISS: .segmented__item--active MISS: .segmented__item MISS: .switch-row > span MISS: .state-card__hint MISS: .friend-row__avatar--placeholder MISS: .friend-row__avatar MISS: .friend-row:active MISS: .status-dot--idle MISS: .status-dot--fail MISS: .status-dot--ok /* M1 表单 / 列表 / 弹层组件样式（全部走 tokens.css CSS 变量，原版单主题）。 */
+/* M1 表单 / 列表 / 弹层组件样式（全部走 tokens.css CSS 变量，原版单主题）。 */
 
 /* ---- 按钮 ---- */
 .primary-button {

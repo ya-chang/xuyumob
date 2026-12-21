@@ -937,3 +937,129 @@ textarea.text-input {
   border-radius: var(--radius-pill);
   background: var(--danger);
 }
+
+/* —— M8 新屏：设计规格 / 新手引导 / 插件挂点 —— */
+.spec-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  padding: var(--space-2) var(--space-4);
+  min-height: 44px;
+  border-bottom: 0.5px solid var(--hairline);
+}
+
+.spec-row:last-child {
+  border-bottom: none;
+}
+
+.spec-row__swatch {
+  width: 24px;
+  height: 24px;
+  border-radius: var(--radius-xs);
+  border: 1px solid var(--hairline);
+  flex-shrink: 0;
+}
+
+.spec-row__swatch--bar {
+  height: var(--space-3);
+}
+
+.spec-row__name {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: var(--font-sm);
+  color: var(--text-2);
+  flex-shrink: 0;
+}
+
+.spec-row__use {
+  margin-left: auto;
+  font-size: var(--font-xs);
+  color: var(--text-3);
+  text-align: right;
+}
+
+.spec-row__font {
+  color: var(--text);
+  flex-shrink: 0;
+  min-width: 48px;
+}
+
+.layer-bar {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-1);
+  margin: 0 var(--page-pad);
+}
+
+.layer-bar__cell {
+  padding: var(--space-2) var(--space-3);
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  font-size: var(--font-sm);
+  color: var(--text-2);
+}
+
+.layer-bar__cell[data-level="4"] {
+  background: var(--accent-soft);
+  color: var(--accent);
+  font-weight: 600;
+}
+
+.onboarding {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  padding: var(--space-8) var(--page-pad) calc(var(--space-6) + var(--safe-bottom));
+  background: var(--bg);
+}
+
+.onboarding__body {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--space-3);
+  text-align: center;
+}
+
+.onboarding__title {
+  margin: 0;
+  font-size: var(--font-title);
+  font-weight: 700;
+  color: var(--text);
+}
+
+.onboarding__line {
+  margin: 0;
+  font-size: var(--font-base);
+  color: var(--text-2);
+  max-width: 300px;
+}
+
+.onboarding__dots {
+  display: flex;
+  gap: var(--space-2);
+  margin-top: var(--space-4);
+}
+
+.onboarding__dot {
+  width: 8px;
+  height: 8px;
+  border-radius: var(--radius-pill);
+  background: var(--surface-3);
+}
+
+.onboarding__dot--on {
+  background: var(--accent);
+  width: 20px;
+}
+
+.onboarding__actions {
+  display: flex;
+  gap: var(--space-2);
+}
+
+.onboarding__actions > * {
+  flex: 1;
+}

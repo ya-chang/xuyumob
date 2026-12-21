@@ -10,9 +10,11 @@ import { FriendEditPage } from "./FriendEditPage";
 import { MeEditPage } from "./MeEditPage";
 import { MomentDetailPage, MomentListPage, MomentPublishPage } from "./MomentPages";
 import { NewFriendPage } from "./NewFriendPage";
+import { OnboardingPage } from "./OnboardingPage";
 import { PluginCenterPage } from "./PluginCenterPage";
 import { ProviderPage } from "./ProviderPage";
 import { SettingsPage } from "./SettingsPage";
+import { TokenspecPage } from "./TokenspecPage";
 
 type SecondaryRoute = Extract<Route, { kind: "secondary" }>;
 
@@ -67,6 +69,12 @@ export function SecondaryPage({ route }: SecondaryPageProps) {
   }
   if (route.pageId === "P15") {
     return <AboutPage parentTab={route.parentTab} />;
+  }
+  if (route.pageId === "P16") {
+    return <TokenspecPage />;
+  }
+  if (route.pageId === "P00") {
+    return <OnboardingPage />;
   }
   return (
     <section
