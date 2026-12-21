@@ -1,8 +1,16 @@
-# 絮语 Xuyu · 安卓移动端
+<p align="center"><img src="assets/app-icon.png" width="120" alt="絮语 Xuyu 图标"></p>
 
-本地优先的 AI 朋友通讯社交 App 的安卓端，Tauri 2 壳 + React 19 移动壳 + 共用 Rust 引擎 crate（`crates/xuyu-engine`，SQLite 数据层与 Keystore 抽象）。
+# 絮语 Xuyu · 移动端
 
-> 当前版本 **1.0.0**（versionCode `1000007`，以 `version.json` 为准）。M0~M5 全部交付、M5 修复轮（四轮审计 P0/P1 全量修复）已完成，当前为 **M6 UI 重做轮**：抽屉/表单根因修复、一屏三页与逐页 UI 重做、无障碍 P1 补齐、发布门禁补漏。桌面端仓库独立，本仓库零桌面代码。
+![version](https://img.shields.io/badge/version-1.0.1-blue) ![platform](https://img.shields.io/badge/Android-10%2B-green) ![license](https://img.shields.io/badge/license-see%20LICENSE-lightgrey)
+
+**絮语**是本地优先的 AI 陪伴通讯应用：消息 / 通讯录 / 动态 / 我的社交壳里，对方是你自己设定人设的 AI 朋友。支持角色卡、世界书、记忆系统、提示词包与插件，BYOK 自带 API Key，数据本地化，无账号无云。
+
+关键词：AI陪伴 · 角色卡 · 世界书 · 本地优先 · BYOK · 酒馆变体 · 虚拟社交
+
+下载：[GitHub Releases](https://github.com/ya-chang/xuyumob/releases) · 桌面端与官网：[xuyu.lxi.be](https://xuyu.lxi.be)
+
+> 当前版本 **1.0.1**（versionCode `1000011`，以 `version.json` 为准）。每版发布必须改版本号并 git 提交留痕，防回退找不到版本。
 
 ## 目录结构
 
