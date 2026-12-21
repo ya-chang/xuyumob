@@ -31,6 +31,9 @@ pub struct SamplingInput {
     pub presence_penalty: Option<f64>,
     pub frequency_penalty: Option<f64>,
     pub max_reply_tokens: Option<i64>,
+    /// M9⑪：携带对话轮数（一问一答=1 轮）；None=默认 15 条消息窗口。
+    #[serde(default)]
+    pub carry_turns: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -59,6 +62,15 @@ pub struct PersonaInput {
 pub struct ScheduleInput {
     pub start: String,
     pub end: String,
+    /// M9②：作息总开关（默认开）。关 = 无作息恒在线，休息拦截与困倦注入随之失效。
+    #[serde(default = "default_true")]
+    pub enabled: bool,
+    /// M9②：休息时回复："normal"（正常回）| "sleepy"（困倦简短）| "offline"（不回，后端拦截）。
+    #[serde(default)]
+    pub rest_reply: String,
+    /// M9②：拍一拍后缀（空 = 只显示名字）。
+    #[serde(default)]
+    pub pat_suffix: String,
 }
 
 impl Default for ScheduleInput {
@@ -66,6 +78,9 @@ impl Default for ScheduleInput {
         Self {
             start: "08:00".to_string(),
             end: "22:00".to_string(),
+            enabled: true,
+            rest_reply: "normal".to_string(),
+            pat_suffix: String::new(),
         }
     }
 }

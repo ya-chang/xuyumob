@@ -44,7 +44,7 @@ pub fn plugin_uninstall(state: State<'_, AppState>, id: String) -> Result<(), St
 #[tauri::command]
 pub fn plugin_list(state: State<'_, AppState>) -> Result<Vec<InstalledPlugin>, String> {
     let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
-    xuyu_engine::plugin::list_installed(db.conn()).map_err(|e| e.to_string())
+    xuyu_engine::plugin::list_installed(db.conn(), &root_of(&state)).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

@@ -103,6 +103,11 @@ const TABLES: &[&str] = &[
     "providers",
     "plugins",
     "settings",
+    // M9：提示词包/分组实体/动态互动随备份往返（⑥⑦⑧）。
+    "prompt_packs",
+    "friend_groups",
+    "moment_comments",
+    "moment_likes",
 ];
 
 /// 分项勾选 → 表集合。providers/settings/moments 行恒随备份（O4B 服务商配置可随）。
@@ -889,4 +894,561 @@ pub fn auto_backup(
         }
     }
     Ok(Some(path.to_string_lossy().to_string()))
+}
+
+// ---------------------------------------------------------------------------
+// M9⑩ 备份加密（exportZip 密码参数；加密导出/解密导入）
+//   格式：magic "XUYUENC1" + salt(16) + nonce(12) + AES-256-GCM 密文。
+//   KDF：迭代 SHA-256（10 万轮，salt 混入）——本 crate 零新依赖（sha2/aes-gcm 已有）。
+//   API Key 永不进包的口径不变：加密只保护包体，providers.key_ref 仍在导出前剔除。
+// ---------------------------------------------------------------------------
+
+const ENC_MAGIC: &[u8] = b"XUYUENC1";
+const ENC_KDF_ROUNDS: u32 = 100_000;
+
+fn derive_key(password: &str, salt: &[u8]) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let mut acc = Sha256::new();
+    acc.update(salt);
+    acc.update(password.as_bytes());
+    let mut key = acc.finalize();
+    for _ in 0..ENC_KDF_ROUNDS {
+        let mut h = Sha256::new();
+        h.update(key);
+        h.update(password.as_bytes());
+        key = h.finalize();
+    }
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&key);
+    out
+}
+
+/// 密码加密整包字节。
+/// M9⑩：预览（支持加密包，password 可空）。
+pub fn preview_backup_with_password(
+    bytes: &[u8],
+    password: Option<&str>,
+) -> Result<BackupPreview, EngineError> {
+    let plain = open_pack_with_password(bytes, password)?;
+    preview_backup(&plain)
+}
+
+/// M9⑩：导入（支持加密包，password 可空）。
+pub fn import_backup_with_password(
+    conn: &rusqlite::Connection,
+    data_dir: &Path,
+    bytes: &[u8],
+    password: Option<&str>,
+    mode: ImportMode,
+    app_version: &str,
+) -> Result<ImportReport, EngineError> {
+    let plain = open_pack_with_password(bytes, password)?;
+    import_backup(conn, data_dir, &plain, mode, app_version)
+}
+
+/// 加密容器解密入口：未加密原样返回；加密包缺密码/密码错均明确报错。
+pub fn open_pack_with_password(
+    blob: &[u8],
+    password: Option<&str>,
+) -> Result<Vec<u8>, EngineError> {
+    if !is_encrypted(blob) {
+        return Ok(blob.to_vec());
+    }
+    let pwd = password.map(str::trim).filter(|p| !p.is_empty())
+        .ok_or_else(|| err("这是加密备份包，需要密码才能导入"))?;
+    decrypt_blob(blob, pwd)
+}
+pub fn encrypt_blob(plain: &[u8], password: &str) -> Result<Vec<u8>, EngineError> {
+    use aes_gcm::aead::{Aead, KeyInit};
+    use aes_gcm::{Aes256Gcm, Nonce};
+    use rand::RngCore;
+    if password.trim().is_empty() {
+        return Err(err("加密密码不能为空"));
+    }
+    let mut salt = [0u8; 16];
+    let mut nonce_bytes = [0u8; 12];
+    rand::rngs::OsRng.fill_bytes(&mut salt);
+    rand::rngs::OsRng.fill_bytes(&mut nonce_bytes);
+    let key = derive_key(password, &salt);
+    let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| err(e.to_string()))?;
+    let ct = cipher
+        .encrypt(Nonce::from_slice(&nonce_bytes), plain)
+        .map_err(|_| err("备份加密失败"))?;
+    let mut out = Vec::with_capacity(ENC_MAGIC.len() + 16 + 12 + ct.len());
+    out.extend_from_slice(ENC_MAGIC);
+    out.extend_from_slice(&salt);
+    out.extend_from_slice(&nonce_bytes);
+    out.extend_from_slice(&ct);
+    Ok(out)
+}
+
+/// 是否为加密包（magic 判定）。
+pub fn is_encrypted(blob: &[u8]) -> bool {
+    blob.starts_with(ENC_MAGIC)
+}
+
+/// 解密整包字节；密码错/损坏均报错（不猜、不降级）。
+pub fn decrypt_blob(blob: &[u8], password: &str) -> Result<Vec<u8>, EngineError> {
+    use aes_gcm::aead::{Aead, KeyInit};
+    use aes_gcm::{Aes256Gcm, Nonce};
+    if !is_encrypted(blob) {
+        return Err(err("不是加密备份包"));
+    }
+    let body = &blob[ENC_MAGIC.len()..];
+    if body.len() < 16 + 12 + 16 {
+        return Err(err("加密备份包已损坏（长度不足）"));
+    }
+    let (salt, rest) = body.split_at(16);
+    let (nonce_bytes, ct) = rest.split_at(12);
+    let key = derive_key(password, salt);
+    let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| err(e.to_string()))?;
+    cipher
+        .decrypt(Nonce::from_slice(nonce_bytes), ct)
+        .map_err(|_| err("解密失败：密码错误或备份已损坏"))
+}
+
+/// 导入/预览统一入口：加密包先解密（缺密码明确报错），明文包直通。
+fn open_pack(blob: &[u8], password: Option<&str>) -> Result<Vec<u8>, EngineError> {
+    if is_encrypted(blob) {
+        let pwd = password
+            .map(str::trim)
+            .filter(|p| !p.is_empty())
+            .ok_or_else(|| err("该备份包已加密，请输入密码后再导入"))?;
+        decrypt_blob(blob, pwd)
+    } else {
+        Ok(blob.to_vec())
+    }
+}
+
+// ---------------------------------------------------------------------------
+// M9⑩ 单朋友数据包（.xuyu）：预计大小 / 导出（可密码加密、可纯 JSON）/ 预览 / 导入恢复
+//   范围可选：人设与设置 / 聊天记录 / 记忆 / 他的动态。
+//   永不含 API Key（不导出 providers；friends 无密钥字段）。
+// ---------------------------------------------------------------------------
+
+pub const FRIEND_PACK_FORMAT: &str = "xuyu-friend-pack";
+pub const FRIEND_PACK_FORMAT_VERSION: i64 = 1;
+
+/// 单朋友导出范围（camelCase 进出前端）。
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FriendPackSections {
+    pub persona: bool,
+    pub chat: bool,
+    pub memories: bool,
+    pub moments: bool,
+}
+
+impl Default for FriendPackSections {
+    fn default() -> Self {
+        Self {
+            persona: true,
+            chat: true,
+            memories: true,
+            moments: true,
+        }
+    }
+}
+
+/// 分项 → 该朋友相关的表（不含 providers/settings：Key 与全局配置不进单朋友包）。
+fn friend_pack_tables(sections: &FriendPackSections) -> Vec<&'static str> {
+    let mut out = Vec::new();
+    if sections.persona {
+        out.extend(["friends", "lorebook_entries", "lorebook_triggers"]);
+    }
+    if sections.chat {
+        out.extend(["conversations", "messages"]);
+    }
+    if sections.memories {
+        out.extend(["memories", "summaries", "memory_raw"]);
+    }
+    if sections.moments {
+        out.push("moments");
+    }
+    out
+}
+
+/// 表级 friend_id 过滤导出（friends 表按 id 过滤）。
+fn dump_rows_for_friend(
+    conn: &rusqlite::Connection,
+    table: &str,
+    friend_id: &str,
+) -> Result<Vec<Value>, EngineError> {
+    if !TABLES.contains(&table) {
+        return Err(err(format!("不允许导出的表：{table}")));
+    }
+    let col = if table == "friends" { "id" } else { "friend_id" };
+    let mut stmt = conn
+        .prepare(&format!("SELECT * FROM {table} WHERE {col} = ?1"))
+        .map_err(|e| err(format!("导出查询失败 {table}: {e}")))?;
+    let cols: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+    let mut rows = stmt
+        .query([friend_id])
+        .map_err(|e| err(format!("导出查询失败 {table}: {e}")))?;
+    let mut out = Vec::new();
+    while let Some(row) = rows.next().map_err(|e| err(format!("导出行读取 {table}: {e}")))? {
+        let mut obj = serde_json::Map::new();
+        for (i, name) in cols.iter().enumerate() {
+            let value = match row.get_ref(i).map_err(|e| err(e.to_string()))? {
+                rusqlite::types::ValueRef::Null => Value::Null,
+                rusqlite::types::ValueRef::Integer(v) => json!(v),
+                rusqlite::types::ValueRef::Real(v) => json!(v),
+                rusqlite::types::ValueRef::Text(v) => {
+                    Value::String(String::from_utf8_lossy(v).to_string())
+                }
+                rusqlite::types::ValueRef::Blob(v) => Value::String(format!(
+                    "base64:{}",
+                    base64::engine::general_purpose::STANDARD.encode(v)
+                )),
+            };
+            obj.insert(name.clone(), value);
+        }
+        // 软删行不进包（与全量备份同口径）
+        if let Some(v) = obj.get("deleted_at") {
+            if !matches!(v, Value::Null) {
+                continue;
+            }
+        }
+        out.push(Value::Object(obj));
+    }
+    Ok(out)
+}
+
+fn friend_of(conn: &rusqlite::Connection, friend_id: &str) -> Result<String, EngineError> {
+    let name: Option<String> = conn
+        .query_row("SELECT name FROM friends WHERE id = ?1", [friend_id], |r| {
+            r.get::<_, String>(0)
+        })
+        .ok();
+    name.ok_or_else(|| err("朋友不存在"))
+}
+
+/// 单朋友包预览（导入前明示构成；加密包需密码）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FriendPackPreview {
+    pub format: String,
+    pub friend_name: String,
+    pub counts: BTreeMap<String, usize>,
+    pub image_files: usize,
+    pub created_at: i64,
+    pub app_version: String,
+    pub encrypted: bool,
+}
+
+/// 预计大小与构成（前端「文件名与预计大小实时算」）。
+pub fn friend_pack_estimate(
+    conn: &rusqlite::Connection,
+    data_dir: &Path,
+    friend_id: &str,
+    sections: &FriendPackSections,
+) -> Result<(usize, BTreeMap<String, usize>), EngineError> {
+    let _ = friend_of(conn, friend_id)?;
+    let mut counts = BTreeMap::new();
+    let mut size = 0usize;
+    for table in friend_pack_tables(sections) {
+        let rows = dump_rows_for_friend(conn, table, friend_id)?;
+        if !rows.is_empty() {
+            size += serde_json::to_vec(&rows).map(|b| b.len()).unwrap_or(0);
+            counts.insert(table.to_string(), rows.len());
+        }
+    }
+    // 动态图片随「他的动态」进包
+    let mut image_files = 0usize;
+    if sections.moments {
+        if let Ok(rows) = dump_rows_for_friend(conn, "moments", friend_id) {
+            for row in &rows {
+                if let Some(imgs) = row.get("images").and_then(|v| v.as_str()) {
+                    if let Ok(names) = serde_json::from_str::<Vec<String>>(imgs) {
+                        for name in names {
+                            let p = data_dir.join("moments").join(&name);
+                            if let Ok(md) = std::fs::metadata(&p) {
+                                image_files += 1;
+                                size += md.len() as usize;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok((size, counts))
+}
+
+/// 导出单朋友数据包。json_only=true 输出通用 JSON（不再导入），否则 .xuyu zip（可再导入）。
+/// 返回 (包字节, 文件名)。password 非空 → 整包 AES-GCM 加密。
+pub fn export_friend_pack(
+    conn: &rusqlite::Connection,
+    data_dir: &Path,
+    friend_id: &str,
+    sections: &FriendPackSections,
+    app_version: &str,
+    password: Option<&str>,
+    json_only: bool,
+) -> Result<(Vec<u8>, String), EngineError> {
+    let friend_name = friend_of(conn, friend_id)?;
+    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
+    let mut image_files = 0usize;
+    for table in friend_pack_tables(sections) {
+        let rows = dump_rows_for_friend(conn, table, friend_id)?;
+        if table == "moments" {
+            for row in &rows {
+                if let Some(imgs) = row.get("images").and_then(|v| v.as_str()) {
+                    if let Ok(names) = serde_json::from_str::<Vec<String>>(imgs) {
+                        for name in names {
+                            let p = data_dir.join("moments").join(&name);
+                            if let Ok(data) = std::fs::read(&p) {
+                                image_files += 1;
+                                entries.push((format!("images/{name}"), data));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        if !rows.is_empty() {
+            counts.insert(table.to_string(), rows.len());
+        }
+        entries.push((
+            format!("{table}.json"),
+            serde_json::to_vec(&rows).map_err(|e| err(e.to_string()))?,
+        ));
+    }
+    let mut manifest = serde_json::Map::new();
+    manifest.insert("format".into(), json!(FRIEND_PACK_FORMAT));
+    manifest.insert("formatVersion".into(), json!(FRIEND_PACK_FORMAT_VERSION));
+    manifest.insert("appVersion".into(), json!(app_version));
+    manifest.insert("friendId".into(), json!(friend_id));
+    manifest.insert("friendName".into(), json!(friend_name));
+    manifest.insert("createdAt".into(), json!(crate::time::now_ms()));
+    manifest.insert("counts".into(), json!(counts));
+    manifest.insert("imageFiles".into(), json!(image_files));
+    manifest.insert(
+        "note".into(),
+        json!("API Key 永不在数据包中：导入后 Key 仍需本地重填"),
+    );
+
+    let ts = crate::time::now_ms();
+    let base_name = format!(
+        "{}-{}",
+        friend_name
+            .chars()
+            .filter(|c| c.is_alphanumeric() || *c == '-' || *c == '_')
+            .collect::<String>(),
+        ts
+    );
+
+    if json_only {
+        // 通用 JSON：单文件、明文（不加密——供外部阅读/迁移）。
+        let mut root = serde_json::Map::new();
+        root.insert("manifest".into(), Value::Object(manifest));
+        for (name, data) in &entries {
+            if let Some(table) = name.strip_suffix(".json") {
+                let rows: Value =
+                    serde_json::from_slice(data).unwrap_or(Value::Array(Vec::new()));
+                root.insert(table.to_string(), rows);
+            }
+        }
+        let bytes = serde_json::to_vec_pretty(&Value::Object(root)).map_err(|e| err(e.to_string()))?;
+        return Ok((bytes, format!("{base_name}.json")));
+    }
+
+    manifest.insert("encrypted".into(), json!(password.is_some()));
+    let mut all: Vec<(String, Vec<u8>)> = vec![(
+        "manifest.json".into(),
+        serde_json::to_vec(&Value::Object(manifest)).map_err(|e| err(e.to_string()))?,
+    )];
+    all.extend(entries);
+    let zip = write_zip_deflated(&all);
+    let payload = match password.filter(|p| !p.trim().is_empty()) {
+        Some(pwd) => encrypt_blob(&zip, pwd)?,
+        None => zip,
+    };
+    Ok((payload, format!("{base_name}.xuyu")))
+}
+
+/// 预览单朋友包（加密包需密码；失败不触碰现有数据）。
+pub fn preview_friend_pack(
+    blob: &[u8],
+    password: Option<&str>,
+) -> Result<FriendPackPreview, EngineError> {
+    let encrypted = is_encrypted(blob);
+    let bytes = open_pack(blob, password)?;
+    // 通用 JSON 回读
+    if let Ok(root) = serde_json::from_slice::<Value>(&bytes) {
+        if root.get("format").and_then(|v| v.as_str()) == Some(FRIEND_PACK_FORMAT) {
+            let counts: BTreeMap<String, usize> = root
+                .get("manifest")
+                .and_then(|m| m.get("counts"))
+                .and_then(|c| serde_json::from_value(c.clone()).ok())
+                .unwrap_or_default();
+            return Ok(FriendPackPreview {
+                format: FRIEND_PACK_FORMAT.to_string(),
+                friend_name: root
+                    .get("manifest")
+                    .and_then(|m| m.get("friendName"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("未知")
+                    .to_string(),
+                counts,
+                image_files: 0,
+                created_at: root
+                    .get("manifest")
+                    .and_then(|m| m.get("createdAt"))
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0),
+                app_version: root
+                    .get("manifest")
+                    .and_then(|m| m.get("appVersion"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("未知")
+                    .to_string(),
+                encrypted,
+            });
+        }
+    }
+    let entries = crate::plugin::read_zip_entries(&bytes)?;
+    let manifest_raw = entries
+        .iter()
+        .find(|(n, _)| n == "manifest.json")
+        .map(|(_, d)| d.clone())
+        .ok_or_else(|| err("数据包缺少 manifest.json"))?;
+    let manifest: Value =
+        serde_json::from_slice(&manifest_raw).map_err(|_| err("数据包 manifest.json 格式错误"))?;
+    if manifest.get("format").and_then(|v| v.as_str()) != Some(FRIEND_PACK_FORMAT) {
+        return Err(err("不是絮语单朋友数据包（format 不匹配）"));
+    }
+    let counts: BTreeMap<String, usize> = manifest
+        .get("counts")
+        .and_then(|c| serde_json::from_value(c.clone()).ok())
+        .unwrap_or_default();
+    Ok(FriendPackPreview {
+        format: FRIEND_PACK_FORMAT.to_string(),
+        friend_name: manifest
+            .get("friendName")
+            .and_then(|v| v.as_str())
+            .unwrap_or("未知")
+            .to_string(),
+        counts,
+        image_files: entries.iter().filter(|(n, _)| n.starts_with("images/")).count(),
+        created_at: manifest.get("createdAt").and_then(|v| v.as_i64()).unwrap_or(0),
+        app_version: manifest
+            .get("appVersion")
+            .and_then(|v| v.as_str())
+            .unwrap_or("未知")
+            .to_string(),
+        encrypted,
+    })
+}
+
+/// 导入单朋友包（.xuyu zip 或通用 JSON）。merge=同 id 覆盖/新 id 追加；overwrite=先清该朋友旧行。
+pub fn import_friend_pack(
+    conn: &rusqlite::Connection,
+    data_dir: &Path,
+    blob: &[u8],
+    password: Option<&str>,
+    mode: ImportMode,
+    app_version: &str,
+) -> Result<ImportReport, EngineError> {
+    let bytes = open_pack(blob, password)?;
+    // 统一成 (table, rows) 集合 + 图片文件
+    let mut tables_rows: Vec<(String, Vec<Value>)> = Vec::new();
+    let mut image_files: Vec<(String, Vec<u8>)> = Vec::new();
+    if let Ok(root) = serde_json::from_slice::<Value>(&bytes) {
+        if root.get("manifest").and_then(|m| m.get("format")).and_then(|v| v.as_str())
+            == Some(FRIEND_PACK_FORMAT)
+        {
+            for table in TABLES {
+                if let Some(rows) = root.get(*table).and_then(|v| v.as_array()) {
+                    tables_rows.push((table.to_string(), rows.clone()));
+                }
+            }
+        }
+    }
+    if tables_rows.is_empty() {
+        let entries = crate::plugin::read_zip_entries(&bytes)?;
+        let manifest_raw = entries
+            .iter()
+            .find(|(n, _)| n == "manifest.json")
+            .map(|(_, d)| d.clone())
+            .ok_or_else(|| err("数据包缺少 manifest.json"))?;
+        let manifest: Value = serde_json::from_slice(&manifest_raw)
+            .map_err(|_| err("数据包 manifest.json 格式错误"))?;
+        if manifest.get("format").and_then(|v| v.as_str()) != Some(FRIEND_PACK_FORMAT) {
+            return Err(err("不是絮语单朋友数据包（format 不匹配）"));
+        }
+        for (name, data) in &entries {
+            if let Some(table) = name.strip_suffix(".json") {
+                if name == "manifest.json" {
+                    continue;
+                }
+                let rows: Vec<Value> = serde_json::from_slice(data)
+                    .map_err(|e| err(format!("{table}.json 解析失败，已中止导入: {e}")))?;
+                tables_rows.push((table.to_string(), rows));
+            } else if let Some(rest) = name.strip_prefix("images/") {
+                image_files.push((rest.to_string(), data.clone()));
+            }
+        }
+    }
+    if tables_rows.is_empty() {
+        return Err(err("数据包不含任何可导入数据"));
+    }
+
+    let snapshot = take_snapshot(conn, data_dir, app_version)?;
+    let mut imported = BTreeMap::new();
+    let friend_id: Option<String> = tables_rows
+        .iter()
+        .find(|(t, _)| t == "friends")
+        .and_then(|(_, rows)| rows.first())
+        .and_then(|r| r.get("id"))
+        .and_then(|v| v.as_str())
+        .map(|s| s.to_string());
+
+    conn.execute("BEGIN IMMEDIATE", []).map_err(|e| err(e.to_string()))?;
+    let result = (|| -> Result<(), EngineError> {
+        if matches!(mode, ImportMode::Overwrite) {
+            if let Some(fid) = &friend_id {
+                // 只清该朋友的行，不动他人数据
+                for table in ["messages", "conversations", "memories", "summaries", "memory_raw", "lorebook_entries", "lorebook_triggers", "moments"] {
+                    conn.execute(
+                        &format!("DELETE FROM {table} WHERE friend_id = ?1"),
+                        [fid as &dyn rusqlite::ToSql],
+                    )
+                    .map_err(|e| err(e.to_string()))?;
+                }
+            }
+        }
+        for (table, rows) in &tables_rows {
+            let n = load_rows(conn, table, rows, mode)?;
+            if n > 0 {
+                imported.insert(table.clone(), n);
+            }
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => {
+            conn.execute("COMMIT", []).map_err(|e| err(e.to_string()))?;
+        }
+        Err(e) => {
+            let _ = conn.execute("ROLLBACK", []);
+            return Err(err(format!("导入失败已回滚（快照可恢复）：{e}")));
+        }
+    }
+
+    let mut file_errors: Vec<String> = Vec::new();
+    for (name, data) in &image_files {
+        write_entry_file(&data_dir.join("moments"), name, data, &mut file_errors);
+    }
+    Ok(ImportReport {
+        imported,
+        mode: match mode {
+            ImportMode::Merge => "merge".to_string(),
+            ImportMode::Overwrite => "overwrite".to_string(),
+        },
+        snapshot_path: Some(snapshot.to_string_lossy().to_string()),
+        migrated_from: None,
+        file_errors,
+    })
 }

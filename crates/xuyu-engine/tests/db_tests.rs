@@ -50,7 +50,7 @@ fn schema_v1_creates_all_tables_and_fts() {
 
     assert_eq!(report.from_version, 0);
     assert_eq!(report.to_version, SCHEMA_VERSION);
-    assert_eq!(report.applied, vec![1, 2, 3, 4]);
+    assert_eq!(report.applied, vec![1, 2, 3, 4, 5]);
     assert!(report.snapshot.is_none(), "新库没有旧数据，不应产生快照");
 
     let names = table_names(&db);
@@ -63,6 +63,10 @@ fn schema_v1_creates_all_tables_and_fts() {
         "lorebook_entries",
         "lorebook_triggers",
         "moments",
+        "prompt_packs",
+        "friend_groups",
+        "moment_comments",
+        "moment_likes",
         "providers",
         "plugins",
         "settings",
@@ -84,7 +88,7 @@ fn schema_v1_creates_all_tables_and_fts() {
         .conn()
         .query_row("SELECT count(*) FROM schema_migrations", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(migration_rows, 4);
+    assert_eq!(migration_rows, 5);
 
     // 二次调用幂等
     let again = db.migrate(dir.path()).unwrap();
@@ -341,12 +345,12 @@ fn migration_chain_must_strictly_increase() {
     db.migrate(&dir.path().join("snap")).unwrap();
 
     const DUP_A: Migration = Migration {
-        version: 5,
+        version: 6,
         name: "dup_a",
         sql: "SELECT 1;",
     };
     const DUP_B: Migration = Migration {
-        version: 5,
+        version: 6,
         name: "dup_b",
         sql: "SELECT 1;",
     };
@@ -354,12 +358,12 @@ fn migration_chain_must_strictly_increase() {
     let err = db
         .migrate_with(
             &dir.path().join("snap"),
-            &[MIGRATIONS[0], MIGRATIONS[1], MIGRATIONS[2], MIGRATIONS[3], DUP_A, DUP_B],
+            &[MIGRATIONS[0], MIGRATIONS[1], MIGRATIONS[2], MIGRATIONS[3], MIGRATIONS[4], DUP_A, DUP_B],
         )
         .unwrap_err();
     assert!(matches!(err, EngineError::Migration(_)));
-    // 被拒绝后版本保持 4
-    assert_eq!(db.schema_version().unwrap(), 4);
+    // 被拒绝后版本保持 5
+    assert_eq!(db.schema_version().unwrap(), 5);
 }
 
 #[test]

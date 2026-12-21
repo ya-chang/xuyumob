@@ -1,0 +1,969 @@
+//! M9 后端补齐轮数据原语：提示词包 CRUD、分组实体、动态互动（visibility/评论/点赞）、
+//! 记忆三层视图与锚点管理、全局搜索补动态、Token 预算与本地占用。
+//! 全部本地查询，零 Token 零联网；friend 隔离口径与 ops.rs 一致。
+
+use rusqlite::{params, Connection, OptionalExtension};
+use serde::{Deserialize, Serialize};
+
+use crate::error::Result;
+use crate::time::now_ms;
+
+fn uuid_v4() -> String {
+    uuid::Uuid::new_v4().to_string()
+}
+
+/// 粗略 token 估算（与 memory_store::est_tokens / 前端 roughTokens 同口径）。
+pub fn est_tokens(text: &str) -> i64 {
+    let mut cjk = 0i64;
+    let mut other = 0i64;
+    for ch in text.chars() {
+        if ch.is_whitespace() {
+            continue;
+        }
+        if (ch as u32) >= 0x2e80 {
+            cjk += 1;
+        } else {
+            other += 1;
+        }
+    }
+    let n = cjk + (other + 3) / 4;
+    if n == 0 {
+        1
+    } else {
+        n
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ⑥ 提示词包（用户自建；混合语义：enabled=自动注入按 scope，临时注入走 chat_send 一次性参数）
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PromptPack {
+    pub id: String,
+    pub name: String,
+    pub content: String,
+    /// "global" = 所有朋友 / "friend" = 仅 friend_id 指定朋友
+    pub scope: String,
+    pub friend_id: Option<String>,
+    pub enabled: bool,
+    pub order_index: i64,
+    pub created_at: i64,
+    pub updated_at: i64,
+}
+
+const PACK_COLS: &str =
+    "id, name, content, scope, friend_id, enabled, order_index, created_at, updated_at";
+
+fn row_to_pack(row: &rusqlite::Row<'_>) -> rusqlite::Result<PromptPack> {
+    Ok(PromptPack {
+        id: row.get(0)?,
+        name: row.get(1)?,
+        content: row.get(2)?,
+        scope: row.get(3)?,
+        friend_id: row.get(4)?,
+        enabled: row.get::<_, i64>(5)? != 0,
+        order_index: row.get(6)?,
+        created_at: row.get(7)?,
+        updated_at: row.get(8)?,
+    })
+}
+
+/// 列出未删除的提示词包（按 order_index、created_at 升序）。friend_id 过滤仅对 scope='friend' 生效。
+pub fn list_prompt_packs(conn: &Connection) -> Result<Vec<PromptPack>> {
+    let mut stmt = conn.prepare(&format!(
+        "SELECT {PACK_COLS} FROM prompt_packs WHERE deleted_at IS NULL
+         ORDER BY order_index ASC, created_at ASC"
+    ))?;
+    let rows = stmt
+        .query_map([], row_to_pack)?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    Ok(rows)
+}
+
+/// 新建/更新提示词包（id 为空则新建）。scope 仅接受 global/friend；friend scope 必须带 friend_id。
+pub fn save_prompt_pack(
+    conn: &Connection,
+    id: Option<&str>,
+    name: &str,
+    content: &str,
+    scope: &str,
+    friend_id: Option<&str>,
+    enabled: bool,
+) -> Result<String> {
+    if scope != "global" && scope != "friend" {
+        return Err(crate::error::EngineError::InvalidInput(
+            "提示词包作用域仅支持 global/friend".into(),
+        ));
+    }
+    if scope == "friend" && friend_id.is_none() {
+        return Err(crate::error::EngineError::InvalidInput(
+            "friend 作用域的提示词包必须指定朋友".into(),
+        ));
+    }
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(crate::error::EngineError::InvalidInput(
+            "提示词包名称不能为空".into(),
+        ));
+    }
+    let now = now_ms();
+    match id {
+        Some(id) => {
+            let n = conn.execute(
+                "UPDATE prompt_packs SET name=?2, content=?3, scope=?4, friend_id=?5, enabled=?6, updated_at=?7
+                 WHERE id=?1 AND deleted_at IS NULL",
+                params![id, name, content, scope, friend_id, enabled as i64, now],
+            )?;
+            if n == 0 {
+                return Err(crate::error::EngineError::InvalidInput(
+                    "提示词包不存在".into(),
+                ));
+            }
+            Ok(id.to_string())
+        }
+        None => {
+            let id = uuid_v4();
+            let next: i64 = conn.query_row(
+                "SELECT COALESCE(MAX(order_index), -1) + 1 FROM prompt_packs WHERE deleted_at IS NULL",
+                [],
+                |r| r.get(0),
+            )?;
+            conn.execute(
+                "INSERT INTO prompt_packs (id, name, content, scope, friend_id, enabled, order_index, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
+                params![id, name, content, scope, friend_id, enabled as i64, next, now],
+            )?;
+            Ok(id)
+        }
+    }
+}
+
+/// 软删除提示词包。
+pub fn delete_prompt_pack(conn: &Connection, id: &str) -> Result<bool> {
+    let n = conn.execute(
+        "UPDATE prompt_packs SET deleted_at=?2, updated_at=?2 WHERE id=?1 AND deleted_at IS NULL",
+        params![id, now_ms()],
+    )?;
+    Ok(n > 0)
+}
+
+/// 排序：按传入 id 顺序重写 order_index（未列出的保持原相对顺序排到后面）。
+pub fn reorder_prompt_packs(conn: &Connection, ids: &[String]) -> Result<()> {
+    let now = now_ms();
+    conn.execute("BEGIN IMMEDIATE", [])?;
+    let result = (|| -> Result<()> {
+        for (i, id) in ids.iter().enumerate() {
+            conn.execute(
+                "UPDATE prompt_packs SET order_index=?2, updated_at=?3 WHERE id=?1 AND deleted_at IS NULL",
+                params![id, i as i64, now],
+            )?;
+        }
+        let listed = ids
+            .iter()
+            .map(|id| format!("'{id}'"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        if !listed.is_empty() {
+            conn.execute(
+                &format!(
+                    "UPDATE prompt_packs SET order_index = order_index + ?1, updated_at = ?2
+                     WHERE deleted_at IS NULL AND id NOT IN ({listed})"
+                ),
+                params![ids.len() as i64, now],
+            )?;
+        }
+        Ok(())
+    })();
+    match result {
+        Ok(()) => {
+            conn.execute("COMMIT", [])?;
+            Ok(())
+        }
+        Err(e) => {
+            let _ = conn.execute("ROLLBACK", []);
+            Err(e)
+        }
+    }
+}
+
+/// 启停。
+pub fn set_prompt_pack_enabled(conn: &Connection, id: &str, enabled: bool) -> Result<bool> {
+    let n = conn.execute(
+        "UPDATE prompt_packs SET enabled=?2, updated_at=?3 WHERE id=?1 AND deleted_at IS NULL",
+        params![id, enabled as i64, now_ms()],
+    )?;
+    Ok(n > 0)
+}
+
+/// 自动注入块（M9 与插件提示词包同语义）：enabled 且 scope 匹配的用户包按序拼接。
+pub fn prompt_pack_block_for(
+    conn: &Connection,
+    friend_id: &str,
+    order: &[String],
+) -> Option<(String, i64)> {
+    let packs = list_prompt_packs(conn).unwrap_or_default();
+    let scope_ok = |p: &PromptPack| -> bool {
+        p.enabled
+            && (p.scope == "global"
+                || (p.scope == "friend" && p.friend_id.as_deref() == Some(friend_id)))
+    };
+    let mut picked: Vec<(&str, &str)> = Vec::new();
+    for id in order {
+        if let Some(p) = packs.iter().find(|p| &p.id == id && scope_ok(p)) {
+            picked.push((p.name.as_str(), p.content.as_str()));
+        }
+    }
+    for p in packs.iter().filter(|p| scope_ok(p) && !order.contains(&p.id)) {
+        picked.push((p.name.as_str(), p.content.as_str()));
+    }
+    if picked.is_empty() {
+        return None;
+    }
+    let mut block = String::from("\n=== 提示词包（自动注入） ===\n");
+    for (name, text) in &picked {
+        block.push_str(&format!("【{}】\n{}\n", name, text));
+    }
+    let tokens = est_tokens(&block);
+    Some((block, tokens))
+}
+
+// ---------------------------------------------------------------------------
+// ⑧ 分组实体（空组持久化、删组/改名）
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FriendGroup {
+    pub id: String,
+    pub name: String,
+    pub sort_order: i64,
+    pub created_at: i64,
+}
+
+/// 分组列表（含空组；未删除；按 sort_order、created_at 升序）。
+pub fn list_groups(conn: &Connection) -> Result<Vec<FriendGroup>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, sort_order, created_at FROM friend_groups
+         WHERE deleted_at IS NULL ORDER BY sort_order ASC, created_at ASC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(FriendGroup {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            sort_order: row.get(2)?,
+            created_at: row.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+}
+
+/// 新建（或按名返回已有）分组；空名报错。空组也持久化。
+pub fn ensure_group(conn: &Connection, name: &str) -> Result<FriendGroup> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(crate::error::EngineError::InvalidInput(
+            "分组名不能为空".into(),
+        ));
+    }
+    let existing: Option<(String, String, i64, i64)> = conn
+        .query_row(
+            "SELECT id, name, sort_order, created_at FROM friend_groups
+             WHERE name = ?1 AND deleted_at IS NULL",
+            params![name],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .optional()?;
+    if let Some((id, name, sort_order, created_at)) = existing {
+        return Ok(FriendGroup {
+            id,
+            name,
+            sort_order,
+            created_at,
+        });
+    }
+    let now = now_ms();
+    let id = uuid_v4();
+    let next: i64 = conn.query_row(
+        "SELECT COALESCE(MAX(sort_order), -1) + 1 FROM friend_groups WHERE deleted_at IS NULL",
+        [],
+        |r| r.get(0),
+    )?;
+    conn.execute(
+        "INSERT INTO friend_groups (id, name, sort_order, created_at, updated_at) VALUES (?1, ?2, ?3, ?4, ?4)",
+        params![id, name, next, now],
+    )?;
+    Ok(FriendGroup {
+        id,
+        name: name.to_string(),
+        sort_order: next,
+        created_at: now,
+    })
+}
+
+/// 改名：同时迁移 friends.group_name 引用；重名报错。
+pub fn rename_group(conn: &Connection, id: &str, new_name: &str) -> Result<()> {
+    let new_name = new_name.trim();
+    if new_name.is_empty() {
+        return Err(crate::error::EngineError::InvalidInput(
+            "分组名不能为空".into(),
+        ));
+    }
+    let old: Option<String> = conn
+        .query_row(
+            "SELECT name FROM friend_groups WHERE id = ?1 AND deleted_at IS NULL",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let old = old.ok_or_else(|| {
+        crate::error::EngineError::InvalidInput("分组不存在".into())
+    })?;
+    let dup: Option<String> = conn
+        .query_row(
+            "SELECT id FROM friend_groups WHERE name = ?1 AND deleted_at IS NULL AND id != ?2",
+            params![new_name, id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if dup.is_some() {
+        return Err(crate::error::EngineError::InvalidInput(
+            "已存在同名分组".into(),
+        ));
+    }
+    let now = now_ms();
+    conn.execute("BEGIN IMMEDIATE", [])?;
+    let result = (|| -> Result<()> {
+        conn.execute(
+            "UPDATE friend_groups SET name = ?2, updated_at = ?3 WHERE id = ?1",
+            params![id, new_name, now],
+        )?;
+        conn.execute(
+            "UPDATE friends SET group_name = ?2, updated_at = ?3 WHERE group_name = ?1 AND deleted_at IS NULL",
+            params![old, new_name, now],
+        )?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => {
+            conn.execute("COMMIT", [])?;
+            Ok(())
+        }
+        Err(e) => {
+            let _ = conn.execute("ROLLBACK", []);
+            Err(e)
+        }
+    }
+}
+
+/// 删组：软删组实体，朋友的 group_name 置空（朋友不删）。
+pub fn delete_group(conn: &Connection, id: &str) -> Result<bool> {
+    let now = now_ms();
+    let old: Option<String> = conn
+        .query_row(
+            "SELECT name FROM friend_groups WHERE id = ?1 AND deleted_at IS NULL",
+            params![id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(old) = old else {
+        return Ok(false);
+    };
+    conn.execute("BEGIN IMMEDIATE", [])?;
+    let result = (|| -> Result<()> {
+        conn.execute(
+            "UPDATE friend_groups SET deleted_at = ?2, updated_at = ?2 WHERE id = ?1",
+            params![id, now],
+        )?;
+        conn.execute(
+            "UPDATE friends SET group_name = NULL, updated_at = ?2 WHERE group_name = ?1 AND deleted_at IS NULL",
+            params![old, now],
+        )?;
+        Ok(())
+    })();
+    match result {
+        Ok(()) => {
+            conn.execute("COMMIT", [])?;
+            Ok(true)
+        }
+        Err(e) => {
+            let _ = conn.execute("ROLLBACK", []);
+            Err(e)
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// ⑦ 动态互动：visibility / 评论（200 字上限）/ 点赞
+// ---------------------------------------------------------------------------
+
+pub const COMMENT_MAX_CHARS: usize = 200;
+
+/// 动态可见性写入（'all' | 'private'；其他值拒绝）。
+pub fn set_moment_visibility(conn: &Connection, id: &str, visibility: &str) -> Result<bool> {
+    if visibility != "all" && visibility != "private" {
+        return Err(crate::error::EngineError::InvalidInput(
+            "visibility 仅支持 all/private".into(),
+        ));
+    }
+    let n = conn.execute(
+        "UPDATE moments SET visibility = ?2, updated_at = ?3 WHERE id = ?1 AND deleted_at IS NULL",
+        params![id, visibility, now_ms()],
+    )?;
+    Ok(n > 0)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MomentComment {
+    pub id: String,
+    pub moment_id: String,
+    pub author_kind: String,
+    pub author_friend_id: Option<String>,
+    pub author_name: String,
+    pub content: String,
+    pub created_at: i64,
+}
+
+/// 评论列表（升序）。
+pub fn list_comments(conn: &Connection, moment_id: &str) -> Result<Vec<MomentComment>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, moment_id, author_kind, author_friend_id, content, created_at
+         FROM moment_comments WHERE moment_id = ?1 AND deleted_at IS NULL
+         ORDER BY created_at ASC",
+    )?;
+    let rows = stmt.query_map(params![moment_id], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, Option<String>>(3)?,
+            row.get::<_, String>(4)?,
+            row.get::<_, i64>(5)?,
+        ))
+    })?;
+    let mut out = Vec::new();
+    for row in rows {
+        let (id, moment_id, author_kind, author_friend_id, content, created_at) = row?;
+        let author_name = if author_kind == "friend" {
+            author_friend_id
+                .as_deref()
+                .and_then(|fid| {
+                    conn.query_row(
+                        "SELECT name FROM friends WHERE id = ?1 AND deleted_at IS NULL",
+                        params![fid],
+                        |r| r.get::<_, String>(0),
+                    )
+                    .ok()
+                })
+                .unwrap_or_else(|| "朋友".to_string())
+        } else {
+            "我".to_string()
+        };
+        out.push(MomentComment {
+            id,
+            moment_id,
+            author_kind,
+            author_friend_id,
+            author_name,
+            content,
+            created_at,
+        });
+    }
+    Ok(out)
+}
+
+/// 发表评论（限「我」；200 字上限，超出报错不截断——禁止假成功）。
+pub fn add_comment(conn: &Connection, moment_id: &str, content: &str) -> Result<MomentComment> {
+    let content = content.trim();
+    if content.is_empty() {
+        return Err(crate::error::EngineError::InvalidInput(
+            "评论内容不能为空".into(),
+        ));
+    }
+    if content.chars().count() > COMMENT_MAX_CHARS {
+        return Err(crate::error::EngineError::InvalidInput(format!(
+            "评论上限 {COMMENT_MAX_CHARS} 字"
+        )));
+    }
+    let exists: Option<String> = conn
+        .query_row(
+            "SELECT id FROM moments WHERE id = ?1 AND deleted_at IS NULL",
+            params![moment_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if exists.is_none() {
+        return Err(crate::error::EngineError::InvalidInput(
+            "动态不存在".into(),
+        ));
+    }
+    let now = now_ms();
+    let id = uuid_v4();
+    conn.execute(
+        "INSERT INTO moment_comments (id, moment_id, author_kind, content, created_at) VALUES (?1, ?2, 'me', ?3, ?4)",
+        params![id, moment_id, content, now],
+    )?;
+    Ok(MomentComment {
+        id,
+        moment_id: moment_id.to_string(),
+        author_kind: "me".to_string(),
+        author_friend_id: None,
+        author_name: "我".to_string(),
+        content: content.to_string(),
+        created_at: now,
+    })
+}
+
+/// 删评论（软删）。
+pub fn delete_comment(conn: &Connection, id: &str) -> Result<bool> {
+    let n = conn.execute(
+        "UPDATE moment_comments SET deleted_at = ?2 WHERE id = ?1 AND deleted_at IS NULL",
+        params![id, now_ms()],
+    )?;
+    Ok(n > 0)
+}
+
+/// 点赞切换（限「我」）：返回切换后的点赞状态。
+pub fn toggle_like(conn: &Connection, moment_id: &str) -> Result<bool> {
+    let now = now_ms();
+    let existing: Option<String> = conn
+        .query_row(
+            "SELECT moment_id FROM moment_likes WHERE moment_id = ?1 AND liker_kind = 'me'",
+            params![moment_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if existing.is_some() {
+        conn.execute(
+            "DELETE FROM moment_likes WHERE moment_id = ?1 AND liker_kind = 'me'",
+            params![moment_id],
+        )?;
+        Ok(false)
+    } else {
+        conn.execute(
+            "INSERT INTO moment_likes (moment_id, liker_kind, created_at) VALUES (?1, 'me', ?2)",
+            params![moment_id, now],
+        )?;
+        Ok(true)
+    }
+}
+
+/// 动态互动汇总（评论数/点赞数/我是否点赞）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MomentSocial {
+    pub comment_count: i64,
+    pub like_count: i64,
+    pub liked_by_me: bool,
+    pub visibility: String,
+}
+
+pub fn moment_social(conn: &Connection, moment_id: &str) -> Result<MomentSocial> {
+    let comment_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM moment_comments WHERE moment_id = ?1 AND deleted_at IS NULL",
+        params![moment_id],
+        |r| r.get(0),
+    )?;
+    let like_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM moment_likes WHERE moment_id = ?1",
+        params![moment_id],
+        |r| r.get(0),
+    )?;
+    let liked_by_me: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM moment_likes WHERE moment_id = ?1 AND liker_kind = 'me'",
+        params![moment_id],
+        |r| r.get(0),
+    )?;
+    let visibility: String = conn
+        .query_row(
+            "SELECT visibility FROM moments WHERE id = ?1",
+            params![moment_id],
+            |r| r.get(0),
+        )
+        .unwrap_or_else(|_| "all".to_string());
+    Ok(MomentSocial {
+        comment_count,
+        like_count,
+        liked_by_me: liked_by_me > 0,
+        visibility,
+    })
+}
+
+// ---------------------------------------------------------------------------
+// ④ 记忆三层视图与锚点管理（核心锚点 layer0 / 活跃上下文 layer1 / 临时状态 layer2）
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryLayerStats {
+    /// 核心锚点（layer 0，tau_core）
+    pub anchor_count: i64,
+    /// 活跃上下文（layer 1，tau_active）
+    pub active_count: i64,
+    /// 临时状态（layer 2，tau_ephemeral）
+    pub ephemeral_count: i64,
+    /// 摘要条数（summaries）
+    pub summary_count: i64,
+    /// 本轮注入量（估算 token；由发送管线写入 settings，上限口径 600 不变）
+    pub last_inject_tokens: i64,
+}
+
+pub fn memory_stats(conn: &Connection, friend_id: &str) -> Result<MemoryLayerStats> {
+    let count_layer = |layer: i64| -> Result<i64> {
+        Ok(conn.query_row(
+            "SELECT COUNT(*) FROM memories WHERE friend_id = ?1 AND layer = ?2 AND deleted_at IS NULL",
+            params![friend_id, layer],
+            |r| r.get(0),
+        )?)
+    };
+    let summary_count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM summaries WHERE friend_id = ?1 AND deleted_at IS NULL",
+        params![friend_id],
+        |r| r.get(0),
+    )?;
+    let last_inject_tokens: i64 = crate::db::ops::get_setting(
+        conn,
+        &format!("memory.last_inject_tokens.{friend_id}"),
+    )?
+    .and_then(|v| v.parse().ok())
+    .unwrap_or(0);
+    Ok(MemoryLayerStats {
+        anchor_count: count_layer(0)?,
+        active_count: count_layer(1)?,
+        ephemeral_count: count_layer(2)?,
+        summary_count,
+        last_inject_tokens,
+    })
+}
+
+/// 锚点增（layer 0 核心锚点，不衰减）。
+pub fn add_anchor(conn: &Connection, friend_id: &str, content: &str) -> Result<String> {
+    let content = content.trim();
+    if content.is_empty() {
+        return Err(crate::error::EngineError::InvalidInput(
+            "锚点内容不能为空".into(),
+        ));
+    }
+    let now = now_ms();
+    let id = uuid_v4();
+    conn.execute(
+        "INSERT INTO memories (id, friend_id, layer, weight, importance, last_turn, source_message_ids, content, created_at, updated_at, category)
+         VALUES (?1, ?2, 0, 1.0, 1.0, 0, '[]', ?3, ?4, ?4, 'anchor')",
+        params![id, friend_id, content, now],
+    )?;
+    Ok(id)
+}
+
+/// 锚点删（单条软删）。
+pub fn delete_anchor(conn: &Connection, friend_id: &str, id: &str) -> Result<bool> {
+    let n = conn.execute(
+        "UPDATE memories SET deleted_at = ?3, updated_at = ?3
+         WHERE id = ?1 AND friend_id = ?2 AND layer = 0 AND deleted_at IS NULL",
+        params![id, friend_id, now_ms()],
+    )?;
+    Ok(n > 0)
+}
+
+/// 锚点清空（仅 layer 0；layer 1/2 的引擎记忆不动）。
+pub fn clear_anchors(conn: &Connection, friend_id: &str) -> Result<usize> {
+    let n = conn.execute(
+        "UPDATE memories SET deleted_at = ?2, updated_at = ?2
+         WHERE friend_id = ?1 AND layer = 0 AND deleted_at IS NULL",
+        params![friend_id, now_ms()],
+    )?;
+    Ok(n)
+}
+
+/// 三层条目列表（供记忆抽屉真实数据；layer 0/1/2）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemoryEntryView {
+    pub id: String,
+    pub layer: i64,
+    pub content: String,
+    pub category: String,
+    pub importance: f64,
+    pub created_at: i64,
+}
+
+pub fn list_memory_entries(
+    conn: &Connection,
+    friend_id: &str,
+    layer: Option<i64>,
+) -> Result<Vec<MemoryEntryView>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, layer, content, category, importance, created_at FROM memories
+         WHERE friend_id = ?1 AND deleted_at IS NULL AND (?2 IS NULL OR layer = ?2)
+         ORDER BY layer ASC, created_at DESC",
+    )?;
+    let rows = stmt.query_map(params![friend_id, layer], |row| {
+        Ok(MemoryEntryView {
+            id: row.get(0)?,
+            layer: row.get(1)?,
+            content: row.get(2)?,
+            category: row.get(3)?,
+            importance: row.get(4)?,
+            created_at: row.get(5)?,
+        })
+    })?;
+    Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+}
+
+/// 发送管线写入「本轮注入量」（memory.last_inject_tokens.<friend>，600 上限口径由引擎裁剪保证）。
+pub fn record_inject_tokens(conn: &Connection, friend_id: &str, tokens: i64) -> Result<()> {
+    crate::db::ops::set_setting(
+        conn,
+        &format!("memory.last_inject_tokens.{friend_id}"),
+        &tokens.to_string(),
+        now_ms(),
+    )
+}
+
+// ---------------------------------------------------------------------------
+// ⑨ 全局搜索补动态；Token 月预算 / 本地占用
+// ---------------------------------------------------------------------------
+
+/// 动态内容搜索（补全局搜索覆盖）。
+pub fn search_moments(conn: &Connection, query: &str, limit: u32) -> Result<Vec<(String, String, i64)>> {
+    let q = query.trim();
+    if q.is_empty() {
+        return Ok(Vec::new());
+    }
+    let limit = limit.clamp(1, 50) as i64;
+    let pattern = format!("%{}%", q.replace('%', "").replace('_', ""));
+    let mut stmt = conn.prepare(
+        "SELECT id, content, created_at FROM moments
+         WHERE deleted_at IS NULL AND content LIKE ?1
+         ORDER BY created_at DESC LIMIT ?2",
+    )?;
+    let rows = stmt.query_map(params![pattern, limit], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
+    })?;
+    Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct TokenBudgetStatus {
+    /// 月预算（token.budget.monthly_budget；0 = 未设上限）
+    pub monthly_budget: i64,
+    /// 本月已消耗（真实 usage）
+    pub month_used: i64,
+    /// 本月剩余（budget=0 时为 -1 表示不限）
+    pub month_remaining: i64,
+    /// 是否已达 80% 提醒线（budget=0 时恒 false）
+    pub warn_80: bool,
+}
+
+pub fn token_budget_status(conn: &Connection, month_start_ms: i64) -> Result<TokenBudgetStatus> {
+    let monthly_budget: i64 = crate::db::ops::get_setting(conn, "token.budget.monthly_budget")?
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0);
+    let month_used: i64 = conn.query_row(
+        "SELECT COALESCE(SUM(total_tokens), 0) FROM messages
+         WHERE deleted_at IS NULL AND usage_source = 'api' AND created_at >= ?1",
+        params![month_start_ms],
+        |r| r.get(0),
+    )?;
+    let (month_remaining, warn_80) = if monthly_budget > 0 {
+        (
+            (monthly_budget - month_used).max(0),
+            month_used * 10 >= monthly_budget * 8,
+        )
+    } else {
+        (-1, false)
+    };
+    Ok(TokenBudgetStatus {
+        monthly_budget,
+        month_used,
+        month_remaining,
+        warn_80,
+    })
+}
+
+/// 本地占用（递归目录求和）：数据库文件 + 数据目录全部文件字节。
+pub fn local_usage_bytes(data_dir: &std::path::Path, db_path: &std::path::Path) -> (u64, u64) {
+    fn dir_size(dir: &std::path::Path) -> u64 {
+        let mut total = 0u64;
+        if let Ok(rd) = std::fs::read_dir(dir) {
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if p.is_dir() {
+                    total += dir_size(&p);
+                } else if let Ok(meta) = entry.metadata() {
+                    total += meta.len();
+                }
+            }
+        }
+        total
+    }
+    let db_bytes = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
+    let total = dir_size(data_dir);
+    (db_bytes, total)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::migrate::migrate_with;
+    use std::path::Path;
+
+    fn test_db() -> (tempfile::TempDir, rusqlite::Connection) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut conn = rusqlite::Connection::open(dir.path().join("t.db")).unwrap();
+        migrate_with(&mut conn, None, Path::new(&dir.path().join("snap")), crate::db::migrate::MIGRATIONS).unwrap();
+        (dir, conn)
+    }
+
+    fn seed_friend(conn: &rusqlite::Connection, id: &str, name: &str, group: Option<&str>) {
+        let now = now_ms();
+        conn.execute(
+            "INSERT INTO friends (id, name, group_name, persona, schedule, tags, created_at, updated_at)
+             VALUES (?1, ?2, ?3, '{}', '{}', '[]', ?4, ?4)",
+            params![id, name, group, now],
+        )
+        .unwrap();
+    }
+
+    #[test]
+    fn prompt_pack_crud_order_and_scope_injection() {
+        let (_d, conn) = test_db();
+        let a = save_prompt_pack(&conn, None, "包A", "内容A", "global", None, true).unwrap();
+        let b = save_prompt_pack(&conn, None, "包B", "内容B", "friend", Some("f1"), true).unwrap();
+        // friend scope 必须带 friend
+        assert!(save_prompt_pack(&conn, None, "坏包", "x", "friend", None, true).is_err());
+        let block = prompt_pack_block_for(&conn, "f1", &[]).expect("应有注入");
+        assert!(block.0.contains("包A") && block.0.contains("包B"), "{}", block.0);
+        // 其他朋友只见 global 包
+        let block2 = prompt_pack_block_for(&conn, "f2", &[]).expect("应有注入");
+        assert!(block2.0.contains("包A") && !block2.0.contains("包B"));
+        // 排序生效：把 B 排前
+        reorder_prompt_packs(&conn, &[b.clone(), a.clone()]).unwrap();
+        let packs = list_prompt_packs(&conn).unwrap();
+        assert_eq!(packs[0].id, b, "排序后 B 在前");
+        // 停用后不注入
+        set_prompt_pack_enabled(&conn, &a, false).unwrap();
+        assert!(prompt_pack_block_for(&conn, "f2", &[]).is_none(), "停用后不再自动注入");
+        // 删除
+        assert!(delete_prompt_pack(&conn, &b).unwrap());
+        assert_eq!(list_prompt_packs(&conn).unwrap().len(), 1);
+    }
+
+    #[test]
+    fn group_entity_persists_empty_and_rename_delete_cascades() {
+        let (_d, conn) = test_db();
+        let g = ensure_group(&conn, "家人").unwrap();
+        // 空组持久化：列表可见
+        assert_eq!(list_groups(&conn).unwrap().len(), 1);
+        seed_friend(&conn, "f1", "小明", Some("家人"));
+        rename_group(&conn, &g.id, "亲友").unwrap();
+        let f: String = conn
+            .query_row("SELECT group_name FROM friends WHERE id='f1'", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(f, "亲友", "改名应迁移朋友引用");
+        // 重名拒绝
+        ensure_group(&conn, "工作").unwrap();
+        assert!(rename_group(&conn, &g.id, "工作").is_err());
+        assert!(delete_group(&conn, &g.id).unwrap());
+        let f: Option<String> = conn
+            .query_row("SELECT group_name FROM friends WHERE id='f1'", [], |r| r.get(0))
+            .unwrap();
+        assert!(f.is_none(), "删组应清空朋友分组引用");
+        let remaining = list_groups(&conn).unwrap();
+        assert_eq!(remaining.len(), 1, "仅剩未删的「工作」组");
+        assert_eq!(remaining[0].name, "工作");
+    }
+
+    #[test]
+    fn moment_visibility_comments_likes_limits() {
+        let (_d, conn) = test_db();
+        let now = now_ms();
+        conn.execute(
+            "INSERT INTO moments (id, author_type, content, images, created_at, updated_at) VALUES ('m1','me','你好世界','[]',?1,?1)",
+            params![now],
+        )
+        .unwrap();
+        assert!(set_moment_visibility(&conn, "m1", "private").unwrap());
+        assert!(set_moment_visibility(&conn, "m1", "secret").is_err());
+        let social = moment_social(&conn, "m1").unwrap();
+        assert_eq!(social.visibility, "private");
+        // 评论：200 字上限
+        let c = add_comment(&conn, "m1", "好看").unwrap();
+        assert_eq!(c.author_name, "我");
+        assert!(add_comment(&conn, "m1", &"字".repeat(201)).is_err(), "超 200 字必须拒绝");
+        assert_eq!(list_comments(&conn, "m1").unwrap().len(), 1);
+        assert!(delete_comment(&conn, &c.id).unwrap());
+        // 点赞切换
+        assert!(toggle_like(&conn, "m1").unwrap());
+        assert!(moment_social(&conn, "m1").unwrap().liked_by_me);
+        assert!(!toggle_like(&conn, "m1").unwrap());
+        assert!(!moment_social(&conn, "m1").unwrap().liked_by_me);
+    }
+
+    #[test]
+    fn memory_three_layers_and_anchor_ops() {
+        let (_d, conn) = test_db();
+        seed_friend(&conn, "f1", "小明", None);
+        add_anchor(&conn, "f1", "生日是 3 月 5 日").unwrap();
+        let now = now_ms();
+        conn.execute(
+            "INSERT INTO memories (id, friend_id, layer, content, importance, created_at, updated_at) VALUES ('m1','f1',1,'活跃记忆',0.5,?1,?1)",
+            params![now],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO memories (id, friend_id, layer, content, importance, created_at, updated_at) VALUES ('m2','f1',2,'临时状态',0.5,?1,?1)",
+            params![now],
+        )
+        .unwrap();
+        let stats = memory_stats(&conn, "f1").unwrap();
+        assert_eq!((stats.anchor_count, stats.active_count, stats.ephemeral_count), (1, 1, 1));
+        record_inject_tokens(&conn, "f1", 420).unwrap();
+        assert_eq!(memory_stats(&conn, "f1").unwrap().last_inject_tokens, 420);
+        let entries = list_memory_entries(&conn, "f1", Some(0)).unwrap();
+        assert_eq!(entries.len(), 1);
+        assert!(entries[0].category == "anchor");
+        let id = entries[0].id.clone();
+        assert!(delete_anchor(&conn, "f1", &id).unwrap());
+        assert_eq!(clear_anchors(&conn, "f1").unwrap(), 0);
+        assert_eq!(memory_stats(&conn, "f1").unwrap().anchor_count, 0);
+        // layer1/2 不受锚点清空影响
+        assert_eq!(memory_stats(&conn, "f1").unwrap().active_count, 1);
+    }
+
+    #[test]
+    fn token_budget_warns_at_80_percent() {
+        let (_d, conn) = test_db();
+        seed_friend(&conn, "f1", "小明", None);
+        conn.execute(
+            "INSERT INTO conversations (id, friend_id, created_at, updated_at) VALUES ('c1','f1',?1,?1)",
+            params![now_ms()],
+        )
+        .unwrap();
+        // 本月 1000 token 消耗
+        conn.execute(
+            "INSERT INTO messages (id, friend_id, conversation_id, role, content, total_tokens, usage_source, created_at, updated_at)
+             VALUES ('m1','f1','c1','assistant','x',1000,'api',?1,?1)",
+            params![now_ms()],
+        )
+        .unwrap();
+        let status = token_budget_status(&conn, 0).unwrap();
+        assert_eq!(status.month_used, 1000);
+        assert_eq!(status.monthly_budget, 0);
+        assert!(!status.warn_80);
+        // 设 1200 预算 → 1000/1200 ≥ 80%
+        crate::db::ops::set_setting(&conn, "token.budget.monthly_budget", "1200", now_ms()).unwrap();
+        let status = token_budget_status(&conn, 0).unwrap();
+        assert!(status.warn_80, "1000/1200 应触发 80% 提醒");
+        assert_eq!(status.month_remaining, 200);
+        // 1500 预算 → 未到 80%
+        crate::db::ops::set_setting(&conn, "token.budget.monthly_budget", "1500", now_ms()).unwrap();
+        assert!(!token_budget_status(&conn, 0).unwrap().warn_80);
+    }
+}

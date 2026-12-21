@@ -8,7 +8,6 @@ import { PageHeader } from "../components/ShellParts";
 import { presetById } from "../data/providerPresets";
 import {
   api,
-  chatApi,
   socialApi,
   type FriendView,
   type ModelBinding,
@@ -16,6 +15,7 @@ import {
   type ProviderView,
   type RelationStats,
 } from "../lib/api";
+import { m9Api, type FriendPackEstimateView, type FriendPackSectionsInput } from "../lib/api";
 import { goBack, navigate, type TabKey } from "../lib/router";
 import { navHint } from "../lib/nav-hint";
 import {
@@ -80,8 +80,25 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
   const [exportOpen, setExportOpen] = useState(false);
   const [exportScope, setExportScope] = useState({ profile: true, lorebook: true, chat: true, moments: true, stats: true });
   const [exporting, setExporting] = useState(false);
+  // M9⑩：单朋友包格式（.xuyu 可加密 / JSON 明文）与可选密码、预计大小
+  const [packFormat, setPackFormat] = useState<"xuyu" | "json">("xuyu");
+  const [packPw, setPackPw] = useState("");
+  const [packPw2, setPackPw2] = useState("");
+  const [packEstimate, setPackEstimate] = useState<FriendPackEstimateView | null>(null);
   const [cardOpen, setCardOpen] = useState(false);
   const [exportingCard, setExportingCard] = useState(false);
+
+  // M9⑩：导出弹层打开时按勾选范围估大小（后端 friend_pack_estimate）
+  useEffect(() => {
+    if (!exportOpen || !friendId) return;
+    const sections: FriendPackSectionsInput = {
+      persona: exportScope.profile || exportScope.lorebook,
+      chat: exportScope.chat,
+      memories: exportScope.stats,
+      moments: exportScope.moments,
+    };
+    m9Api.friendPackEstimate(friendId, sections).then(setPackEstimate).catch(() => setPackEstimate(null));
+  }, [exportOpen, exportScope, friendId]);
 
   // Toast 轻提示自动消失，不常驻遮挡内容
   useEffect(() => {
@@ -215,73 +232,43 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
     }
   };
 
-  /** 每角色导出数据（区别于导出角色卡）：前端生成 JSON，只含这位朋友，绝不含 API Key。 */
+  /**
+   * 每角色导出数据（区别于导出角色卡）：M9⑩ 后端 .xuyu 单朋友包（可选密码加密）/JSON，
+   * 只含这位朋友，绝不含 API Key。格式 / 加密 / 预计大小走后端 friend_pack_*。
+   */
   const doExportData = async () => {
     if (!view || exporting) return;
+    if (packPw && packPw.length < 6) { setToast("密码至少 6 位，或留空不加密"); return; }
+    if (packPw && packPw !== packPw2) { setToast("两次输入的密码不一致"); return; }
     setExporting(true);
     try {
-      const f = view.full;
-      const payload: Record<string, unknown> = {
-        kind: "xuyu-friend-data",
-        version: 1,
-        exportedAt: new Date().toISOString(),
-        note: "只含这位朋友的数据；不含 API Key、不含其他朋友数据。",
+      const sections: FriendPackSectionsInput = {
+        persona: exportScope.profile || exportScope.lorebook,
+        chat: exportScope.chat,
+        memories: exportScope.stats,
+        moments: exportScope.moments,
       };
-      if (exportScope.profile) {
-        payload.profile = {
-          id: f.id,
-          name: f.name,
-          remark: f.remark,
-          signature: f.signature,
-          gender: f.gender,
-          age: f.age,
-          birthday: f.birthday,
-          region: f.region,
-          tags: f.tags,
-          groupName: f.groupName,
-          persona: f.persona,
-          schedule: f.schedule,
-          scheduleOn,
-          restReplyMode: restMode,
-          createdAt: f.createdAt,
-          updatedAt: f.updatedAt,
-        };
-      }
-      if (exportScope.lorebook) payload.lorebook = view.lorebook;
-      if (exportScope.chat) {
-        // 本地可见聊天记录（最近 1000 条，接口分页口径）
-        payload.chatMessages = await chatApi.messages(friendId, 1000).catch(() => []);
-      }
-      if (exportScope.moments) {
-        payload.moments = await socialApi.momentList(friendId, 200).catch(() => []);
-      }
-      if (exportScope.stats) {
-        payload.relationStats = stats ?? (await socialApi.relationStats(friendId).catch(() => null));
-      }
-      const json = JSON.stringify(payload, null, 2);
-      const fileName = `xuyu-friend-${(displayName(f) || f.id).slice(0, 40)}.json`;
-      const blob = new Blob([json], { type: "application/json" });
-      const file = new File([blob], fileName, { type: "application/json" });
+      const res = await m9Api.friendPackExport(friendId, sections, packPw || null, packFormat);
+      const bin = Uint8Array.from(atob(res.b64), (c) => c.charCodeAt(0));
+      const mime = packFormat === "xuyu" ? "application/octet-stream" : "application/json";
+      const file = new File([bin], res.fileName, { type: mime });
       const nav = navigator as Navigator & {
         canShare?: (d: { files: File[] }) => boolean;
         share?: (d: { files: File[]; title?: string }) => Promise<void>;
       };
       if (nav.canShare?.({ files: [file] }) && nav.share) {
         await nav.share({ files: [file], title: "絮语朋友数据" });
-        setToast("已调起系统分享（JSON，不含 API Key）");
+        setToast(`已调起系统分享（${res.encrypted ? "已加密" : "未加密"}，不含 API Key）`);
       } else if (typeof URL.createObjectURL === "function") {
-        const url = URL.createObjectURL(blob);
+        const url = URL.createObjectURL(file);
         const a = document.createElement("a");
         a.href = url;
-        a.download = fileName;
+        a.download = res.fileName;
         a.click();
         setTimeout(() => URL.revokeObjectURL(url), 1000);
-        setToast("已导出 JSON（不含 API Key）");
-      } else if (navigator.clipboard) {
-        await navigator.clipboard.writeText(json);
-        setToast("已复制导出 JSON 到剪贴板（不含 API Key）");
+        setToast(`已导出 ${res.fileName}（${res.encrypted ? "已加密" : "未加密"}，不含 API Key）`);
       } else {
-        setToast("当前环境不支持分享/下载/复制");
+        setToast(`已保存：${res.savedPath}`);
       }
       setExportOpen(false);
     } catch (e) {
@@ -857,9 +844,10 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
       {exportOpen ? (
         <Sheet onClose={() => setExportOpen(false)} testId="p06-export-data-sheet" tall closeOnMask={false} title={<>导出数据</>}>
           <p className="hint-line" data-testid="p06-export-scope-note">
-            只导出这位朋友的数据，生成一个 JSON 文件在本机分享/保存。
+            只导出这位朋友的数据，生成单朋友数据包在本机分享/保存（.xuyu 可选密码加密 / JSON 明文）。
             绝不包含 API Key，也不包含其他朋友的数据。这与「导出角色卡」不同：
-            角色卡只带人设与世界书，这里可连聊天、动态一起带走。
+            角色卡只带人设与世界书，这里可连聊天、记忆、动态一起带走；
+            换机后在「备份 · 导入」里用「恢复单朋友数据包」找回。
           </p>
           {(
             [
@@ -867,7 +855,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
               ["lorebook", "世界书"],
               ["chat", "聊天记录（最近 1000 条）"],
               ["moments", "她的动态（最近 200 条）"],
-              ["stats", "关系统计（相识天数/消息/记忆条数/Token）"],
+              ["stats", "长期记忆（给她的记忆条目）"],
             ] as const
           ).map(([key, label]) => (
             <label className="switch-row" key={key} data-testid={`p06-export-scope-${key}`}>
@@ -879,6 +867,44 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
               />
             </label>
           ))}
+          {/* M9⑩：格式（.xuyu / JSON）+ 可选密码 + 预计大小（后端估算） */}
+          <div className="segmented" data-testid="p06-pack-format">
+            {(["xuyu", "json"] as const).map((f) => (
+              <button
+                key={f}
+                type="button"
+                className={`segmented__item ${packFormat === f ? "segmented__item--active" : ""}`}
+                data-testid={`p06-pack-format-${f}`}
+                onClick={() => setPackFormat(f)}
+              >
+                {f === "xuyu" ? ".xuyu（可加密）" : "JSON（明文）"}
+              </button>
+            ))}
+          </div>
+          {packFormat === "xuyu" ? (
+            <>
+              <label className="field">
+                <span className="field__label">密码（可选；留空不加密）</span>
+                <input className="field__input" type="password" value={packPw} autoComplete="new-password"
+                  placeholder="设了密码，导入时要输；忘记无法恢复" onChange={(e) => setPackPw(e.target.value)} />
+              </label>
+              {packPw ? (
+                <label className="field">
+                  <span className="field__label">再输一遍密码</span>
+                  <input className="field__input" type="password" value={packPw2} autoComplete="new-password"
+                    placeholder="两次要一致" onChange={(e) => setPackPw2(e.target.value)} />
+                </label>
+              ) : null}
+            </>
+          ) : null}
+          {packEstimate ? (
+            <p className="hint-line" data-testid="p06-pack-estimate">
+              预计大小：{Math.max(1, Math.round(packEstimate.sizeBytes / 1024))} KB
+              {Object.entries(packEstimate.counts)
+                .map(([k, n]) => `${k} ${n} 条`)
+                .join("，")}
+            </p>
+          ) : null}
           <div className="form-actions">
             <button type="button" className="ghost-button" onClick={() => setExportOpen(false)}>
               取消
@@ -890,7 +916,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
               disabled={exporting || !Object.values(exportScope).some(Boolean)}
               onClick={() => void doExportData()}
             >
-              {exporting ? "导出中…" : "导出 JSON"}
+              {exporting ? "导出中…" : "导出数据包"}
             </button>
           </div>
         </Sheet>

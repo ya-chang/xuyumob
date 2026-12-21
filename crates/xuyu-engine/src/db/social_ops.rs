@@ -253,6 +253,8 @@ pub struct SearchHit {
 pub struct SearchHits {
     pub friends: Vec<SearchHit>,
     pub messages: Vec<SearchHit>,
+    /// M9⑨：全局搜索覆盖动态（内容命中；备注已在 friends 命中内）。
+    pub moments: Vec<SearchHit>,
 }
 
 fn snippet_of(text: &str, max: usize) -> String {
@@ -365,6 +367,51 @@ pub fn search_all(conn: &Connection, query: &str, limit: u32) -> Result<SearchHi
             });
         }
     }
+
+    // M9⑨：动态内容搜索（全部本地 LIKE；动态无 friend_id 归属时 friend_name=「我的动态」）。
+    {
+        let mut stmt = conn.prepare(
+            "SELECT id, author_type, friend_id, content, created_at FROM moments
+             WHERE deleted_at IS NULL AND content LIKE ?1
+             ORDER BY created_at DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![pattern, limit], |row| {
+            Ok((
+                row.get::<_, String>(0)?,
+                row.get::<_, String>(1)?,
+                row.get::<_, Option<String>>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, i64>(4)?,
+            ))
+        })?;
+        for row in rows {
+            let (id, author_type, friend_id_col, content, created_at) = row?;
+            let (friend_id, friend_name, avatar) = if author_type == "friend" {
+                if let Some(fid) = friend_id_col {
+                    let info: Option<(String, String, Option<String>)> = conn
+                        .query_row(
+                            "SELECT id, name, avatar_path FROM friends WHERE id = ?1 AND deleted_at IS NULL",
+                            params![fid],
+                            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+                        )
+                        .optional()?;
+                    info.unwrap_or((fid, "朋友".to_string(), None))
+                } else {
+                    (String::new(), "朋友".to_string(), None)
+                }
+            } else {
+                (String::new(), "我的动态".to_string(), None)
+            };
+            hits.moments.push(SearchHit {
+                friend_id,
+                friend_name,
+                avatar,
+                message_id: Some(id),
+                snippet: snippet_of(&content, 60),
+                created_at: Some(created_at),
+            });
+        }
+    }
     Ok(hits)
 }
 
@@ -399,6 +446,9 @@ pub struct MomentRow {
     pub thumbs: Vec<String>,
     pub location: Option<String>,
     pub created_at: i64,
+    /// M9⑦：可见性 "all"（全部朋友）| "private"（仅自己）。
+    #[serde(default)]
+    pub visibility: String,
 }
 
 #[derive(Debug, Clone)]
@@ -410,13 +460,19 @@ pub struct NewMoment<'a> {
     /// 已写入私有目录的图片文件名列表（原图不进库）
     pub images: &'a [String],
     pub location: Option<&'a str>,
+    /// M9⑦："all" | "private"；None/非法值按 "all"。
+    pub visibility: Option<&'a str>,
 }
 
 pub fn insert_moment(conn: &Connection, m: &NewMoment<'_>) -> Result<()> {
     let now = now_ms();
+    let visibility = match m.visibility {
+        Some("private") => "private",
+        _ => "all",
+    };
     conn.execute(
-        "INSERT INTO moments (id, author_type, friend_id, content, images, location, created_at, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?7)",
+        "INSERT INTO moments (id, author_type, friend_id, content, images, location, visibility, created_at, updated_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8)",
         params![
             m.id,
             m.author_kind,
@@ -424,6 +480,7 @@ pub fn insert_moment(conn: &Connection, m: &NewMoment<'_>) -> Result<()> {
             m.content,
             serde_json::to_string(m.images).unwrap_or_else(|_| "[]".to_string()),
             m.location,
+            visibility,
             now,
         ],
     )?;
@@ -431,7 +488,7 @@ pub fn insert_moment(conn: &Connection, m: &NewMoment<'_>) -> Result<()> {
 }
 
 const MOMENT_COLS: &str =
-    "id, author_type, friend_id, content, images, location, created_at";
+    "id, author_type, friend_id, content, images, location, created_at, visibility";
 
 fn moment_author(
     conn: &Connection,
@@ -482,11 +539,12 @@ pub fn list_moments(
             row.get::<_, String>(4)?,
             row.get::<_, Option<String>>(5)?,
             row.get::<_, i64>(6)?,
+            row.get::<_, String>(7)?,
         ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (id, author_type, friend_id, content, images_json, location, created_at) = row?;
+        let (id, author_type, friend_id, content, images_json, location, created_at, visibility) = row?;
         let (author_name, author_avatar) =
             moment_author(conn, &author_type, friend_id.as_deref())
                 .unwrap_or_else(|_| ("我".to_string(), None));
@@ -501,6 +559,7 @@ pub fn list_moments(
             thumbs: Vec::new(),
             location,
             created_at,
+            visibility,
         });
     }
     Ok(out)
@@ -520,11 +579,12 @@ pub fn get_moment(conn: &Connection, id: &str) -> Result<Option<MomentRow>> {
                     row.get::<_, String>(4)?,
                     row.get::<_, Option<String>>(5)?,
                     row.get::<_, i64>(6)?,
+                    row.get::<_, String>(7)?,
                 ))
             },
         )
         .optional()?;
-    if let Some((id, author_type, friend_id, content, images_json, location, created_at)) = row
+    if let Some((id, author_type, friend_id, content, images_json, location, created_at, visibility)) = row
     {
         let (author_name, author_avatar) =
             moment_author(conn, &author_type, friend_id.as_deref())
@@ -540,6 +600,7 @@ pub fn get_moment(conn: &Connection, id: &str) -> Result<Option<MomentRow>> {
             thumbs: Vec::new(),
             location,
             created_at,
+            visibility,
         }));
     }
     Ok(None)

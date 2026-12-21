@@ -208,6 +208,7 @@ pub fn moment_save(
     thumbs: Option<Vec<String>>,
     location: Option<String>,
     author_friend_id: Option<String>,
+    visibility: Option<String>,
 ) -> Result<MomentRow, String> {
     if images.len() > 9 {
         return Err("最多 9 张图片".to_string());
@@ -225,6 +226,7 @@ pub fn moment_save(
         content: content.trim(),
         images: &names,
         location: location.as_deref(),
+        visibility: visibility.as_deref(),
     };
     with_db(&state, |conn| social_ops::insert_moment(conn, &moment))?;
     let data_dir = state.data_dir.clone();

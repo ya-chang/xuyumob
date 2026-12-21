@@ -193,10 +193,11 @@ describe("P14 设置（M3 验收4）", () => {
     render(<SettingsPage parentTab="me" />);
     // UI 重做轮 M6U-B：聊天细节分组折叠，先展开再交互（断言不弱化）
     fireEvent.click(screen.getByTestId("p14-fold-chat").querySelector(".fold-header")!);
-    // 气泡 Token 开关无聊天页消费者：标注未生效并禁用，不做假设置
+    // M9：气泡 Token 显示已接真（聊天页 init.showTokenUsage 消费）
     const usage = screen.getByTestId("p14-show-usage").querySelector("input") as HTMLInputElement;
-    expect(usage.disabled).toBe(true);
-    expect(screen.getByTestId("p14-show-usage").textContent).toContain("未生效");
+    expect(usage.disabled).toBe(false);
+    fireEvent.click(usage);
+    expect(api.settingSet).toHaveBeenCalledWith("chat.show_token_usage", expect.any(String));
     const toggle = screen.getByTestId("p14-show-thinking").querySelector("input") as HTMLInputElement;
     fireEvent.click(toggle);
     expect(api.settingSet).toHaveBeenCalledWith("chat.show_thinking", expect.any(String));

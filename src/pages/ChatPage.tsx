@@ -34,6 +34,9 @@ import {
 } from "../lib/presence";
 import { STICKERS } from "../lib/stickers";
 import { fmtTime, renderRich } from "../lib/chat-format";
+import { m9Api } from "../lib/api";
+import type { ContextUsageView, MemoryEntryView, MemoryLayerStatsView, PromptPackView } from "../lib/api";
+import { compressImage } from "../lib/image";
 
 // ---------------------------------------------------------------------------
 // 小工具
@@ -482,6 +485,15 @@ export function ChatPage({
   const [streamReasoning, setStreamReasoning] = useState("");
   const [busy, setBusy] = useState(false);
   const [input, setInput] = useState("");
+  // M9⑫：插件 prompt: 动作 → 插入输入框（白名单文本，派发方见 PluginSlot runAction）
+  useEffect(() => {
+    const onPromptInsert = (ev: Event) => {
+      const text = (ev as CustomEvent<{ text?: string }>).detail?.text ?? "";
+      if (text) setInput((prev) => (prev ? prev + text : text));
+    };
+    window.addEventListener("xuyu-prompt-insert", onPromptInsert);
+    return () => window.removeEventListener("xuyu-prompt-insert", onPromptInsert);
+  }, []);
   const [quote, setQuote] = useState<string | null>(null);
   // M8：引用携带消息 id，引用条点击跳转原消息并高亮（持久化 draftQuote 仍只有文本，id 为会话内状态）
   const [quoteId, setQuoteId] = useState<string | null>(null);
@@ -537,6 +549,22 @@ export function ChatPage({
   const [myAvatar, setMyAvatar] = useState<string | null>(null);
   const [memoryCount, setMemoryCount] = useState<number | null>(null);
   const [packList, setPackList] = useState<Array<{ id: string; name: string; scope: string; entries: number }>>([]);
+  // M9④⑤⑥：记忆三层 / 上下文分层用量 / 我的提示词包（后端真数据，占位作废）
+  const [ctxUsage, setCtxUsage] = useState<ContextUsageView | null>(null);
+  const [memStats, setMemStats] = useState<MemoryLayerStatsView | null>(null);
+  const [memEntries, setMemEntries] = useState<MemoryEntryView[]>([]);
+  const [anchorInput, setAnchorInput] = useState("");
+  const [dbPacks, setDbPacks] = useState<PromptPackView[]>([]);
+  const [packFormOpen, setPackFormOpen] = useState(false);
+  const [packForm, setPackForm] = useState({ name: "", content: "", scope: "global" });
+  // M9②：拍自己的后缀（全局设置 me.pat_suffix，随备份走 settings 表）
+  const [selfPatSuffix, setSelfPatSuffix] = useState("");
+  // M9⑪：附件九宫格（图片/拍照/文件/位置）隐藏选择器与位置弹层
+  const imagePickRef = useRef<HTMLInputElement | null>(null);
+  const cameraPickRef = useRef<HTMLInputElement | null>(null);
+  const filePickRef = useRef<HTMLInputElement | null>(null);
+  const [locationOpen, setLocationOpen] = useState(false);
+  const [locationText, setLocationText] = useState("");
   const [searchQuery, setSearchQuery] = useState("");
   const [searchHits, setSearchHits] = useState<Array<{ messageId: string; snippet: string; createdAt: number | null }>>([]);
   const [searchState, setSearchState] = useState<"idle" | "loading" | "done">("idle");
@@ -605,6 +633,85 @@ export function ChatPage({
     setToast(text);
     setTimeout(() => setToast(null), 2200);
   }, []);
+
+  // M9②：作息三件套真入库（schedule JSON 随 friend_save 落库、进备份；
+  // localStorage presence 同步写仅作状态点即时呈现，不再是唯一存储）。
+  const persistSchedule = useCallback(
+    async (patch: { enabled?: boolean; restReply?: string; patSuffix?: string }) => {
+      try {
+        const view = await api.friendGet(friendId);
+        if (!view) return;
+        const s = view.full.schedule;
+        await api.friendSave({
+          id: friendId,
+          name: view.full.name,
+          remark: view.full.remark,
+          avatar: view.full.avatarPath,
+          cover: view.full.coverPath,
+          signature: view.full.signature,
+          gender: view.full.gender,
+          age: view.full.age,
+          birthday: view.full.birthday,
+          region: view.full.region,
+          tags: view.full.tags,
+          groupName: view.full.groupName,
+          persona: view.full.persona,
+          schedule: {
+            start: s.start,
+            end: s.end,
+            enabled: patch.enabled ?? s.enabled ?? true,
+            restReply: patch.restReply ?? s.restReply ?? "normal",
+            patSuffix: patch.patSuffix ?? s.patSuffix ?? "",
+          },
+        });
+      } catch {
+        showToast("作息设置保存失败，请重试");
+      }
+    },
+    [friendId, showToast],
+  );
+
+  // M9⑥：我的提示词包（prompt_packs 表）——列表/启停/排序/删除走后端。
+  const reloadDbPacks = useCallback(() => {
+    void m9Api.promptPackList().then(setDbPacks).catch(() => undefined);
+  }, []);
+  useEffect(() => { reloadDbPacks(); }, [reloadDbPacks]);
+
+  // M9⑤：上下文分层用量——打开占用明细时取真实数据（四项相加=总量）。
+  useEffect(() => {
+    if (!usageOpen) return;
+    void m9Api.contextUsage(friendId).then(setCtxUsage).catch(() => setCtxUsage(null));
+  }, [usageOpen, friendId]);
+
+  // M9④：记忆三层——打开记忆抽屉时取条数/条目/本轮注入量。
+  const reloadMemory = useCallback(() => {
+    void Promise.all([m9Api.memoryStats(friendId), m9Api.memoryEntries(friendId)])
+      .then(([st, es]) => { setMemStats(st); setMemEntries(es); })
+      .catch(() => undefined);
+  }, [friendId]);
+  useEffect(() => { if (memoryOpen) reloadMemory(); }, [memoryOpen, reloadMemory]);
+
+  // M9②：拍自己后缀（全局设置）。
+  useEffect(() => {
+    void api.settingGet("me.pat_suffix").then((v) => setSelfPatSuffix(v ?? "")).catch(() => undefined);
+  }, []);
+
+  // M9⑪：附件发送（图片/拍照走前端压缩后上行；文件/位置走后端 meta.attach 标记）。
+  // load 在下方定义，回调体延迟执行安全；依赖不列 load（列出即触发 TDZ）。
+  // eslint-disable-next-line react-hooks/exhaustive-deps
+  const sendAttachment = useCallback(
+    async (kind: "image" | "camera" | "file" | "location", data: string, name?: string) => {
+      try {
+        await m9Api.sendAttachment(friendId, kind, data, name);
+        showToast(kind === "location" ? "位置已发送" : "附件已发送");
+        await load();
+        requestAnimationFrame(() => scrollToBottom(true));
+      } catch (e) {
+        showToast(String(e));
+      }
+    },
+    [friendId, showToast],
+  );
 
   // 审计⑨：从消息页搜索命中定位到消息——滚动到该气泡并短暂高亮。
   const anchorRef = useRef<string | null | undefined>(undefined);
@@ -1404,7 +1511,7 @@ export function ChatPage({
                 onAvatarDetail={() => navigate(b.row.role === "user" ? "/me" : `/friend/${friendId}`)}
                 onPat={() => {
                   // 拍一拍系统行（本地展示，不入库）；显示名备注优先 + 自定义后缀
-                  const line = b.row.role === "user" ? "你拍了拍自己" : `你拍了拍${friendDisplay}${patSuffix}`;
+                  const line = b.row.role === "user" ? `你拍了拍自己${selfPatSuffix}` : `你拍了拍${friendDisplay}${patSuffix}`;
                   setPatLines((prev) => [...prev.slice(-2), line]);
                   scrollToBottom(true);
                 }}
@@ -1769,23 +1876,27 @@ export function ChatPage({
 
       {panel === "attach" ? (
         <div className="chat-attach-panel" data-testid="attach-panel">
-          {/* 定版附件九宫格：后端未开放项诚实禁用，不做假入口 */}
+          {/* 定版附件九宫格：M9⑪ 后端已开放图片/拍照/文件/位置（8MB 上限，压缩后上行） */}
           <div className="chat-attach-panel__grid">
-            <button type="button" className="chat-attach-panel__item" disabled data-testid="attach-image-disabled">
-              <Icon name="image" size={22} />图片<small>暂未开放</small>
+            <button type="button" className="chat-attach-panel__item" data-testid="attach-image"
+              onClick={() => imagePickRef.current?.click()}>
+              <Icon name="image" size={22} />图片<small>压缩后发送</small>
             </button>
-            <button type="button" className="chat-attach-panel__item" disabled data-testid="attach-camera-disabled">
-              <InlineIcon kind="camera" />拍照<small>暂未开放</small>
+            <button type="button" className="chat-attach-panel__item" data-testid="attach-camera"
+              onClick={() => cameraPickRef.current?.click()}>
+              <InlineIcon kind="camera" />拍照<small>压缩后发送</small>
             </button>
-            <button type="button" className="chat-attach-panel__item" disabled data-testid="attach-file-disabled">
-              <InlineIcon kind="file" />文件<small>暂未开放</small>
+            <button type="button" className="chat-attach-panel__item" data-testid="attach-file"
+              onClick={() => filePickRef.current?.click()}>
+              <InlineIcon kind="file" />文件<small>随消息发送</small>
             </button>
             <button type="button" className="chat-attach-panel__item" data-testid="attach-voice"
               onClick={() => startVoice()}>
               <InlineIcon kind="mic" />语音<small>转文字可改再发</small>
             </button>
-            <button type="button" className="chat-attach-panel__item" disabled data-testid="attach-location-disabled">
-              <InlineIcon kind="pin" />位置<small>暂未开放</small>
+            <button type="button" className="chat-attach-panel__item" data-testid="attach-location"
+              onClick={() => { setPanel("none"); setLocationOpen(true); }}>
+              <InlineIcon kind="pin" />位置<small>发送地点名</small>
             </button>
             <button type="button" className="chat-attach-panel__item" data-testid="attach-compress"
               disabled={compressing}
@@ -1958,6 +2069,8 @@ export function ChatPage({
                   setScheduleOn(friendId, on);
                   setScheduleOnState(on);
                   setNow(new Date());
+                  // M9②：总开关真入库（进备份；localStorage 仅即时状态点）
+                  void persistSchedule({ enabled: on });
                 }} />
             </label>
             {scheduleOn ? (
@@ -1970,7 +2083,7 @@ export function ChatPage({
                   <label className="chat-rest-modes__row" key={mode}>
                     <input type="radio" name="chat-rest-mode" data-testid={`chat-rest-mode-${mode}`}
                       checked={restMode === mode}
-                      onChange={() => { setRestReplyMode(friendId, mode); setRestModeState(mode); }} />
+                      onChange={() => { setRestReplyMode(friendId, mode); setRestModeState(mode); void persistSchedule({ restReply: mode }); }} />
                     <span>{label}<small className="chat-setting__sub">{sub}</small></span>
                   </label>
                 ))}
@@ -1986,7 +2099,7 @@ export function ChatPage({
               <input id="chat-pat-suffix" className="text-input chat-pat-row__input"
                 data-testid="chat-pat-suffix" value={patSuffix} maxLength={12}
                 autoComplete="off" placeholder="的肩膀"
-                onChange={(e) => { setPatSuffixState(e.target.value); writePatSuffix(friendId, e.target.value); }} />
+                onChange={(e) => { setPatSuffixState(e.target.value); writePatSuffix(friendId, e.target.value); }} onBlur={() => void persistSchedule({ patSuffix })} />
             </div>
             <label className="switch-row" data-testid="chat-show-thinking">
               <span>显示思考过程</span>
@@ -2016,6 +2129,60 @@ export function ChatPage({
         </Sheet>
       ) : null}
 
+      {/* M9⑪：附件隐藏选择器与位置弹层 */}
+      <input ref={imagePickRef} type="file" accept="image/*" hidden data-testid="attach-image-input"
+        onChange={async (e) => {
+          const f = e.target.files?.[0];
+          e.target.value = "";
+          if (!f) return;
+          try {
+            const { full } = await compressImage(f);
+            await sendAttachment("image", full);
+          } catch {
+            showToast("图片处理失败，请重试");
+          }
+        }} />
+      <input ref={cameraPickRef} type="file" accept="image/*" capture="environment" hidden data-testid="attach-camera-input"
+        onChange={async (e) => {
+          const f = e.target.files?.[0];
+          e.target.value = "";
+          if (!f) return;
+          try {
+            const { full } = await compressImage(f);
+            await sendAttachment("camera", full);
+          } catch {
+            showToast("拍照处理失败，请重试");
+          }
+        }} />
+      <input ref={filePickRef} type="file" hidden data-testid="attach-file-input"
+        onChange={(e) => {
+          const f = e.target.files?.[0];
+          e.target.value = "";
+          if (!f) return;
+          const reader = new FileReader();
+          reader.onload = () => void sendAttachment("file", String(reader.result), f.name);
+          reader.onerror = () => showToast("文件读取失败，请重试");
+          reader.readAsDataURL(f);
+        }} />
+      {locationOpen ? (
+        <Sheet onClose={() => setLocationOpen(false)} title={<>发送位置</>}>
+          <p className="sheet__hint">输入地点名称（如「西湖断桥」），作为位置消息发送给 {friendDisplay}。</p>
+          <input className="text-input" data-testid="location-input" value={locationText} maxLength={60}
+            placeholder="地点名称" autoComplete="off" onChange={(e) => setLocationText(e.target.value)} />
+          <div className="leave-actions">
+            <button type="button" className="primary-button" data-testid="location-send"
+              disabled={!locationText.trim()}
+              onClick={() => {
+                const v = locationText.trim();
+                if (!v) return;
+                setLocationOpen(false);
+                setLocationText("");
+                void sendAttachment("location", v);
+              }}>发送</button>
+            <button type="button" className="ghost-button" onClick={() => setLocationOpen(false)}>取消</button>
+          </div>
+        </Sheet>
+      ) : null}
       {usageOpen ? (
         <Sheet onClose={() => setUsageOpen(false)} title={<>上下文占用明细</>}>
             <ul className="usage-list" data-testid="usage-detail">
@@ -2026,10 +2193,12 @@ export function ChatPage({
                   : "（窗口未知，服务商未标注，不做推测）"}
                 。超过 70% 变黄、90% 变红并提示压缩。
               </li>
-              <li>人设与世界设定：后端未返回分层用量，不做本地估算</li>
-              <li>记忆注入（上限 {MEMORY_INJECT_CAP}，仅记忆三层）：后端未返回本轮注入量</li>
-              <li>提示词包（已启用 {packList.length} 个）：{init.promptPackTokens} Token（后端估算，计入占用，不占记忆的 {MEMORY_INJECT_CAP}）</li>
-              <li>对话历史与摘要（最近 15 轮 + 摘要）：后端未返回分层用量</li>
+              <li>人设与世界设定：{ctxUsage ? `${ctxUsage.personaTokens} Token` : "加载中…"}</li>
+              <li>记忆注入（上限 {MEMORY_INJECT_CAP}，仅记忆三层）：{ctxUsage ? `${ctxUsage.memoryTokens} Token` : "加载中…"}{memStats ? `（本轮注入 ${memStats.lastInjectTokens}）` : ""}</li>
+              <li>提示词包（已启用 {packList.length} 个）：{init.promptPackTokens} Token（后端估算，计入人设层，不占记忆的 {MEMORY_INJECT_CAP}）</li>
+              <li>对话历史与摘要（与发送同窗口，含 carryTurns 换算）：{ctxUsage ? `${ctxUsage.historyTokens} Token` : "加载中…"}</li>
+              <li>思考过程（历史消息内）：{ctxUsage ? `${ctxUsage.thinkingTokens} Token` : "加载中…"}</li>
+              <li>四项合计：{ctxUsage ? `${ctxUsage.totalTokens} Token` : "—"}{ctxUsage?.contextWindow ? ` / 模型窗口 ${ctxUsage.contextWindow}` : "（窗口未知）"}</li>
               <li>
                 本对话累计：入 {init.usage.session.inputTokens} / 出 {init.usage.session.outputTokens} /
                 合计 {init.usage.session.totalTokens}（{init.usage.session.turns} 次回复）；
@@ -2082,16 +2251,42 @@ export function ChatPage({
               {memoryCount != null ? `当前共 ${memoryCount} 条记忆。` : ""}
             </p>
             <ul className="usage-list" data-testid="memory-detail">
-              <li>① 核心锚点 · 长期保留：后端未返回条数与内容</li>
-              <li>② 活跃上下文 · 随对话更新：后端未返回条数与本轮命中</li>
-              <li>③ 临时状态 · 当下情绪与场景：后端未返回项数</li>
-              <li>每轮注入上限 {MEMORY_INJECT_CAP} Token · 只算记忆三层；本轮注入量后端未返回</li>
+              <li>① 核心锚点 · 长期保留：{memStats ? `${memStats.anchorCount} 条` : "加载中…"}</li>
+              <li>② 活跃上下文 · 随对话更新：{memStats ? `${memStats.activeCount} 条` : "加载中…"}</li>
+              <li>③ 临时状态 · 当下情绪与场景：{memStats ? `${memStats.ephemeralCount} 条` : "加载中…"}</li>
+              <li>对话摘要：{memStats ? `${memStats.summaryCount} 条` : "加载中…"}；每轮注入上限 {MEMORY_INJECT_CAP} Token · 只算记忆三层；本轮注入量 {memStats ? `${memStats.lastInjectTokens} Token` : "加载中…"}</li>
             </ul>
             <p className="sheet__hint">
               不占这 {MEMORY_INJECT_CAP} 的：人设与世界设定、已启用提示词包、最近 15 轮对话与摘要。
               超限时先裁临时状态、再裁活跃命中的低权重条，核心锚点最后裁；单条记忆最长 120 字。
-              锚点的查看 / 添加 / 删除 / 清空需后端记忆接口，当前未开放，不做假按钮。
+              锚点为核心锚点层（长期保留），下方可查看 / 添加 / 删除 / 清空，全部走后端记忆接口。
             </p>
+            <div className="anchor-ops" data-testid="memory-anchor-ops">
+              <div className="chat-search-row">
+                <input className="text-input chat-search-row__input" data-testid="memory-anchor-input"
+                  value={anchorInput} maxLength={120} placeholder="添加核心锚点（最长 120 字）" autoComplete="off"
+                  onChange={(e) => setAnchorInput(e.target.value)} />
+                <button type="button" className="primary-button" data-testid="memory-anchor-add"
+                  disabled={!anchorInput.trim()}
+                  onClick={() => {
+                    const v = anchorInput.trim();
+                    if (!v) return;
+                    void m9Api.memoryAnchorAdd(friendId, v).then(() => { setAnchorInput(""); reloadMemory(); showToast("锚点已添加"); }).catch((e) => showToast(String(e)));
+                  }}>添加</button>
+              </div>
+              <ul className="usage-list" data-testid="memory-anchor-list">
+                {memEntries.filter((e) => e.layer === 0).map((e) => (
+                  <li key={e.id}>
+                    {e.content}
+                    <button type="button" className="ghost-button" data-testid="memory-anchor-del"
+                      onClick={() => { void m9Api.memoryAnchorDelete(friendId, e.id).then(() => reloadMemory()).catch(() => undefined); }}>删除</button>
+                  </li>
+                ))}
+                {memEntries.filter((e) => e.layer === 0).length === 0 ? <li>还没有核心锚点</li> : null}
+              </ul>
+              <button type="button" className="danger-button" data-testid="memory-anchor-clear"
+                onClick={() => { void m9Api.memoryAnchorClear(friendId).then((n) => { reloadMemory(); showToast(`已清空 ${n} 条锚点`); }).catch(() => undefined); }}>清空核心锚点</button>
+            </div>
             <button type="button" className="ghost-button" onClick={() => setMemoryOpen(false)}>关闭</button>
         </Sheet>
       ) : null}
@@ -2102,21 +2297,69 @@ export function ChatPage({
               启用的包每轮自动注入，占用计入上下文条（不占记忆的 {MEMORY_INJECT_CAP}）；
               表情面板底部的临时芯片只插入一次、仅本次。
             </p>
-            {packList.length === 0 ? (
+            {packList.length === 0 && dbPacks.length === 0 ? (
               <div className="chat-panel-empty" data-testid="packs-empty">
                 <p>还没有已启用的提示词包</p>
               </div>
             ) : (
               <ul className="usage-list" data-testid="packs-detail">
+                {dbPacks.map((pack, idx) => (
+                  <li key={pack.id} data-testid="db-pack-item">
+                    {pack.name} · {pack.scope === "global" ? "全局" : "仅本朋友"} · {pack.enabled ? "自动注入" : "已停用"}
+                    <button type="button" className="ghost-button" data-testid="db-pack-toggle"
+                      onClick={() => { void m9Api.promptPackSetEnabled(pack.id, !pack.enabled).then(reloadDbPacks).catch(() => undefined); }}>
+                      {pack.enabled ? "停用" : "启用"}</button>
+                    <button type="button" className="ghost-button" data-testid="db-pack-up" disabled={idx === 0}
+                      onClick={() => {
+                        const ids = dbPacks.map((p) => p.id);
+                        [ids[idx - 1], ids[idx]] = [ids[idx], ids[idx - 1]];
+                        void m9Api.promptPackReorder(ids).then(reloadDbPacks).catch(() => undefined);
+                      }}>上移</button>
+                    <button type="button" className="ghost-button" data-testid="db-pack-down" disabled={idx === dbPacks.length - 1}
+                      onClick={() => {
+                        const ids = dbPacks.map((p) => p.id);
+                        [ids[idx + 1], ids[idx]] = [ids[idx], ids[idx + 1]];
+                        void m9Api.promptPackReorder(ids).then(reloadDbPacks).catch(() => undefined);
+                      }}>下移</button>
+                    <button type="button" className="ghost-button" data-testid="db-pack-del"
+                      onClick={() => { void m9Api.promptPackDelete(pack.id).then(() => { reloadDbPacks(); showToast("已删除"); }).catch(() => undefined); }}>删除</button>
+                  </li>
+                ))}
                 {packList.map((pack) => (
                   <li key={pack.id}>
-                    {pack.name} · {pack.scope === "global" ? "全局" : "仅本朋友"} · {pack.entries} 条
+                    {pack.name} · {pack.scope === "global" ? "全局" : "仅本朋友"} · {pack.entries} 条（插件包，管理在插件中心）
                   </li>
                 ))}
                 <li>本轮自动注入占用：{init.promptPackTokens} Token（后端估算）</li>
               </ul>
             )}
-            <p className="sheet__hint">新建 / 编辑 / 排序提示词包需后端接口，当前在插件中心管理已装包。</p>
+            <button type="button" className="ghost-button" data-testid="db-pack-new"
+              onClick={() => setPackFormOpen((v) => !v)}>{packFormOpen ? "收起新建" : "新建提示词包"}</button>
+            {packFormOpen ? (
+              <div className="pack-form" data-testid="db-pack-form">
+                <input className="text-input" data-testid="db-pack-name" placeholder="名称（如：说话风格）" maxLength={30}
+                  value={packForm.name} onChange={(e) => setPackForm({ ...packForm, name: e.target.value })} />
+                <textarea className="text-input" data-testid="db-pack-content" placeholder="提示词内容" maxLength={2000}
+                  value={packForm.content} onChange={(e) => setPackForm({ ...packForm, content: e.target.value })} />
+                <select data-testid="db-pack-scope" value={packForm.scope}
+                  onChange={(e) => setPackForm({ ...packForm, scope: e.target.value })}>
+                  <option value="global">全局（所有朋友）</option>
+                  <option value="friend">仅本朋友</option>
+                </select>
+                <button type="button" className="primary-button" data-testid="db-pack-save"
+                  disabled={!packForm.name.trim() || !packForm.content.trim()}
+                  onClick={() => {
+                    void m9Api.promptPackSave({
+                      name: packForm.name.trim(),
+                      content: packForm.content.trim(),
+                      scope: packForm.scope,
+                      friendId: packForm.scope === "friend" ? friendId : null,
+                      enabled: true,
+                    }).then(() => { setPackForm({ name: "", content: "", scope: "global" }); setPackFormOpen(false); reloadDbPacks(); showToast("提示词包已创建"); }).catch((e) => showToast(String(e)));
+                  }}>保存并启用</button>
+              </div>
+            ) : null}
+            <p className="sheet__hint">启用 = 每轮自动注入（按生效范围）；停用即不注入。表情面板底部的临时芯片只插入一次、仅本次。插件包在插件中心管理。</p>
             <div className="leave-actions">
               <button type="button" className="ghost-button" data-testid="packs-go-plugins"
                 onClick={() => { setPacksOpen(false); navigate("/plugins"); }}>去插件中心获取提示词包</button>

@@ -2,7 +2,7 @@ import { Sheet } from "../components/Sheet";
 import { useEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { PageHeader } from "../components/ShellParts";
-import { socialApi, type MeProfile } from "../lib/api";
+import { api, socialApi, type MeProfile } from "../lib/api";
 import { compressImage } from "../lib/image";
 import { forceLeave, goBack, setLeaveGuard, type LeaveIntent } from "../lib/router";
 import { Avatar } from "./TabPages";
@@ -16,6 +16,9 @@ export function MeEditPage(): ReactElement {
   const [loaded, setLoaded] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const [saving, setSaving] = useState(false);
+  // M9②：拍自己时的后缀（全局设置 me.pat_suffix，随备份走 settings 表，聊天页拍一拍消费）
+  const [patSuffix, setPatSuffix] = useState("");
+  const patBase = useRef("");
   const [toast, setToast] = useState<string | null>(null);
   // M3 审计⑫：未保存返回三选一守卫（保存并退出 / 不保存退出 / 继续编辑）
   const baseline = useRef<MeProfile | null>(null);
@@ -24,7 +27,8 @@ export function MeEditPage(): ReactElement {
     baseline.current != null &&
     (profile.name !== baseline.current.name ||
       profile.avatar !== baseline.current.avatar ||
-      profile.signature !== baseline.current.signature);
+      profile.signature !== baseline.current.signature ||
+        patSuffix !== patBase.current);
 
   const load = () => {
     setLoadError(false);
@@ -37,6 +41,15 @@ export function MeEditPage(): ReactElement {
         setLoaded(true);
       })
       .catch(() => setLoadError(true));
+    // M9②：拍自己后缀（settings 独立取，失败不阻塞资料加载）
+    void api
+      .settingGet("me.pat_suffix")
+      .then((s) => {
+        const v = s ?? "";
+        patBase.current = v;
+        setPatSuffix(v);
+      })
+      .catch(() => undefined);
   };
 
   useEffect(load, []);
@@ -78,6 +91,8 @@ export function MeEditPage(): ReactElement {
     try {
       const next = { ...profile, name: profile.name.trim() };
       await socialApi.meProfileSet(next);
+      await api.settingSet("me.pat_suffix", patSuffix).catch(() => undefined);
+      patBase.current = patSuffix;
       baseline.current = next;
       setProfile(next);
       return true;
@@ -168,6 +183,7 @@ export function MeEditPage(): ReactElement {
                 data-testid="me-edit-signature"
               />
             </label>
+            {/* M9②：拍自己时的后缀（settings.me.pat_suffix；聊天页「你拍了拍自己＋后缀」消费） */}             <label className="field">               <span className="field__label">拍自己时的后缀</span>               <input                 className="field__input"                 type="text"                 value={patSuffix}                 maxLength={16}                 placeholder="的肩膀（默认）"                 onChange={(e) => setPatSuffix(e.target.value)}                 data-testid="me-edit-pat-suffix"               />               <span className="hint-line">拍一拍自己时显示成「你拍了拍自己＋这里」，留空用默认「的肩膀」。随备份一起走。</span>             </label>
             <p className="hint-line">资料只保存在本机，没有账号，也没有云同步。</p>
           </>
         )}

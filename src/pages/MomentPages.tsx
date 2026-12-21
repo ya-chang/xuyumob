@@ -4,6 +4,7 @@ import type { ReactElement } from "react";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
 import { api, socialApi, type FriendListItem, type MomentRow } from "../lib/api";
+import { m9Api, type MomentCommentView, type MomentSocialView } from "../lib/api";
 import { compressImage } from "../lib/image";
 import { goBack, navigate, useNav } from "../lib/router";
 import { Avatar, LongPressable } from "./TabPages";
@@ -37,6 +38,8 @@ interface Draft {
   images: DraftImage[];
   location: string;
   authorFriendId: string | null;
+  /** M9⑦：可见范围 "all" | "private"（仅自己可见） */
+  visibility: string;
 }
 
 function loadDraft(): Draft {
@@ -54,12 +57,13 @@ function loadDraft(): Draft {
         images: imgs,
         location: parsed.location ?? "",
         authorFriendId: parsed.authorFriendId ?? null,
+        visibility: parsed.visibility === "private" ? "private" : "all",
       };
     }
   } catch {
     // 忽略坏草稿
   }
-  return { content: "", images: [], location: "", authorFriendId: null };
+  return { content: "", images: [], location: "", authorFriendId: null, visibility: "all" };
 }
 
 // ---------------------------------------------------------------------------
@@ -139,6 +143,7 @@ export function MomentPublishPage(): ReactElement {
         draft.images.map((it) => it.thumb),
         draft.location.trim() || null,
         draft.authorFriendId,
+        draft.visibility,
       );
       try {
         localStorage.removeItem(DRAFT_KEY);
@@ -297,8 +302,22 @@ export function MomentPublishPage(): ReactElement {
             data-testid="moment-location"
           />
         </label>
-        {/* 后端 moment_save 无 visibility 参数：「谁可以看（全部朋友/仅自己）」待后端补字段，
-            前端不放假选择器；现动态只保存在本机。 */}
+        {/* M9⑦：谁可以看（全部朋友 / 仅自己）真生效，随 moment_save 的 visibility 入库 */}
+        <fieldset className="moment-visibility" data-testid="moment-visibility">
+          <legend className="moment-field-hint">谁可以看</legend>
+          <label className="moment-visibility__row">
+            <input type="radio" name="moment-visibility" data-testid="moment-visibility-all"
+              checked={draft.visibility !== "private"}
+              onChange={() => setDraft((d) => ({ ...d, visibility: "all" }))} />
+            <span>全部朋友</span>
+          </label>
+          <label className="moment-visibility__row">
+            <input type="radio" name="moment-visibility" data-testid="moment-visibility-private"
+              checked={draft.visibility === "private"}
+              onChange={() => setDraft((d) => ({ ...d, visibility: "private" }))} />
+            <span>仅自己（只在自己的动态里可见）</span>
+          </label>
+        </fieldset>
         <p className="moment-field-hint">动态只保存在本机，不联网同步。</p>
       </div>
 
@@ -360,6 +379,17 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [confirmDelete, setConfirmDelete] = useState(false);
   const [preview, setPreview] = useState<number | null>(null);
+  // M9⑦：评论 / 点赞 / 可见范围（后端真数据，评论上限 200 字）
+  const [comments, setComments] = useState<MomentCommentView[]>([]);
+  const [commentText, setCommentText] = useState("");
+  const [social, setSocial] = useState<MomentSocialView | null>(null);
+  const reloadSocial = useCallback(() => {
+    const id = moment?.id;
+    if (!id) return;
+    void m9Api.momentCommentList(id).then(setComments).catch(() => undefined);
+    void m9Api.momentSocial(id).then(setSocial).catch(() => undefined);
+  }, [moment?.id]);
+  useEffect(() => { reloadSocial(); }, [reloadSocial]);
   const touchX = useRef<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
   const authorMap = useAuthorMap();
@@ -431,7 +461,38 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
                 <Icon name="map-pin" size={13} /> <span>{moment.location}</span>
               </p>
             ) : null}
-            {/* 后端无评论/点赞接口与 visibility 字段：评论区（上限 200 字）与「仅自己」标注待后端，前端不做假评论 */}
+            {/* M9⑦：评论（上限 200 字）/ 点赞（仅自己）/ 「仅自己」标注全部走后端 */}
+            {moment.visibility === "private" ? (
+              <p className="moment-private-badge" data-testid="moment-private">仅自己可见</p>
+            ) : null}
+            <div className="moment-social" data-testid="moment-social">
+              <button type="button" className="ghost-button" data-testid="moment-like"
+                onClick={() => { void m9Api.momentLikeToggle(moment.id).then(() => reloadSocial()).catch(() => undefined); }}>
+                {social?.likedByMe ? "已赞" : "点赞"}{social ? `（${social.likeCount}）` : ""}</button>
+              <span className="moment-social__count" data-testid="moment-comment-count">评论 {social?.commentCount ?? comments.length} 条</span>
+            </div>
+            <ul className="moment-comments" data-testid="moment-comments">
+              {comments.map((c) => (
+                <li key={c.id}>
+                  <b>{c.authorName}</b>：{c.content}
+                  {c.authorKind === "me" ? (
+                    <button type="button" className="ghost-button" data-testid="moment-comment-del"
+                      onClick={() => { void m9Api.momentCommentDelete(c.id).then(() => reloadSocial()).catch(() => undefined); }}>删除</button>
+                  ) : null}
+                </li>
+              ))}
+            </ul>
+            <div className="moment-comment-input">
+              <input className="text-input" data-testid="moment-comment-text" value={commentText} maxLength={200}
+                placeholder="评论（上限 200 字）" autoComplete="off" onChange={(e) => setCommentText(e.target.value)} />
+              <button type="button" className="primary-button" data-testid="moment-comment-send"
+                disabled={!commentText.trim() || commentText.length > 200}
+                onClick={() => {
+                  const v = commentText.trim();
+                  if (!v) return;
+                  void m9Api.momentCommentAdd(moment.id, v).then(() => { setCommentText(""); reloadSocial(); }).catch((e) => setToast(String(e)));
+                }}>发送</button>
+            </div>
             <div className="detail-actions">
               <button
                 type="button"

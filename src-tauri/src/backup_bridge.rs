@@ -81,6 +81,7 @@ pub fn backup_stats(state: State<'_, AppState>) -> Result<BackupStats, String> {
 }
 
 /// 导出备份包（分项勾选 O1B）：返回 base64 + 同时落盘 exports/（可分享/拷走）。
+/// M9⑩：password 非空 -> 整包 AES-256-GCM 加密（XUYUEnc1 容器）；API Key 仍不进包。
 #[tauri::command]
 pub fn backup_export(
     state: State<'_, AppState>,
@@ -88,6 +89,7 @@ pub fn backup_export(
     messages: bool,
     moments_images: bool,
     plugins: bool,
+    password: Option<String>,
 ) -> Result<BackupExportResult, String> {
     let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
     let sections = BackupSections {
@@ -96,9 +98,18 @@ pub fn backup_export(
         moments_images,
         plugins,
     };
-    let bytes = backup::export_backup(db.conn(), &state.data_dir, &sections, env!("CARGO_PKG_VERSION"))
+    let mut bytes = backup::export_backup(db.conn(), &state.data_dir, &sections, env!("CARGO_PKG_VERSION"))
         .map_err(|e| e.to_string())?;
-    let name = format!("xuyu-backup-{}.zip", crate_xuyu_time_ms());
+    let pwd = password
+        .as_deref()
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
+        .map(|s| s.to_string());
+    if let Some(pwd) = pwd.as_deref() {
+        bytes = backup::encrypt_blob(&bytes, pwd).map_err(|e| e.to_string())?;
+    }
+    let ext = if pwd.is_some() { "xuyuenc" } else { "zip" };
+    let name = format!("xuyu-backup-{}.{ext}", crate_xuyu_time_ms());
     let dir = state.data_dir.join("exports");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(&name);
@@ -110,23 +121,29 @@ pub fn backup_export(
         size_bytes: bytes.len(),
     })
 }
-
 fn crate_xuyu_time_ms() -> i64 {
     xuyu_engine::time::now_ms()
 }
 
 /// 导入预览（O2A：内容构成/来源版本/Key 重填明示；校验失败即拒）。
+/// M9⑩：加密包传 password 解密；缺密码明确报错。
 #[tauri::command]
-pub fn backup_preview(b64: String) -> Result<BackupPreview, String> {
+pub fn backup_preview(b64: String, password: Option<String>) -> Result<BackupPreview, String> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(b64.trim())
         .map_err(|e| format!("备份包解码失败: {e}"))?;
-    backup::preview_backup(&bytes).map_err(|e| e.to_string())
+    backup::preview_backup_with_password(&bytes, password.as_deref()).map_err(|e| e.to_string())
 }
 
 /// 导入（O3A 冲突二选一：merge | overwrite）：自动快照 + 校验失败不动数据。
+/// M9⑩：加密包传 password 解密导入。
 #[tauri::command]
-pub fn backup_import(state: State<'_, AppState>, b64: String, mode: String) -> Result<ImportReport, String> {
+pub fn backup_import(
+    state: State<'_, AppState>,
+    b64: String,
+    mode: String,
+    password: Option<String>,
+) -> Result<ImportReport, String> {
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(b64.trim())
         .map_err(|e| format!("备份包解码失败: {e}"))?;
@@ -136,10 +153,11 @@ pub fn backup_import(state: State<'_, AppState>, b64: String, mode: String) -> R
         ImportMode::Merge
     };
     let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
-    let report = backup::import_backup(
+    let report = backup::import_backup_with_password(
         db.conn(),
         &state.data_dir,
         &bytes,
+        password.as_deref(),
         import_mode,
         env!("CARGO_PKG_VERSION"),
     )

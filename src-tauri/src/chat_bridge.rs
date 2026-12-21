@@ -7,6 +7,7 @@
 //!
 //! 纪律：Key 只经 Keystore key_ref 取用（provider:{id}），任何 payload/log 不带明文。
 
+use chrono::Timelike;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -45,6 +46,69 @@ fn schedule_end(schedule_json: &str) -> String {
         .ok()
         .and_then(|v| v.get("end").and_then(|s| s.as_str()).map(String::from))
         .unwrap_or_else(|| "22:00".to_string())
+}
+
+// ---------------------------------------------------------------------------
+// M9②：作息总开关 / 休息时回复 / 拍一拍后缀（朋友在 friends.schedule JSON；
+// 自己在 settings["me.schedule"]，同一形状；settings/friends 均在备份表内）。
+// ---------------------------------------------------------------------------
+
+/// 作息配置（旧数据缺省：enabled=true、restReply="normal"、patSuffix=""）。
+struct ScheduleCfg {
+    enabled: bool,
+    rest_reply: String,
+    pat_suffix: String,
+}
+
+fn parse_schedule_cfg(schedule_json: &str) -> ScheduleCfg {
+    let v = serde_json::from_str::<serde_json::Value>(schedule_json).ok();
+    let pick = |key: &str| -> String {
+        v.as_ref()
+            .and_then(|v| v.get(key))
+            .and_then(|s| s.as_str())
+            .unwrap_or("")
+            .to_string()
+    };
+    let rest_reply = pick("restReply");
+    ScheduleCfg {
+        // 旧 JSON 无 enabled 字段 = 开（兼容存量数据）。
+        enabled: v
+            .as_ref()
+            .and_then(|v| v.get("enabled"))
+            .and_then(|b| b.as_bool())
+            .unwrap_or(true),
+        rest_reply: if matches!(rest_reply.as_str(), "sleepy" | "offline") {
+            rest_reply
+        } else {
+            "normal".to_string()
+        },
+        pat_suffix: pick("patSuffix"),
+    }
+}
+
+/// 当前是否处于休息时段（作息开启且不在清醒时段；关作息 = 恒在线恒 false）。
+/// now 由调用方注入（本地时区），跨夜时段语义与前端 presence.ts 一致。
+fn is_resting_now(cfg: &ScheduleCfg, schedule_json: &str, now: chrono::DateTime<chrono::Local>) -> bool {
+    if !cfg.enabled {
+        return false; // 关作息 = 恒在线
+    }
+    let cur = now.hour() as i32 * 60 + now.minute() as i32;
+    let to_min = |s: &str, fallback: i32| -> i32 {
+        let parts: Vec<i32> = s.split(':').filter_map(|p| p.parse().ok()).collect();
+        if parts.len() >= 2 {
+            parts[0] * 60 + parts[1]
+        } else {
+            fallback
+        }
+    };
+    let start = to_min(&schedule_start(schedule_json), 8 * 60);
+    let end = to_min(&schedule_end(schedule_json), 22 * 60);
+    let awake = if start <= end {
+        cur >= start && cur < end
+    } else {
+        cur >= start || cur < end
+    };
+    !awake
 }
 
 // ---------------------------------------------------------------------------
@@ -169,7 +233,7 @@ fn prompt_pack_block(
     friend_id: &str,
     order: &[String],
 ) -> Option<(String, i64)> {
-    let packs = xuyu_engine::plugin::list_installed(conn).unwrap_or_default();
+    let packs = xuyu_engine::plugin::list_installed(conn, root).unwrap_or_default();
     let friend_scope = format!("friend:{}", friend_id);
     let scope_ok =
         |p: &xuyu_engine::plugin::InstalledPlugin| -> bool {
@@ -196,6 +260,22 @@ fn prompt_pack_block(
     for p in packs.iter().filter(|p| scope_ok(p) && !order.contains(&p.id)) {
         collect(p, &mut picked);
     }
+    // M9⑥：用户提示词包（prompt_packs 表）与插件包同语义注入——enabled 且 scope
+    // （global / friend:<id>）匹配的按序拼接，占用同口径计入 promptPackTokens。
+    if let Some((user_block, _)) =
+        xuyu_engine::db::m9_ops::prompt_pack_block_for(conn, friend_id, order)
+    {
+        let user_body = user_block
+            .lines()
+            .skip(1)
+            .collect::<Vec<_>>()
+            .join("\n")
+            .trim()
+            .to_string();
+        if !user_body.is_empty() {
+            picked.push(("我的提示词包".to_string(), user_body));
+        }
+    }
     if picked.is_empty() {
         return None;
     }
@@ -208,6 +288,125 @@ fn prompt_pack_block(
 }
 
 /// 错误四类 + 上下文过长（05：失败可重试并按类型提示）。
+/// M9④：记忆注入量估算（口径：三层条目 + 摘要合计，600 上限口径与引擎裁剪一致）。
+/// 读 settings 里发送管线落的 last_inject_tokens，未落过则按条目估算兜底。
+fn memory_usage_tokens(conn: &rusqlite::Connection, friend_id: &str) -> i64 {
+    if let Ok(Some(v)) = get_setting(conn, &format!("memory.last_inject_tokens.{friend_id}")) {
+        if let Ok(n) = v.trim().parse::<i64>() {
+            if n > 0 {
+                return n.min(600);
+            }
+        }
+    }
+    let entries = xuyu_engine::db::m9_ops::list_memory_entries(conn, friend_id, None).unwrap_or_default();
+    let mut total = 0i64;
+    for e in &entries {
+        total += est_tokens(&e.content);
+    }
+    if let Ok(mut stmt) = conn.prepare("SELECT content FROM summaries WHERE friend_id = ?1 AND deleted_at IS NULL") {
+        if let Ok(rows) = stmt.query_map([friend_id], |r| r.get::<_, String>(0)) {
+            for c in rows.flatten() {
+                total += est_tokens(&c);
+            }
+        }
+    }
+    total.min(600)
+}
+
+/// M9⑤：上下文分层用量——人设/记忆/历史/thinkingTokens 四项分层统计，
+/// total_tokens = 四项之和（与总量对齐口径）。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextUsageView {
+    /// 人设（含角色名/作息头 + 提示词包自动注入块 + 系统覆盖）
+    pub persona_tokens: i64,
+    /// 记忆（三层条目 + 摘要，600 上限口径）
+    pub memory_tokens: i64,
+    /// 历史消息（与发送同窗口，净化 data URL 后估算）
+    pub history_tokens: i64,
+    /// 思考过程（历史消息 meta.thinking 合计）
+    pub thinking_tokens: i64,
+    /// 四项之和（分层与总量对齐）
+    pub total_tokens: i64,
+    /// 上下文窗口（绑定/服务商 context_window，未知为 None）
+    pub context_window: Option<i64>,
+}
+
+/// M9⑤：分层用量视图（聊天页上下文占用条「后端返回」数据源）。
+pub fn context_usage_view(
+    state: &AppState,
+    conn: &rusqlite::Connection,
+    friend_id: &str,
+) -> Result<ContextUsageView, String> {
+    let friend = get_friend_full(conn, friend_id)
+        .map_err(|e| format!("读取朋友失败: {e}"))?
+        .ok_or_else(|| "朋友不存在".to_string())?;
+    let binding = xuyu_engine::db::ops::parse_model_binding(friend.model_binding.as_deref());
+    let context_window = binding
+        .as_ref()
+        .and_then(|b| b.context_window)
+        .or_else(|| {
+            binding
+                .as_ref()
+                .and_then(|b| get_provider(conn, &b.provider_id).ok().flatten())
+                .and_then(|p| p.context_window)
+        });
+    let persona = parse_persona(&friend.persona);
+
+    // 人设层：与 prepare 同口径（作息/名字头 + 人设 + 提示词包块 + 系统覆盖）。
+    let plugin_root = crate::plugin_bridge::root_of(state);
+    let pack_block = prompt_pack_block(conn, &plugin_root, friend_id, &persona.prompt_packs);
+    let mut persona_tokens = est_tokens(&persona.persona_prompt);
+    if let Some(o) = &persona.system_prompt_override {
+        persona_tokens += est_tokens(o);
+    }
+    if let Some((block, t)) = &pack_block {
+        let _ = block;
+        persona_tokens += t;
+    }
+    // 作息/名字头（与 prepare 的 persona_base 头同估算口径）。
+    persona_tokens += est_tokens(&friend.name) + 32;
+
+    // 历史层 + thinking 层（同窗口，与发送管线一致；carryTurns 换算消息窗口）。
+    let history_limit: u32 = persona
+        .sampling
+        .as_ref()
+        .and_then(|s| s.get("carryTurns"))
+        .and_then(Value::as_i64)
+        .map(|t| (t.clamp(1, 100) as u32).saturating_mul(2))
+        .filter(|n| *n > 0)
+        .unwrap_or(HISTORY_LIMIT);
+    let rows = list_chat_messages(conn, friend_id, history_limit, None, None)
+        .map_err(|e| format!("读取历史失败: {e}"))?;
+    let mut history_tokens = 0i64;
+    let mut thinking_tokens = 0i64;
+    for r in &rows {
+        if r.role == "assistant" && r.status != "done" {
+            continue;
+        }
+        let text = xuyu_engine::engine::chat_engine::sanitize_prompt_text(&r.content);
+        if !text.trim().is_empty() {
+            history_tokens += est_tokens(&text) + 4;
+        }
+        if let Some(meta) = r.meta.as_deref() {
+            if let Ok(v) = serde_json::from_str::<Value>(meta) {
+                if let Some(th) = v.get("thinking").and_then(Value::as_str) {
+                    thinking_tokens += est_tokens(th);
+                }
+            }
+        }
+    }
+
+    let memory_tokens = memory_usage_tokens(conn, friend_id);
+    Ok(ContextUsageView {
+        persona_tokens,
+        memory_tokens,
+        history_tokens,
+        thinking_tokens,
+        total_tokens: persona_tokens + memory_tokens + history_tokens + thinking_tokens,
+        context_window,
+    })
+}
 fn classify_error(err: &str) -> &'static str {
     let lower = err.to_lowercase();
     if lower.contains("401") || lower.contains("403") || lower.contains("auth") || lower.contains("unauthorized") {
@@ -238,6 +437,8 @@ fn prepare(
     friend_id: &str,
     content: &str,
     quote_content: Option<&str>,
+    quote_id: Option<&str>,
+    quote_author: Option<&str>,
     insert_user_row: bool,
     exclude_message_id: Option<&str>,
 ) -> Result<Prepared, String> {
@@ -274,14 +475,37 @@ fn prepare(
 
     let persona = parse_persona(&friend.persona);
 
+    // M9②：休息时回复=不回 → 后端拦截（在写入用户行之前，消息不落库、不生成）。
+    // 关作息恒在线、normal/sleepy 不拦截（sleepy 的困倦注入在下方 persona 头生效）。
+    {
+        let sched = parse_schedule_cfg(&friend.schedule);
+        if sched.rest_reply == "offline"
+            && is_resting_now(&sched, &friend.schedule, chrono::Local::now())
+        {
+            return Err("对方作息休息中（休息时回复=不回），等在线后再发".to_string());
+        }
+    }
+
     // M5 修复轮 P1-16（混合版·用户拍板口径）：启用=自动注入——按生效范围收集启用包，
     // 单朋友顺序以 persona.promptPacks 为准（可改可排序）；注入计入全局注入预算。
     let plugin_root = crate::plugin_bridge::root_of(state);
     let pack_block = prompt_pack_block(conn, &plugin_root, friend_id, &persona.prompt_packs);
+    // M9④：本轮记忆注入量落库（memory.last_inject_tokens.<friend>；600 上限口径不变）。
+    let _ = xuyu_engine::db::m9_ops::record_inject_tokens(conn, friend_id, memory_usage_tokens(conn, friend_id));
 
-    // 历史（最近 15 条，走消息数组层；不含即将写入的本条；
+    // 历史（默认最近 15 条，走消息数组层；不含即将写入的本条；
     // M5 修复轮 P0-3：重试场景排除原用户消息，避免引擎侧重复注入）
-    let rows = list_chat_messages(conn, friend_id, HISTORY_LIMIT, None, None)
+    // M9⑪：采样「携带对话轮数」（persona.sampling.carryTurns，一问一答=1 轮）真生效——
+    // 轮数换算消息窗口（×2），None/非法回退默认 HISTORY_LIMIT。
+    let history_limit: u32 = persona
+        .sampling
+        .as_ref()
+        .and_then(|s| s.get("carryTurns"))
+        .and_then(Value::as_i64)
+        .map(|t| (t.clamp(1, 100) as u32).saturating_mul(2))
+        .filter(|n| *n > 0)
+        .unwrap_or(HISTORY_LIMIT);
+    let rows = list_chat_messages(conn, friend_id, history_limit, None, None)
         .map_err(|e| format!("读取历史失败: {e}"))?;
     let mut history: Vec<Value> = rows
         .iter()
@@ -405,9 +629,22 @@ fn prepare(
                 usage_source: None,
                 model: None,
                 // M5 修复轮 P0-3：引用随 meta.quote 落库，重试可恢复。
+                // M9③：引用持久化升级——quoteId（原消息 id）/quoteRole（作者）随 meta 落库，
+                // 前端跳转精确匹配；原消息被删后由 chat_messages 补 quoteDeleted 删除标记。
+                // 旧格式 meta.quote 为纯字符串，读取处两者兼容。
                 meta: quote_content
                     .filter(|q| !q.trim().is_empty())
-                    .map(|q| json!({ "quote": q }).to_string())
+                    .map(|q| {
+                        let mut obj = serde_json::Map::new();
+                        obj.insert("quote".into(), json!(q));
+                        if let Some(id) = quote_id.filter(|s| !s.trim().is_empty()) {
+                            obj.insert("quoteId".into(), json!(id));
+                        }
+                        if let Some(a) = quote_author.filter(|s| !s.trim().is_empty()) {
+                            obj.insert("quoteRole".into(), json!(a));
+                        }
+                        serde_json::Value::Object(obj).to_string()
+                    })
                     .as_deref(),
                 created_at: now_ms(),
             },
@@ -444,8 +681,11 @@ fn prepare(
         .unwrap_or(false);
 
     // M5 修复轮 P1-31：角色名与作息注入（旧：两者均不进 prompt，模型不知自称与活跃时段）。
+    // M9②：休息时回复真改模型行为——sleepy 在休息时段注入困倦简短指令；
+    //       offline 由 chat_send 后端拦截（此处不再调用）；normal 不加料。
     let mut persona_base = persona.persona_prompt.clone();
     {
+        let sched = parse_schedule_cfg(&friend.schedule);
         let mut head = String::new();
         if !friend.name.trim().is_empty() {
             head.push_str(&format!(
@@ -453,11 +693,22 @@ fn prepare(
                 friend.name.trim()
             ));
         }
-        head.push_str(&format!(
-            "作息：通常 {} 到 {} 活跃，其余时间处于休息感（对话氛围可随实际时间略有变化）\n",
-            schedule_start(&friend.schedule),
-            schedule_end(&friend.schedule)
-        ));
+        if sched.enabled {
+            head.push_str(&format!(
+                "作息：通常 {} 到 {} 活跃，其余时间处于休息感（对话氛围可随实际时间略有变化）\n",
+                schedule_start(&friend.schedule),
+                schedule_end(&friend.schedule)
+            ));
+            if sched.rest_reply == "sleepy"
+                && is_resting_now(&sched, &friend.schedule, chrono::Local::now())
+            {
+                head.push_str(
+                    "现在是你的休息时间，你困倦想睡：回复要简短、慵懒、带着睡意，不要长篇大论。\n",
+                );
+            }
+        } else {
+            head.push_str("作息：你没有固定作息，随时在线，状态如常。\n");
+        }
         if persona_base.is_empty() {
             persona_base = head.trim_end().to_string();
         } else {
@@ -496,7 +747,16 @@ fn prepare(
         max_tokens,
         summary_mode,
         humanize,
-        sampling_overrides: None,
+        // M9⑪：六条采样参数按朋友保存后真生效（旧实现恒 None，保存即摆设）。
+        sampling_overrides: persona.sampling.as_ref().map(|s| {
+            let f = |k: &str| s.get(k).and_then(Value::as_f64);
+            xuyu_engine::engine::sampling::SamplingOverrides {
+                temperature: f("temperature"),
+                top_p: f("topP"),
+                frequency_penalty: f("frequencyPenalty"),
+                presence_penalty: f("presencePenalty"),
+            }
+        }),
     };
 
     Ok(Prepared {
@@ -530,6 +790,9 @@ pub struct ChatSendInput {
     pub friend_id: String,
     pub content: String,
     pub quote_content: Option<String>,
+    /// M9③：引用原消息 id/作者，随 meta.quote 落库供精确跳转。
+    pub quote_id: Option<String>,
+    pub quote_author: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -548,11 +811,19 @@ pub struct ChatUsageView {
 pub struct ChatInitView {
     pub friend_id: String,
     pub name: String,
+    /// M9①：备注（聊天顶栏显示名备注优先）。
+    pub remark: Option<String>,
     /// 头像 data URL（P05 顶栏）
     pub avatar: Option<String>,
     /// 作息（清醒时段，P05 顶栏状态点）
     pub wake_start: String,
     pub wake_end: String,
+    /// M9②：作息总开关（false = 无作息恒在线）。
+    pub schedule_enabled: bool,
+    /// M9②：休息时回复："normal" | "sleepy" | "offline"。
+    pub rest_reply: String,
+    /// M9②：拍一拍后缀（空 = 只显示名字）。
+    pub pat_suffix: String,
     pub bound: bool,
     pub model: Option<String>,
     pub context_window: Option<i64>,
@@ -641,9 +912,13 @@ pub fn chat_init(state: State<'_, AppState>, friend_id: String) -> Result<ChatIn
     Ok(ChatInitView {
         friend_id,
         name: friend.name,
+        remark: friend.remark.clone(),
         avatar: friend.avatar_path.clone(),
         wake_start: schedule_start(&friend.schedule),
         wake_end: schedule_end(&friend.schedule),
+        schedule_enabled: parse_schedule_cfg(&friend.schedule).enabled,
+        rest_reply: parse_schedule_cfg(&friend.schedule).rest_reply,
+        pat_suffix: parse_schedule_cfg(&friend.schedule).pat_suffix,
         bound: binding.is_some(),
         model,
         context_window,
@@ -669,9 +944,40 @@ pub fn chat_messages(
     before_rowid: Option<i64>,
 ) -> Result<Vec<ChatMessageRow>, String> {
     let db = state.db.lock().expect("db mutex poisoned");
+    let conn = db.conn();
     // M5 修复轮 P1-34：复合游标 (created_at, rowid)——同毫秒消息翻页不跳过。
-    list_chat_messages(db.conn(), &friend_id, limit.unwrap_or(200), before_ms, before_rowid)
-        .map_err(|e| e.to_string())
+    let mut rows = list_chat_messages(conn, &friend_id, limit.unwrap_or(200), before_ms, before_rowid)
+        .map_err(|e| e.to_string())?;
+    // M9③：引用删除标记——meta.quoteId 指向的消息已删/不存在时补 quoteDeleted，
+    // 前端引用块据此渲染墓碑样式；跳转按 quoteId 精确匹配。
+    for row in rows.iter_mut() {
+        let Some(meta_str) = row.meta.as_deref() else { continue };
+        let Ok(mut meta) = serde_json::from_str::<serde_json::Value>(meta_str) else {
+            continue;
+        };
+        let Some(quote_id) = meta
+            .get("quoteId")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
+        else {
+            continue;
+        };
+        let exists: bool = conn
+            .query_row(
+                "SELECT COUNT(*) FROM messages WHERE id = ?1 AND friend_id = ?2 AND deleted_at IS NULL",
+                rusqlite::params![quote_id, friend_id],
+                |r| r.get::<_, i64>(0),
+            )
+            .map(|n| n > 0)
+            .unwrap_or(false);
+        if !exists {
+            meta.as_object_mut()
+                .expect("meta is object")
+                .insert("quoteDeleted".into(), json!(true));
+            row.meta = Some(meta.to_string());
+        }
+    }
+    Ok(rows)
 }
 
 #[tauri::command]
@@ -706,6 +1012,8 @@ pub fn chat_send(
         &friend_id,
         &content,
         input.quote_content.as_deref(),
+        input.quote_id.as_deref(),
+        input.quote_author.as_deref(),
         true,
         None,
     ) {
@@ -751,7 +1059,7 @@ pub fn chat_retry(
     // 先取组内最早的失败回复时间，据此找它对应的用户消息，再清理组。
     // M5 修复轮 P0-3：list_chat_messages 返回按时间倒序（新→旧），直接取第一条 user
     // 即「该回复之前最近的用户消息」；旧实现 .rev() 后取到窗口最旧的 user。
-    let (user_message_id, content, quote) = {
+    let (user_message_id, content, quote, quote_id, quote_author) = {
         let db = state.db.lock().expect("db mutex poisoned");
         let conn = db.conn();
         let group = match list_reply_group(conn, &friend_id, &reply_group_id) {
@@ -774,13 +1082,24 @@ pub fn chat_retry(
             .find(|r| r.role == "user")
             .ok_or_else(|| "找不到对应的消息，无法重试".to_string())?;
         // M5 修复轮 P0-3：引用随原消息 meta.quote 落库，重试时恢复（旧实现丢引用）。
-        let quote = user
+        // M9③：兼容旧纯字符串格式与新 {quote,quoteId,quoteRole} 结构。
+        let meta_val = user
             .meta
             .as_deref()
-            .and_then(|m| serde_json::from_str::<serde_json::Value>(m).ok())
-            .and_then(|v| v.get("quote").and_then(|q| q.as_str()).map(|s| s.to_string()));
+            .and_then(|m| serde_json::from_str::<serde_json::Value>(m).ok());
+        let quote = meta_val.as_ref().and_then(|v| {
+            v.get("quote")
+                .and_then(|q| q.as_str())
+                .map(|s| s.to_string())
+        });
+        let quote_id = meta_val
+            .as_ref()
+            .and_then(|v| v.get("quoteId").and_then(|q| q.as_str()).map(|s| s.to_string()));
+        let quote_author = meta_val
+            .as_ref()
+            .and_then(|v| v.get("quoteRole").and_then(|q| q.as_str()).map(|s| s.to_string()));
         delete_reply_group(conn, &friend_id, &reply_group_id).map_err(|e| e.to_string())?;
-        (user.id, user.content, quote)
+        (user.id, user.content, quote, quote_id, quote_author)
     };
 
     let mut prepared = match prepare(
@@ -788,6 +1107,8 @@ pub fn chat_retry(
         &friend_id,
         &content,
         quote.as_deref(),
+        quote_id.as_deref(),
+        quote_author.as_deref(),
         false,
         Some(&user_message_id),
     ) {
@@ -1184,7 +1505,7 @@ mod tests {
             "http://api.openai.com/v1",
             r#"{"mode":"structured","fields":{"description":"测试人设"}}"#,
         );
-        let err = prepare(&state, FRIEND, "你好", None, true, None)
+        let err = prepare(&state, FRIEND, "你好", None, None, None, true, None)
             .err()
             .expect("公网 http 必须拒绝，防止 Key 明文发出");
         assert!(err.contains("不安全") || err.contains("https"), "错误文案应说明原因: {err}");
@@ -1208,7 +1529,7 @@ mod tests {
             provider.meta = "{}".to_string();
             xuyu_engine::db::ops::update_provider(conn, &provider).expect("update meta");
         }
-        let err = prepare(&state, FRIEND, "你好", None, true, None)
+        let err = prepare(&state, FRIEND, "你好", None, None, None, true, None)
             .err()
             .expect("私网 http 未勾选必须拒绝");
         assert!(err.contains("局域网") || err.contains("明文"), "错误文案应说明原因: {err}");
@@ -1685,17 +2006,25 @@ mod tests {
             .find(|r| r.role == "user")
             .expect("user");
         assert_eq!(picked.id, "u-target", "重试必须取回复组前最近的用户消息");
-        // ② 引用从 meta.quote 恢复。
-        let quote = picked
+        // ② 引用从 meta.quote 恢复（M9③：新结构 {quote,quoteId,quoteRole}）。
+        let meta_val = picked
             .meta
             .as_deref()
-            .and_then(|m| serde_json::from_str::<serde_json::Value>(m).ok())
+            .and_then(|m| serde_json::from_str::<serde_json::Value>(m).ok());
+        let quote = meta_val
+            .as_ref()
             .and_then(|v| v.get("quote").and_then(|q| q.as_str()).map(|s| s.to_string()));
+        let quote_id = meta_val
+            .as_ref()
+            .and_then(|v| v.get("quoteId").and_then(|q| q.as_str()).map(|s| s.to_string()));
+        let quote_author = meta_val
+            .as_ref()
+            .and_then(|v| v.get("quoteRole").and_then(|q| q.as_str()).map(|s| s.to_string()));
         assert_eq!(quote.as_deref(), Some("被引用的话"), "引用必须随 meta.quote 恢复");
         drop(db);
 
         // ③ prepare(exclude=u-target) 的 history 不含 u-target 本条（防重复注入）。
-        let prepared = prepare(&state, FRIEND, "重试目标", quote.as_deref(), false, Some("u-target"))
+        let prepared = prepare(&state, FRIEND, "重试目标", quote.as_deref(), quote_id.as_deref(), quote_author.as_deref(), false, Some("u-target"))
             .expect("prepare");
         let has_target = prepared.params.history.iter().any(|m| {
             m.get("role").and_then(|r| r.as_str()) == Some("user")
@@ -1766,7 +2095,7 @@ mod tests {
                 .expect("insert");
             }
         }
-        let prepared = prepare(&state, FRIEND, "新消息", None, true, None).expect("prepare");
+        let prepared = prepare(&state, FRIEND, "新消息", None, None, None, true, None).expect("prepare");
         assert!(
             prepared.params.history.len() < 10,
             "超窗历史必须裁剪，实际保留 {}",
@@ -1810,7 +2139,7 @@ mod tests {
         let state = seed(temp.path(), &base_url);
 
         let prepared = {
-            let result = prepare(&state, FRIEND, "在吗", None, true, None);
+            let result = prepare(&state, FRIEND, "在吗", None, None, None, true, None);
             result.expect("prepare")
         };
         // 默认 max_tokens 走 P12 设置（默认 1024）；首轮无历史
@@ -1892,7 +2221,7 @@ mod tests {
         });
 
         let state = seed(temp.path(), &base_url);
-        let prepared = prepare(&state, FRIEND, "你好", None, true, None).expect("prepare");
+        let prepared = prepare(&state, FRIEND, "你好", None, None, None, true, None).expect("prepare");
         let (tx, mut rx) = stream_channel();
         let send_result = rt.block_on(async { state.engine.send_stream(prepared.params, tx).await });
         let mut usage: Option<TokenUsage> = None;
@@ -1976,7 +2305,7 @@ mod tests {
         let turns = ["今天过得怎么样？", "有点累。", "谢谢你陪着我。"];
         let mut per_turn = Vec::new();
         for (i, text) in turns.iter().enumerate() {
-            let prepared = prepare(&state, FRIEND, text, None, true, None).expect("prepare");
+            let prepared = prepare(&state, FRIEND, text, None, None, None, true, None).expect("prepare");
             assert_eq!(prepared.params.history.len(), i * 2, "第 {} 轮历史应为前几轮 user+assistant", i + 1);
             let (tx, mut rx) = stream_channel();
             let send_result = rt.block_on(async { state.engine.send_stream(prepared.params, tx).await });

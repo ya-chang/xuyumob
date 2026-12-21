@@ -17,6 +17,7 @@ import {
   type BackupStats,
   type SnapshotItem,
 } from "../lib/api";
+import { m9Api, type FriendPackPreviewView } from "../lib/api";
 import { goBack, type TabKey } from "../lib/router";
 
 function fmtBytes(n: number): string {
@@ -44,6 +45,16 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
   const [toast, setToast] = useState<string | null>(null);
   const [busy, setBusy] = useState<string | null>(null);
   const [preview, setPreview] = useState<{ b64: string; view: BackupPreviewView; fileName: string; desktop?: boolean } | null>(null);
+  // M9⑩：备份加密（AES-256-GCM + 密码派生；忘记密码无法恢复）
+  const [encrypt, setEncrypt] = useState(false);
+  const [encPw, setEncPw] = useState("");
+  const [encPw2, setEncPw2] = useState("");
+  // 导入侧密码（加密备份 / 加密 .xuyu 单朋友包共用）
+  const [importPw, setImportPw] = useState("");
+  // M9⑩：单朋友 .xuyu 包导入预览
+  const [packPreview, setPackPreview] = useState<{ b64: string; view: FriendPackPreviewView; fileName: string } | null>(null);
+  const [packBusy, setPackBusy] = useState(false);
+  const packRef = useRef<HTMLInputElement | null>(null);
   const [conflict, setConflict] = useState(false);
   const [report, setReport] = useState<BackupImportReport | null>(null);
   const [autoEnabled, setAutoEnabled] = useState(false);
@@ -104,6 +115,11 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
   };
 
   const doExport = async () => {
+    // M9⑩：加密导出前置校验（密码长度、两次一致）
+    if (encrypt) {
+      if (encPw.length < 6) { setToast("加密密码至少 6 位"); return; }
+      if (encPw !== encPw2) { setToast("两次输入的密码不一致"); return; }
+    }
     setBusy("export");
     setExported(null);
     try {
@@ -112,9 +128,9 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
         messages: sections.messages,
         momentsImages: sections.momentsImages,
         plugins: sections.plugins,
-      });
+      }, encrypt ? encPw : null);
       setExported(res);
-      setToast("备份已导出（不含 API Key）");
+      setToast(encrypt ? "已加密导出（忘记密码无法恢复，务必记牢）" : "备份已导出（不含 API Key）");
       refresh();
     } catch (e) {
       setToast(String(e));
@@ -152,7 +168,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
         reader.readAsDataURL(file);
       });
       const b64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
-      const view = await backupApi.preview(b64);
+      const view = await backupApi.preview(b64, importPw || null);
       setPreview({ b64, view, fileName: file.name });
     } catch (e) {
       setToast(`备份校验未通过，现有数据未改动：${String(e)}`);
@@ -195,13 +211,49 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
     }
   };
 
+  // M9⑩：单朋友 .xuyu 包导入（预览 → 合并/覆盖恢复；与全量备份分开入口）
+  const onPickPack = async (file: File) => {
+    setPackBusy(true);
+    try {
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(new Error("读取文件失败"));
+        reader.readAsDataURL(file);
+      });
+      const b64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
+      const view = await m9Api.friendPackPreview(b64, importPw || null);
+      setPackPreview({ b64, view, fileName: file.name });
+    } catch (e) {
+      setToast(`数据包校验未通过，现有数据未改动：${String(e)}`);
+    } finally {
+      setPackBusy(false);
+    }
+  };
+
+  const doPackImport = async (mode: "merge" | "overwrite") => {
+    if (!packPreview) return;
+    setPackBusy(true);
+    try {
+      const rep = await m9Api.friendPackImport(packPreview.b64, importPw || null, mode);
+      setReport(rep);
+      setPackPreview(null);
+      setToast(mode === "merge" ? "已合并恢复这位朋友" : "已覆盖恢复这位朋友");
+      refresh();
+    } catch (e) {
+      setToast(`恢复失败，现有数据未改动：${String(e)}`);
+    } finally {
+      setPackBusy(false);
+    }
+  };
+
   const doImport = async (mode: "merge" | "overwrite") => {
     if (!preview) return;
     setBusy("import");
     try {
       const rep = preview.desktop
         ? await desktopApi.importZip(preview.b64, mode)
-        : await backupApi.importZip(preview.b64, mode);
+        : await backupApi.importZip(preview.b64, mode, importPw || null);
       setReport(rep);
       setPreview(null);
       setConflict(false);
@@ -280,10 +332,25 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
               ))}
             </div>
             <div className="detail-actions detail-actions--switches">
+              {/* M9⑩：备份加密已接真（AES-256-GCM，密码派生 10 万轮 SHA-256；导出 .xuyuenc） */}
               <label className="switch-row" data-testid="p13-encrypt">
-                <span>备份加密（未生效：后端暂不支持密码加密，导出为未加密文件，请妥善保管；忘记密码无法恢复的加密导出待后端支持）</span>
-                <input type="checkbox" disabled checked={false} readOnly />
+                <span>备份加密（用密码加密导出，忘记密码无法恢复）</span>
+                <input type="checkbox" checked={encrypt} onChange={(e) => setEncrypt(e.target.checked)} />
               </label>
+              {encrypt ? (
+                <>
+                  <label className="field" data-testid="p13-encrypt-pw">
+                    <span className="field__label">备份密码（至少 6 位）</span>
+                    <input className="field__input" type="password" value={encPw} autoComplete="new-password"
+                      placeholder="导出与导入都要用它" onChange={(e) => setEncPw(e.target.value)} />
+                  </label>
+                  <label className="field" data-testid="p13-encrypt-pw2">
+                    <span className="field__label">再输一遍密码</span>
+                    <input className="field__input" type="password" value={encPw2} autoComplete="new-password"
+                      placeholder="两次要一致" onChange={(e) => setEncPw2(e.target.value)} />
+                  </label>
+                </>
+              ) : null}
             </div>
             <p className="placeholder-note" data-testid="p13-nokey-note">
               API Key 永不进备份：服务商地址与模型配置会随备份导出，恢复后请在「模型服务」重填 Key。
@@ -321,6 +388,13 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
         {seg === "import" ? (
           <>
             {/* 导入备份（O2A 先预览 + O3A 冲突二选一） */}
+            {/* M9⑩：加密备份导入需填密码（明文备份留空即可） */}
+            <label className="field" data-testid="p13-import-pw">
+              <span className="field__label">备份密码（仅加密备份 / 加密 .xuyu 包需要）</span>
+              <input className="field__input" type="password" value={importPw} autoComplete="off"
+                placeholder="明文备份留空即可" onChange={(e) => setImportPw(e.target.value)} />
+            </label>
+            {/* M9⑩：单朋友 .xuyu 包导入入口（格式/加密/内容在预览里核对） */}             <div className="form-actions">               <button type="button" className="ghost-button" data-testid="p13-pack-import"                 disabled={packBusy} onClick={() => packRef.current?.click()}>                 {packBusy ? "解析中…" : "恢复单朋友数据包（.xuyu）"}               </button>               <input ref={packRef} type="file" accept=".xuyu,.json,application/json" hidden                 data-testid="p13-pack-import-input"                 onChange={(e) => {                   const f = e.target.files?.[0];                   if (f) void onPickPack(f);                   e.target.value = "";                 }} />             </div>
             <div className="form-actions">
               <button type="button" className="ghost-button" data-testid="p13-import" onClick={() => fileRef.current?.click()}>
                 选择备份文件（先预览再导入）
@@ -486,6 +560,40 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
       </div>
 
       {/* 导入预览（O2A：内容构成/来源版本/Key 重填明示） */}
+      {/* M9⑩：单朋友包预览 → 合并 / 覆盖恢复 */}
+      {packPreview ? (
+        <Sheet onClose={() => setPackPreview(null)} testId="p13-pack-preview" title={<>恢复这位朋友</>}>
+          <p className="hint-line">
+            {packPreview.fileName} · {packPreview.view.encrypted ? "已加密（密码验证通过）" : "未加密"} ·
+            来自絮语 {packPreview.view.appVersion}（格式 {packPreview.view.format}）
+          </p>
+          <p className="hint-line" data-testid="p13-pack-friend">朋友：{packPreview.view.friendName}</p>
+          <ul className="perm-list" data-testid="p13-pack-counts">
+            {Object.entries(packPreview.view.counts).map(([t, n]) => (
+              <li key={t}>
+                <Icon name="check" size={14} /> {t}：{n} 条
+              </li>
+            ))}
+            {packPreview.view.imageFiles > 0 ? (
+              <li>
+                <Icon name="check" size={14} /> 动态图片：{packPreview.view.imageFiles} 个
+              </li>
+            ) : null}
+          </ul>
+          <div className="leave-actions">
+            <button type="button" className="ghost-button" data-testid="p13-pack-merge"
+              disabled={packBusy} onClick={() => void doPackImport("merge")}>
+              合并恢复（保留现有数据）
+            </button>
+            <button type="button" className="ghost-button" data-testid="p13-pack-overwrite"
+              disabled={packBusy} onClick={() => void doPackImport("overwrite")}>
+              覆盖恢复（先留快照，可回滚）
+            </button>
+            <button type="button" className="ghost-button" onClick={() => setPackPreview(null)}>取消</button>
+          </div>
+        </Sheet>
+      ) : null}
+
       {preview ? (
         <Sheet onClose={() => setPreview(null)} testId="p13-preview-dialog" title={<>导入预览</>}>
             <p className="field-note">

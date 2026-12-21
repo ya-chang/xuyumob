@@ -82,6 +82,8 @@ export interface SamplingInput {
   presencePenalty: number | null;
   frequencyPenalty: number | null;
   maxReplyTokens: number | null;
+  /** M9⑪：携带轮数（历史进上下文的轮数上限；null = 跟随全局 HISTORY_LIMIT） */
+  carryTurns?: number | null;
 }
 
 export interface PersonaInput {
@@ -100,6 +102,12 @@ export interface PersonaInput {
 export interface ScheduleInput {
   start: string;
   end: string;
+  /** M9②：作息总开关（false = 无作息恒在线） */
+  enabled?: boolean;
+  /** M9②：休息时回复 "normal" | "sleepy" | "offline" */
+  restReply?: string;
+  /** M9②：拍一拍后缀（空 = 只显示名字） */
+  patSuffix?: string;
 }
 
 export interface LorebookInput {
@@ -226,7 +234,7 @@ function emptyPersona(): PersonaInput {
 }
 
 function emptySchedule(): ScheduleInput {
-  return { start: "08:00", end: "22:00" };
+  return { start: "08:00", end: "22:00", enabled: true, restReply: "normal", patSuffix: "" };
 }
 
 function safeParse<T>(raw: string, fallback: T): T {
@@ -411,9 +419,17 @@ export interface DbStatus {
 export interface ChatInitView {
   friendId: string;
   name: string;
+  /** M9①：备注（顶栏显示名备注优先） */
+  remark: string | null;
   avatar: string | null;
   wakeStart: string;
   wakeEnd: string;
+  /** M9②：作息总开关（false = 无作息恒在线） */
+  scheduleEnabled: boolean;
+  /** M9②：休息时回复 "normal" | "sleepy" | "offline" */
+  restReply: string;
+  /** M9②：拍一拍后缀（空 = 只显示名字） */
+  patSuffix: string;
   bound: boolean;
   model: string | null;
   contextWindow: number | null;
@@ -463,8 +479,16 @@ export const chatApi = {
   messages: (friendId: string, limit?: number, beforeMs?: number, beforeRowId?: number) =>
     invoke<ChatMessageRow[]>("chat_messages", { friendId, limit: limit ?? null, beforeMs: beforeMs ?? null, beforeRowId: beforeRowId ?? null }),
   deleteMessage: (friendId: string, id: string) => invoke<boolean>("chat_delete_message", { friendId, id }),
-  send: (friendId: string, content: string, quoteContent?: string) =>
-    invoke<void>("chat_send", { input: { friendId, content, quoteContent: quoteContent ?? null } }),
+  send: (friendId: string, content: string, quoteContent?: string, quoteId?: string | null, quoteAuthor?: string | null) =>
+    invoke<void>("chat_send", {
+      input: {
+        friendId,
+        content,
+        quoteContent: quoteContent ?? null,
+        quoteId: quoteId ?? null,
+        quoteAuthor: quoteAuthor ?? null,
+      },
+    }),
   stop: (friendId: string) => invoke<void>("chat_stop", { friendId }),
   retry: (friendId: string, replyGroupId: string) => invoke<void>("chat_retry", { friendId, replyGroupId }),
   compress: (friendId: string) => invoke<CompressResult>("chat_compress", { friendId }),
@@ -549,6 +573,8 @@ export interface SearchHit {
 export interface SearchHits {
   friends: SearchHit[];
   messages: SearchHit[];
+  /** M9⑨：全局搜索覆盖动态（备注命中在 friends 内） */
+  moments: SearchHit[];
 }
 
 export interface MomentRow {
@@ -563,6 +589,8 @@ export interface MomentRow {
   /** 缩略图（M3 审计⑪）：列表接口只带 thumbs 不带大图；详情接口两者都带 */
   thumbs: string[];
   location: string | null;
+  /** M9⑦：可见范围 "all" | "private"（仅自己可见） */
+  visibility: string;
   createdAt: number;
 }
 
@@ -606,8 +634,8 @@ export const socialApi = {
   momentList: (author: string | null, limit?: number, before?: number | null) =>
     invoke<MomentRow[]>("moment_list", { author, limit: limit ?? 20, before: before ?? null }),
   momentGet: (id: string) => invoke<MomentRow | null>("moment_get", { id }),
-  momentSave: (content: string, images: string[], thumbs: string[], location: string | null, authorFriendId: string | null) =>
-    invoke<MomentRow>("moment_save", { content, images, thumbs, location, authorFriendId }),
+  momentSave: (content: string, images: string[], thumbs: string[], location: string | null, authorFriendId: string | null, visibility?: string) =>
+    invoke<MomentRow>("moment_save", { content, images, thumbs, location, authorFriendId, visibility: visibility ?? null }),
   momentDelete: (id: string) => invoke<boolean>("moment_delete", { id }),
   momentCount: (author: string | null) => invoke<number>("moment_count", { author }),
   relationStats: (friendId: string) => invoke<RelationStats>("relation_stats", { friendId }),
@@ -619,6 +647,14 @@ export const socialApi = {
 // ---------------------------------------------------------------------------
 // P11 插件中心（M3）：包安装校验、三源市场、资产读取、表情消息
 // ---------------------------------------------------------------------------
+/** M9⑫：插件声明式 UI 扩展位条目（纯数据；动作仅 open:<路由白名单> / prompt:<文本>）。 */
+export interface PluginUiEntry {
+  slot: string;
+  label: string;
+  icon?: string;
+  action: string;
+}
+
 export interface PluginManifestInfo {
   id: string;
   name: string;
@@ -628,10 +664,18 @@ export interface PluginManifestInfo {
   description: string;
   permissions: string[];
   scope: string;
+  /** M9⑫：声明式 UI 扩展位条目 */
+  ui?: PluginUiEntry[];
+  /** M9⑫：完整性签名（空 = 未签名包，隔离运行） */
+  signature?: string;
 }
 
 export interface InstalledPluginInfo extends PluginManifestInfo {
   enabled: boolean;
+  /** M9⑫：签名有效（未签名/篡改 = false，UI 扩展位隔离不注入） */
+  verified: boolean;
+  /** 完整清单（含声明式 UI 扩展位条目） */
+  manifest: PluginManifestInfo;
 }
 
 export const pluginApi = {
@@ -703,6 +747,169 @@ export const themeBgLoad = (friendId: string | null) =>
   invoke<string | null>("theme_bg_load", { friendId });
 
 // ---------------------------------------------------------------------------
+// M9 后端补齐轮：记忆三层 / 上下文分层用量 / 提示词包 / 分组 / 动态互动 /
+// 月度 Token 预算 / 本地占用 / 附件消息 / 备份加密 / 单朋友 .xuyu 包
+// ---------------------------------------------------------------------------
+export interface MemoryLayerStatsView {
+  anchorCount: number;
+  activeCount: number;
+  ephemeralCount: number;
+  summaryCount: number;
+  /** 本轮注入量（估算 token；600 上限口径不变） */
+  lastInjectTokens: number;
+}
+
+export interface MemoryEntryView {
+  id: string;
+  layer: number;
+  content: string;
+  category: string;
+  importance: number;
+  createdAt: number;
+}
+
+/** M9⑤：上下文分层用量（人设/记忆/历史/thinkingTokens 四项相加 = totalTokens） */
+export interface ContextUsageView {
+  personaTokens: number;
+  memoryTokens: number;
+  historyTokens: number;
+  thinkingTokens: number;
+  totalTokens: number;
+  contextWindow: number | null;
+}
+
+export interface PromptPackView {
+  id: string;
+  name: string;
+  content: string;
+  scope: "global" | "friend";
+  friendId: string | null;
+  enabled: boolean;
+  orderIndex: number;
+  createdAt: number;
+  updatedAt: number;
+}
+
+export interface FriendGroupView {
+  id: string;
+  name: string;
+  sortOrder: number;
+  createdAt: number;
+}
+
+export interface MomentCommentView {
+  id: string;
+  momentId: string;
+  authorKind: string;
+  authorFriendId: string | null;
+  authorName: string;
+  content: string;
+  createdAt: number;
+}
+
+export interface MomentSocialView {
+  commentCount: number;
+  likeCount: number;
+  likedByMe: boolean;
+  visibility: string;
+}
+
+export interface TokenBudgetStatusView {
+  monthlyBudget: number;
+  monthUsed: number;
+  /** -1 = 不限 */
+  monthRemaining: number;
+  warn80: boolean;
+}
+
+export interface LocalUsageView {
+  dbBytes: number;
+  totalBytes: number;
+}
+
+export interface FriendPackSectionsInput {
+  persona: boolean;
+  chat: boolean;
+  memories: boolean;
+  moments: boolean;
+}
+
+export interface FriendPackEstimateView {
+  sizeBytes: number;
+  counts: Record<string, number>;
+}
+
+export interface FriendPackExportResult {
+  b64: string;
+  fileName: string;
+  savedPath: string;
+  sizeBytes: number;
+  encrypted: boolean;
+}
+
+export interface FriendPackPreviewView {
+  format: string;
+  friendName: string;
+  counts: Record<string, number>;
+  imageFiles: number;
+  createdAt: number;
+  appVersion: string;
+  encrypted: boolean;
+}
+
+export const m9Api = {
+  // ④ 记忆三层：条数 / 条目 / 锚点增删清 / 本轮注入量
+  memoryStats: (friendId: string) => invoke<MemoryLayerStatsView>("memory_stats", { friendId }),
+  memoryEntries: (friendId: string, layer?: number | null) =>
+    invoke<MemoryEntryView[]>("memory_entries", { friendId, layer: layer ?? null }),
+  memoryAnchorAdd: (friendId: string, content: string) =>
+    invoke<string>("memory_anchor_add", { friendId, content }),
+  memoryAnchorDelete: (friendId: string, id: string) =>
+    invoke<boolean>("memory_anchor_delete", { friendId, id }),
+  memoryAnchorClear: (friendId: string) => invoke<number>("memory_anchor_clear", { friendId }),
+  // ⑤ 上下文分层用量
+  contextUsage: (friendId: string) => invoke<ContextUsageView>("context_usage", { friendId }),
+  // ⑥ 提示词包 CRUD/排序/启停（enabled=自动注入按 scope；芯片临时注入走 chatApi.send）
+  promptPackList: () => invoke<PromptPackView[]>("prompt_pack_list"),
+  promptPackSave: (input: { id?: string | null; name: string; content: string; scope: string; friendId?: string | null; enabled: boolean }) =>
+    invoke<string>("prompt_pack_save", { id: input.id ?? null, name: input.name, content: input.content, scope: input.scope, friendId: input.friendId ?? null, enabled: input.enabled }),
+  promptPackDelete: (id: string) => invoke<boolean>("prompt_pack_delete", { id }),
+  promptPackReorder: (ids: string[]) => invoke<void>("prompt_pack_reorder", { ids }),
+  promptPackSetEnabled: (id: string, enabled: boolean) =>
+    invoke<boolean>("prompt_pack_set_enabled", { id, enabled }),
+  // ⑧ 分组实体表（空组持久化 / 删组改名 / 进备份）
+  groupList: () => invoke<FriendGroupView[]>("group_list"),
+  groupEnsure: (name: string) => invoke<FriendGroupView>("group_ensure", { name }),
+  groupRename: (id: string, name: string) => invoke<void>("group_rename", { id, name }),
+  groupDelete: (id: string) => invoke<boolean>("group_delete", { id }),
+  // ⑦ 动态 visibility + 评论（200 字上限）/ 点赞（仅自己）
+  momentSetVisibility: (id: string, visibility: string) =>
+    invoke<boolean>("moment_set_visibility", { id, visibility }),
+  momentCommentList: (momentId: string) =>
+    invoke<MomentCommentView[]>("moment_comment_list", { momentId }),
+  momentCommentAdd: (momentId: string, content: string) =>
+    invoke<MomentCommentView>("moment_comment_add", { momentId, content }),
+  momentCommentDelete: (id: string) => invoke<boolean>("moment_comment_delete", { id }),
+  momentLikeToggle: (momentId: string) => invoke<boolean>("moment_like_toggle", { momentId }),
+  momentSocial: (momentId: string) => invoke<MomentSocialView>("moment_social", { momentId }),
+  // ⑨ 月度 Token 预算（80% 提醒）/ 本地占用
+  tokenBudget: () => invoke<TokenBudgetStatusView>("token_budget"),
+  tokenBudgetSet: (monthlyBudget: number) => invoke<void>("token_budget_set", { monthlyBudget }),
+  localUsage: () => invoke<LocalUsageView>("local_usage"),
+  // ⑪ 附件消息（image/camera → 消息流图片；file/location → meta.attach 标记 + 文本占位）
+  sendAttachment: (friendId: string, kind: "image" | "camera" | "file" | "location", data: string, name?: string) =>
+    invoke<{ id: string }>("message_send_attachment", { friendId, kind, data, name: name ?? null }),
+  // ⑩ 单朋友 .xuyu 包：预计大小 / 导出（可密码加密）/ 预览 / 导入恢复
+  friendPackEstimate: (friendId: string, sections: FriendPackSectionsInput) =>
+    invoke<FriendPackEstimateView>("friend_pack_estimate", { friendId, sections }),
+  friendPackExport: (friendId: string, sections: FriendPackSectionsInput, password?: string | null, format?: "xuyu" | "json") =>
+    invoke<FriendPackExportResult>("friend_pack_export", { friendId, sections, password: password ?? null, format: format ?? null }),
+  friendPackPreview: (b64: string, password?: string | null) =>
+    invoke<FriendPackPreviewView>("friend_pack_preview", { b64, password: password ?? null }),
+  friendPackImport: (b64: string, password: string | null, mode: "merge" | "overwrite") =>
+    invoke<BackupImportReport>("friend_pack_import", { b64, password, mode }),
+};
+// ---------------------------------------------------------------------------
 // P13 数据备份（M4）：全量导出/预览/导入/自动备份/快照回滚；Key 永不进备份（O4B）
 // ---------------------------------------------------------------------------
 export interface BackupSectionsInput {
@@ -758,16 +965,18 @@ export interface SnapshotItem {
 
 export const backupApi = {
   stats: () => invoke<BackupStats>("backup_stats"),
-  exportZip: (s: BackupSectionsInput) =>
+  exportZip: (s: BackupSectionsInput, password?: string | null) =>
     invoke<BackupExportResult>("backup_export", {
       friends: s.friends,
       messages: s.messages,
       momentsImages: s.momentsImages,
       plugins: s.plugins,
+      password: password ?? null,
     }),
-  preview: (b64: string) => invoke<BackupPreviewView>("backup_preview", { b64 }),
-  importZip: (b64: string, mode: "merge" | "overwrite") =>
-    invoke<BackupImportReport>("backup_import", { b64, mode }),
+  preview: (b64: string, password?: string | null) =>
+    invoke<BackupPreviewView>("backup_preview", { b64, password: password ?? null }),
+  importZip: (b64: string, mode: "merge" | "overwrite", password?: string | null) =>
+    invoke<BackupImportReport>("backup_import", { b64, mode, password: password ?? null }),
   autoRun: (maxCopies: number, intervalDays: number) =>
     invoke<string | null>("backup_auto_run", { maxCopies, intervalDays }),
   snapshotList: () => invoke<SnapshotItem[]>("backup_snapshot_list"),

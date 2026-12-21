@@ -391,8 +391,8 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
         </div>
 
         {/* 插件宿主：主题市场 / 提示词包市场槽（按当前分类呈现，全部页两者都放） */}
-        {tab === "theme" || tab === "all" ? <PluginSlot id="theme.market" /> : null}
-        {tab === "prompt" || tab === "all" ? <PluginSlot id="promptpack.market" /> : null}
+        {tab === "theme" || tab === "all" ? <PluginSlot id="market.theme-packs" /> : null}
+        {tab === "prompt" || tab === "all" ? <PluginSlot id="market.prompt-packs" /> : null}
 
         {marketError ? (
           <div className="notice-card notice-card--warn" data-testid="p11-market-error">
@@ -447,6 +447,8 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                         </span>
                         <span className="provider-row__meta">
                           v{p.version} · {p.enabled ? "已启用" : "已停用"}
+                          {/* M9⑫：未签名包明确标注并隔离运行（UI 扩展位不注入） */}
+                          {p.verified ? null : <em className="entry-grid__badge">未签名 · 隔离运行</em>}
                           {p.kind === "prompt" ? ` · 范围：${p.scope === "global" ? "全局" : "单朋友"}` : ""}
                         </span>
                       </span>
@@ -457,6 +459,8 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                         onClick={async () => {
                           try {
                             await pluginApi.setEnabled(p.id, !p.enabled);
+                            // M9⑫：启停即时生效——广播刷新各挂点注入
+                            window.dispatchEvent(new CustomEvent("xuyu-plugins-changed"));
                           } catch (e) {
                             setToast(String(e));
                             return;

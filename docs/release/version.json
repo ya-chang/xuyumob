@@ -1,8 +1,8 @@
 {
   "version": "1.0.0",
-  "versionCode": 1000009,
+  "versionCode": 1000010,
   "apkUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.0-beta.6/xuyu-1.0.0-universal-release.apk",
-  "sha256": "e4972cd0cefb6e36f7ee5afd18ffb7fd04cb63d780fd8a66f086dd3d45fa8dfb",
+  "sha256": "2c0ee4238645e99daba9488648ea249ddf6bdf6da59ccf7516eb4f29f558e839",
   "minSystem": "Android 10 (API 29)",
-  "releaseNotes": "絮语 Xuyu 1.0.0 (1000009) M8 前端重构轮：按定版 Demo 一比一重构前端界面层——设计 Token 全量落地（亮/暗双主题）、base/shell/chat 三层样式重写、聊天屏结构改造（常驻上下文条/typing/拍一拍/引用跳转/表情面板 Tab）、新增设计规格页与首启引导屏、插件双层扩展（5 挂点 + 自定义 CSS 最高优先级层）、textZoom 真生效（系统字号叠加 --font-scale）。数据层/业务层/Rust 零改动。内测版标识，非正式发布。"
+  "releaseNotes": "絮语 Xuyu 1.0.0 (1000010) M9 后端补齐轮：12 项后端接口与数据补齐并前端占位逐项接真——备注入库、作息/拍一拍全量入库、引用持久化、记忆三层（核心锚点/活跃上下文/临时状态）与 600 Token 上限、上下文分层用量四项对齐、提示词包 CRUD/排序/启停、动态可见范围/评论/点赞、分组实体表、全局搜索覆盖动态与备注、我的页月度 Token 预算与本地占用、备份加密（AES-256-GCM）与单朋友 .xuyu 包、采样携带轮数与四类附件、插件运行时（声明式 UI 注入消费者 + 12 slot 对齐 + CSS 选择器前缀隔离 + 签名审核/未签名隔离/异常回滚）。五通道回归全绿。内测版标识，非正式发布。"
 }

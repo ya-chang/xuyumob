@@ -113,8 +113,12 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
             />
           </label>
           <label className="switch-row" data-testid="p14-show-usage">
-            <span>气泡下 Token 显示（未生效：聊天页尚未消费此开关，暂不可调）</span>
-            <input type="checkbox" disabled checked={toggle(SETTING_KEYS.showTokenUsage, true)} readOnly />
+            <span>气泡下 Token 显示（每轮入 / 出 / 合计；默认关，服务商未返回时不显示）</span>
+            <input
+              type="checkbox"
+              checked={toggle(SETTING_KEYS.showTokenUsage, false)}
+              onChange={(e) => set(SETTING_KEYS.showTokenUsage, e.target.checked ? "1" : "0")}
+            />
           </label>
           <label className="switch-row" data-testid="p14-show-ctxbar">
             <span>上下文占用条（输入框上方，默认关）</span>

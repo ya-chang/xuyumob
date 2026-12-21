@@ -37,10 +37,15 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0004_interop_meta",
         sql: include_str!("../../migrations/0004_interop_meta.sql"),
     },
+    Migration {
+        version: 5,
+        name: "0005_m9_backend",
+        sql: include_str!("../../migrations/0005_m9_backend.sql"),
+    },
 ];
 
 /// 当前代码支持的最新 schema 版本。
-pub const SCHEMA_VERSION: i64 = 4;
+pub const SCHEMA_VERSION: i64 = 5;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MigrationReport {

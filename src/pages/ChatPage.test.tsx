@@ -55,10 +55,25 @@ vi.mock("../lib/api", () => ({
     lockTiming: "lock.timing",
     language: "app.language",
   },
+  m9Api: {
+    promptPackList: vi.fn().mockResolvedValue([]),
+    promptPackSave: vi.fn().mockResolvedValue("p1"),
+    promptPackDelete: vi.fn().mockResolvedValue(true),
+    promptPackReorder: vi.fn().mockResolvedValue(undefined),
+    promptPackSetEnabled: vi.fn().mockResolvedValue(true),
+    contextUsage: vi.fn().mockResolvedValue({ personaTokens: 300, memoryTokens: 120, historyTokens: 800, thinkingTokens: 60, totalTokens: 1280, contextWindow: 128000 }),
+    memoryStats: vi.fn().mockResolvedValue({ anchorCount: 2, activeCount: 3, ephemeralCount: 1, summaryCount: 1, lastInjectTokens: 120 }),
+    memoryEntries: vi.fn().mockResolvedValue([]),
+    memoryAnchorAdd: vi.fn().mockResolvedValue("m1"),
+    memoryAnchorDelete: vi.fn().mockResolvedValue(true),
+    memoryAnchorClear: vi.fn().mockResolvedValue(0),
+    sendAttachment: vi.fn().mockResolvedValue({ id: "x1" }),
+  },
   api: {
     friendGet: vi.fn().mockResolvedValue({
-      full: { name: "小雨", avatarPath: null, schedule: { start: "23:00", end: "07:00" } },
+      full: { name: "小雨", avatarPath: null, schedule: { start: "23:00", end: "07:00", enabled: true, restReply: "normal", patSuffix: "" } },
     }),
+    friendSave: vi.fn().mockResolvedValue({}),
     settingSet: vi.fn().mockResolvedValue(undefined),
     settingGet: vi.fn().mockResolvedValue(null),
   },
@@ -426,10 +441,11 @@ describe("定版收口：上限/阈值/面板/抽屉/语音/自己头像", () =>
     await screen.findByTestId("chat-input");
     fireEvent.click(screen.getByTestId("chat-attach"));
     expect(await screen.findByTestId("attach-panel")).toBeTruthy();
-    expect(screen.getByTestId("attach-image-disabled")).toBeDisabled();
-    expect(screen.getByTestId("attach-camera-disabled")).toBeDisabled();
-    expect(screen.getByTestId("attach-file-disabled")).toBeDisabled();
-    expect(screen.getByTestId("attach-location-disabled")).toBeDisabled();
+    // M9⑪：图片/拍照/文件/位置已接真，入口可用（各带隐藏选择器/位置弹层）
+    expect(screen.getByTestId("attach-image")).toBeEnabled();
+    expect(screen.getByTestId("attach-camera")).toBeEnabled();
+    expect(screen.getByTestId("attach-file")).toBeEnabled();
+    expect(screen.getByTestId("attach-location")).toBeEnabled();
     fireEvent.click(screen.getByTestId("attach-voice"));
     await waitFor(() => expect(screen.getByTestId("chat-toast").textContent).toContain("不支持语音识别"));
   });
@@ -446,7 +462,7 @@ describe("定版收口：上限/阈值/面板/抽屉/语音/自己头像", () =>
     fireEvent.click(screen.getByText("关闭"));
     fireEvent.click(screen.getByTestId("chat-context-bar"));
     const ctx = await screen.findByTestId("usage-detail");
-    expect(ctx.textContent).toContain("后端未返回分层用量");
+    await waitFor(() => expect(ctx.textContent).toContain("人设与世界设定：300 Token"));
     expect(ctx.textContent).toContain("记忆注入（上限 600");
   });
 
@@ -463,7 +479,7 @@ describe("定版收口：上限/阈值/面板/抽屉/语音/自己头像", () =>
     fireEvent.click(screen.getByTestId("chat-setting-memory"));
     const mem = await screen.findByTestId("memory-detail");
     expect(mem.textContent).toContain("核心锚点");
-    expect(screen.getByText(/需后端记忆接口/)).toBeTruthy();
+    expect(await screen.findByTestId("memory-anchor-ops")).toBeTruthy();
   });
 
   it("查找只搜当前朋友，点结果定位；清空走 conversationClear", async () => {

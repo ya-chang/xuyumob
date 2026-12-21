@@ -12,6 +12,7 @@ import {
   type MeProfile,
   type SearchHits,
 } from "../lib/api";
+import { m9Api } from "../lib/api";
 import { navigate, useNav, type TabKey } from "../lib/router";
 import { navHint } from "../lib/nav-hint";
 import { isResting } from "../lib/presence";
@@ -285,9 +286,9 @@ function MessagesTab() {
         .searchAll(query)
         .then((remote) => {
           const seen = new Set(remote.friends.map((h) => h.friendId));
-          setHits({ friends: [...remote.friends, ...localFriends.filter((h) => !seen.has(h.friendId))], messages: remote.messages });
+          setHits({ friends: [...remote.friends, ...localFriends.filter((h) => !seen.has(h.friendId))], messages: remote.messages, moments: remote.moments ?? [] });
         })
-        .catch(() => setHits({ friends: localFriends, messages: [] }))
+        .catch(() => setHits({ friends: localFriends, messages: [], moments: [] }))
         .finally(() => setSearchBusy(false));
     }, 250);
     return () => clearTimeout(timer);
@@ -447,7 +448,7 @@ function MessagesTab() {
               <p className="placeholder-note">输入关键词，本地搜索朋友与聊天记录（网名、备注都能搜）</p>
             ) : searchBusy && !hits ? (
               <p className="placeholder-note" role="status">搜索中…</p>
-            ) : hits && hits.friends.length === 0 && hits.messages.length === 0 ? (
+            ) : hits && hits.friends.length === 0 && hits.messages.length === 0 && hits.moments.length === 0 ? (
               <div className="state-card" data-testid="search-empty">
                 <p>没有找到相关内容</p>
                 <p className="state-card__hint">换个关键词试试</p>
@@ -498,6 +499,27 @@ function MessagesTab() {
                             <span className="search-hit__time" data-testid={`search-message-time-${h.messageId}`}>
                               {fmtFull(h.createdAt)}
                             </span>
+                          </span>
+                        </button>
+                      ))}
+                    </>
+                  ) : null}
+                  {/* M9⑨：全局搜索覆盖动态（内容命中；点进动态详情） */}
+                  {hits.moments.length > 0 ? (
+                    <>
+                      <h3 className="search-group-title">动态</h3>
+                      {hits.moments.map((h, i) => (
+                        <button
+                          type="button"
+                          className="search-hit"
+                          key={h.messageId ?? `moment-${i}`}
+                          data-testid={`search-moment-${i}`}
+                          onClick={() => navigate(`/moment/${h.messageId ?? ""}`)}
+                        >
+                          <Avatar src={h.avatar} name={h.friendName} size={36} />
+                          <span className="search-hit__text">
+                            <span className="search-hit__name">{h.friendName}</span>
+                            <span className="search-hit__snippet">{h.snippet}</span>
                           </span>
                         </button>
                       ))}
@@ -807,13 +829,6 @@ function loadKnownGroups(): string[] {
     return [];
   }
 }
-function saveKnownGroups(groups: string[]) {
-  try {
-    localStorage.setItem(KNOWN_GROUPS_KEY, JSON.stringify(groups));
-  } catch {
-    // 存储满忽略
-  }
-}
 
 function ContactsTab() {
   const { route } = useNav();
@@ -827,6 +842,9 @@ function ContactsTab() {
   const [query, setQuery] = useState("");
   const [moveFor, setMoveFor] = useState<FriendListItem | null>(null);
   const [moveGroup, setMoveGroup] = useState("");
+  // M9⑧：分组改名 / 删除（friend_groups 实体表）
+  const [renameFor, setRenameFor] = useState<string | null>(null);
+  const [renameText, setRenameText] = useState("");
   const [moveBusy, setMoveBusy] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const [loaded, setLoaded] = useState(false);
@@ -844,13 +862,14 @@ function ContactsTab() {
         setFriends(list);
         setPinnedIds(new Set(convs.filter((c) => c.pinned).map((c) => c.friendId)));
         setLoadError(false);
-        // 见过的分组登记进本地注册表，组内人移走后空组仍显示（定版）
+        // M9⑧：分组实体表——见过的分组 ensure 入库（空组持久化、进备份）；
+        // 列表以后端 friend_groups 为准，本地注册表仅作加载首帧兜底。
         const seen = [...new Set(list.map((f) => f.groupName?.trim()).filter((g): g is string => !!g))];
-        setKnownGroups((prev) => {
-          const merged = [...new Set([...prev, ...seen])];
-          if (merged.length !== prev.length) saveKnownGroups(merged);
-          return merged;
-        });
+        void Promise.all(seen.map((g) => m9Api.groupEnsure(g).catch(() => null))).then(() =>
+          m9Api.groupList()
+        ).then((gs) => {
+          setKnownGroups(gs.map((g) => g.name));
+        }).catch(() => undefined);
       })
       .catch(() => setLoadError(true))
       .finally(() => setLoaded(true));
@@ -1285,6 +1304,53 @@ function ContactsTab() {
               value={moveGroup}
               onChange={(e) => setMoveGroup(e.target.value)}
             />
+            {/* M9⑧：分组管理（改名 / 删除）——空组也在，删除不删朋友只清归属 */}
+            <div className="group-manage" data-testid="contacts-group-manage">
+              {knownGroups.map((g) => (
+                <div className="group-manage__row" key={g}>
+                  {renameFor === g ? (
+                    <>
+                      <input className="text-input" data-testid="contacts-group-rename-input" value={renameText} maxLength={20}
+                        onChange={(e) => setRenameText(e.target.value)} />
+                      <button type="button" className="ghost-button" data-testid="contacts-group-rename-ok"
+                        onClick={async () => {
+                          const name = renameText.trim();
+                          if (!name || name === g) { setRenameFor(null); return; }
+                          try {
+                            const gs = await m9Api.groupList();
+                            const target = gs.find((x) => x.name === g);
+                            if (target) await m9Api.groupRename(target.id, name);
+                            setRenameFor(null);
+                            setToast(`已改名为「${name}」`);
+                            void reload();
+                          } catch {
+                            setToast("改名没成功，再试一次");
+                          }
+                        }}>保存</button>
+                      <button type="button" className="ghost-button" onClick={() => setRenameFor(null)}>取消</button>
+                    </>
+                  ) : (
+                    <>
+                      <span className="group-manage__name">{g}</span>
+                      <button type="button" className="ghost-button" data-testid="contacts-group-rename"
+                        onClick={() => { setRenameFor(g); setRenameText(g); }}>改名</button>
+                      <button type="button" className="danger-button" data-testid="contacts-group-delete"
+                        onClick={async () => {
+                          try {
+                            const gs = await m9Api.groupList();
+                            const target = gs.find((x) => x.name === g);
+                            if (target) await m9Api.groupDelete(target.id);
+                            setToast(`已删除分组「${g}」，组内朋友不受影响`);
+                            void reload();
+                          } catch {
+                            setToast("删除没成功，再试一次");
+                          }
+                        }}>删除</button>
+                    </>
+                  )}
+                </div>
+              ))}
+            </div>
             <div className="form-actions">
               <button type="button" className="ghost-button" onClick={() => setMoveFor(null)}>
                 取消
@@ -1302,11 +1368,8 @@ function ContactsTab() {
                   try {
                     await api.friendSetGroup(f.id, target && target !== "我的朋友" ? target : null);
                     if (target && target !== "我的朋友") {
-                      setKnownGroups((prev) => {
-                        const merged = [...new Set([...prev, target])];
-                        saveKnownGroups(merged);
-                        return merged;
-                      });
+                      // M9⑧：新分组入实体表（空组也持久化、进备份）
+                      await m9Api.groupEnsure(target).catch(() => null);
                     }
                     setMoveFor(null);
                     setToast(target ? `已移到「${target}」` : "已移到「我的朋友」");
@@ -1612,6 +1675,11 @@ function MeTab() {
   const [profile, setProfile] = useState<MeProfile | null>(null);
   const [stats, setStats] = useState<GlobalStats | null>(null);
   const [statsError, setStatsError] = useState(false);
+  // M9⑨：月度 Token 预算（80% 提醒）与本地占用（后端 settings / 文件系统统计）
+  const [budget, setBudget] = useState<Awaited<ReturnType<typeof m9Api.tokenBudget>> | null>(null);
+  const [usage, setUsage] = useState<Awaited<ReturnType<typeof m9Api.localUsage>> | null>(null);
+  const [budgetText, setBudgetText] = useState("");
+  const [toast, setToast] = useState<string | null>(null);
 
   useEffect(() => {
     if (!active) return;
@@ -1623,6 +1691,8 @@ function MeTab() {
         setStatsError(false);
       })
       .catch(() => setStatsError(true));
+    m9Api.tokenBudget().then((b) => { setBudget(b); setBudgetText(b.monthlyBudget > 0 ? String(b.monthlyBudget) : ""); }).catch(() => undefined);
+    m9Api.localUsage().then(setUsage).catch(() => undefined);
   }, [active]);
   const fmtNum = (n: number | undefined) => (n == null ? "—" : n.toLocaleString("zh-CN"));
 
@@ -1706,6 +1776,57 @@ function MeTab() {
           )}
         </section>
 
+        {/* M9⑨：月度 Token 预算 + 本地占用（我的页） */}
+        <section className="token-card" data-testid="me-token-budget">
+          <h3 className="section-title">用量预算与本地占用</h3>
+          {budget && budget.warn80 ? (
+            <p className="form-error" role="alert" data-testid="me-budget-warn">
+              本月已用 {fmtNum(budget.monthUsed)} Token，超过预算的 80%。
+            </p>
+          ) : null}
+          <div className="token-card__row">
+            <span>本月已用 {budget ? fmtNum(budget.monthUsed) : "—"}</span>
+            <span>
+              剩余 {budget ? (budget.monthRemaining < 0 ? "不限" : fmtNum(budget.monthRemaining)) : "—"}
+            </span>
+            <span>本地占用 {usage ? `${Math.max(1, Math.round(usage.totalBytes / 1024))} KB` : "—"}</span>
+          </div>
+          <div className="form-actions">
+            <label className="field" style={{ flex: 1 }}>
+              <span className="field__label">月度 Token 预算（0 = 不限）</span>
+              <input
+                className="field__input"
+                type="number"
+                inputMode="numeric"
+                min={0}
+                value={budgetText}
+                placeholder="不限"
+                data-testid="me-budget-input"
+                onChange={(e) => setBudgetText(e.target.value)}
+              />
+            </label>
+            <button
+              type="button"
+              className="ghost-button"
+              data-testid="me-budget-save"
+              onClick={() => {
+                const n = Math.max(0, Number(budgetText) || 0);
+                m9Api
+                  .tokenBudgetSet(n)
+                  .then(() => m9Api.tokenBudget())
+                  .then((b) => {
+                    setBudget(b);
+                    setToast(n > 0 ? "预算已保存" : "已取消预算限制");
+                  })
+                  .catch(() => setToast("预算保存失败，再试一次"));
+              }}
+            >
+              保存预算
+            </button>
+          </div>
+          <p className="token-card__hint">预算只存本机，超 80% 在本页提醒；本地占用含数据库与图片文件。</p>
+        </section>
+
         {/* J2B：我的动态只有入口行，无缩略图（M3 审计⑫） */}
         <button
           type="button"
@@ -1743,6 +1864,7 @@ function MeTab() {
         <p className="version-line" data-testid="version-line">
           絮语 Xuyu 安卓移动端 · 版本 {__APP_VERSION__}
         </p>
+        {toast ? (           <div className="toast" role="status" data-testid="me-toast" onClick={() => setToast(null)}>             {toast}           </div>         ) : null}
       </div>
     </>
   );

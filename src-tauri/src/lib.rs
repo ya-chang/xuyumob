@@ -5,6 +5,7 @@ mod commands;
 mod desktop_bridge;
 mod friend_bridge;
 mod keystore_bridge;
+mod m9_bridge;
 mod plugin_bridge;
 mod provider_bridge;
 mod social_bridge;
@@ -115,6 +116,35 @@ pub fn run() {
             social_bridge::global_stats,
             social_bridge::me_profile_get,
             social_bridge::me_profile_set,
+            m9_bridge::memory_stats,
+            m9_bridge::memory_anchor_add,
+            m9_bridge::memory_anchor_delete,
+            m9_bridge::memory_anchor_clear,
+            m9_bridge::memory_entries,
+            m9_bridge::context_usage,
+            m9_bridge::prompt_pack_list,
+            m9_bridge::prompt_pack_save,
+            m9_bridge::prompt_pack_delete,
+            m9_bridge::prompt_pack_reorder,
+            m9_bridge::prompt_pack_set_enabled,
+            m9_bridge::group_list,
+            m9_bridge::group_ensure,
+            m9_bridge::group_rename,
+            m9_bridge::group_delete,
+            m9_bridge::moment_set_visibility,
+            m9_bridge::moment_comment_list,
+            m9_bridge::moment_comment_add,
+            m9_bridge::moment_comment_delete,
+            m9_bridge::moment_like_toggle,
+            m9_bridge::moment_social,
+            m9_bridge::token_budget,
+            m9_bridge::token_budget_set,
+            m9_bridge::local_usage,
+            m9_bridge::message_send_attachment,
+            m9_bridge::friend_pack_estimate,
+            m9_bridge::friend_pack_export,
+            m9_bridge::friend_pack_preview,
+            m9_bridge::friend_pack_import,
         ])
         .run(tauri::generate_context!())
         .expect("error while running 絮语 Xuyu Mobile");

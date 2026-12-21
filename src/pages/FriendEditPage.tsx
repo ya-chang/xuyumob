@@ -992,6 +992,37 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                     恢复推荐值 1024
                   </button>
                 </div>
+                {/* M9⑪：采样「携带对话轮数」入库生效（一问一答=1 轮；决定发给模型的最近历史长度） */}
+                <div className="field" data-testid="p07-slider-carryTurns">
+                  <span className="field__label">
+                    历史携带轮数：{draft.persona.sampling?.carryTurns ?? 8}
+                    {(draft.persona.sampling?.carryTurns ?? 8) === 8 ? "（推荐）" : "（推荐 8）"}
+                  </span>
+                  <input
+                    className="field__input"
+                    type="range"
+                    min={1}
+                    max={30}
+                    step={1}
+                    value={draft.persona.sampling?.carryTurns ?? 8}
+                    aria-label="历史携带轮数"
+                    aria-valuetext={`${draft.persona.sampling?.carryTurns ?? 8} 轮${(draft.persona.sampling?.carryTurns ?? 8) === 8 ? "，推荐值" : "，推荐 8"}`}
+                    onChange={(e) => setSampling({ carryTurns: Number(e.target.value) })}
+                    data-testid="p07-carry-turns"
+                  />
+                  <span className="slider-ends"><span>← 省 Token</span><span>记得更多 →</span></span>
+                  <span className="hint-line">
+                    发给模型的最近对话长度（一轮=一问一答）。调小更省 Token、但容易忘前文；调大记得更多、每轮更贵。推荐 6–10 轮。
+                  </span>
+                  <button
+                    type="button"
+                    className="ghost-button ghost-button--sm"
+                    data-testid="p07-sampling-reset-carryTurns"
+                    onClick={() => setSampling({ carryTurns: 8 })}
+                  >
+                    恢复推荐值 8
+                  </button>
+                </div>
                 <button
                   type="button"
                   className="ghost-button"
@@ -1003,6 +1034,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                       presencePenalty: 0.3,
                       frequencyPenalty: 0.2,
                       maxReplyTokens: 1024,
+                      carryTurns: 8,
                     })
                   }
                 >

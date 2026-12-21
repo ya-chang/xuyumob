@@ -218,10 +218,10 @@ export const PLUGIN_SLOT_IDS = [
   "moments.compose",
   "mine.entries",
   "settings.plugins",
-  "tabbar",
-  "topbar",
-  "theme.market",
-  "promptpack.market",
+  "tabbar.slot",
+  "topbar.slot",
+  "market.theme-packs",
+  "market.prompt-packs",
 ] as const;
 
 export type PluginSlotId = (typeof PLUGIN_SLOT_IDS)[number];
@@ -271,6 +271,53 @@ export function sanitizeCustomCss(css: string): { ok: boolean; css: string; erro
   return { ok: true, css };
 }
 
+/** M9⑫：选择器前缀隔离——所有规则限定在 #root 应用根内（:root/html/body 映射到根），
+ *  防自定义 CSS 越权影响应用之外；@media/@supports 递归处理，@keyframes 等整块保留。
+ */
+export function scopeCustomCss(css: string): string {
+  const PREFIX = "#root";
+  const scopeSelector = (sel: string): string =>
+    sel
+      .split(",")
+      .map((s) => {
+        const t = s.trim();
+        if (!t) return t;
+        if (t === ":root" || t === "html" || t === "body" || t === "html body") return PREFIX;
+        return `${PREFIX} ${t}`;
+      })
+      .join(", ");
+  const scopeBlock = (text: string): string => {
+    let out = "";
+    let i = 0;
+    while (i < text.length) {
+      const braceStart = text.indexOf("{", i);
+      if (braceStart < 0) {
+        out += text.slice(i);
+        break;
+      }
+      const selector = text.slice(i, braceStart).trim();
+      let depth = 1;
+      let j = braceStart + 1;
+      while (j < text.length && depth > 0) {
+        if (text[j] === "{") depth++;
+        else if (text[j] === "}") depth--;
+        j++;
+      }
+      const body = text.slice(braceStart + 1, j - 1);
+      if (selector.startsWith("@media") || selector.startsWith("@supports")) {
+        out += `${selector} {${scopeBlock(body)}}`;
+      } else if (selector.startsWith("@")) {
+        out += `${selector} {${body}}`;
+      } else if (selector) {
+        out += `${scopeSelector(selector)} {${body}}`;
+      }
+      i = j;
+    }
+    return out;
+  };
+  return scopeBlock(css);
+}
+
 /** 应用自定义 CSS 层（最高优先级；来自 P10 外观页文本域，经后端 settingGet 传入）。
  *  先净化：校验拒绝时不注入且保留旧层（异常回滚），仅 console.warn。 */
 export function applyCustomCss(css: string | null | undefined): void {
@@ -291,7 +338,8 @@ export function applyCustomCss(css: string | null | undefined): void {
       el.id = CUSTOM_CSS_STYLE_ID;
       document.head.appendChild(el);
     }
-    el.textContent = checked.css;
+    // M9⑫：注入前做选择器前缀隔离（限定 #root 内）
+    el.textContent = scopeCustomCss(checked.css);
   } catch (err) {
     // 异常回滚：恢复旧层内容（无旧层则移除新元素）
     console.warn("[theme] 自定义 CSS 注入异常，已回滚旧层：", err);

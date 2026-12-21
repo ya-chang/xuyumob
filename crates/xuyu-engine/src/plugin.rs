@@ -43,6 +43,28 @@ pub struct PluginManifest {
     /// 提示词包生效范围："global" 或 "friend:<friendId>"（防人设串联）。
     #[serde(default)]
     pub scope: String,
+    /// M9⑫：声明式 UI 扩展位条目（PluginSlot 注入消费者消费；无脚本，动作白名单）。
+    #[serde(default)]
+    pub ui: Vec<PluginUiEntry>,
+    /// M9⑫：完整性签名 = 除 manifest.json 外全部条目的 SHA-256；空 = 未签名（隔离运行）。
+    #[serde(default)]
+    pub signature: String,
+}
+
+/// M9⑫：插件声明式 UI 条目（纯数据；动作仅为白名单动词，绝不执行脚本/联网）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginUiEntry {
+    /// 挂点 id（定版 12 个之一）
+    pub slot: String,
+    /// 按钮文字（纯文本，1-20 字）
+    pub label: String,
+    /// 图标名（1-24 位 [a-z0-9-]，由前端 Icon 白名单解析，未知则不渲染图标）
+    #[serde(default)]
+    pub icon: String,
+    /// 动作动词："open:<route>"（路由白名单）或 "prompt:<文本>"（插入输入框，仅聊天挂点）
+    #[serde(default)]
+    pub action: String,
 }
 
 fn err(msg: impl Into<String>) -> DbError {
@@ -194,6 +216,119 @@ fn check_theme_variables(json_text: &str) -> Result<serde_json::Value, DbError> 
     Ok(value)
 }
 
+/// M9⑫：定版 12 个插件挂点 id（06-定版Demo 权威）。
+const PLUGIN_UI_SLOTS: [&str; 12] = [
+    "chat.attach",
+    "chat.emoji",
+    "message.actions",
+    "chat.settings",
+    "friend.detail",
+    "moments.compose",
+    "mine.entries",
+    "settings.plugins",
+    "tabbar.slot",
+    "topbar.slot",
+    "market.theme-packs",
+    "market.prompt-packs",
+];
+
+/// M9⑫：open: 动作的路由白名单（只允许打开既有页面，不能拼任意路径）。
+const PLUGIN_UI_ROUTES: [&str; 8] = [
+    "/moments",
+    "/me",
+    "/settings",
+    "/plugins",
+    "/backup",
+    "/about",
+    "/tokenspec",
+    "/market",
+];
+
+/// M9⑫：声明式 UI 条目校验（安装前审核的一部分）：挂点/文字/图标/动作白名单，
+/// 拒绝脚本与任意指令。失败整包拒装。
+fn check_ui_entries(manifest: &PluginManifest) -> Result<(), DbError> {
+    if manifest.ui.len() > 24 {
+        return Err(err("插件 UI 条目超过 24 个"));
+    }
+    for e in &manifest.ui {
+        if !PLUGIN_UI_SLOTS.contains(&e.slot.as_str()) {
+            return Err(err(format!("插件 UI 挂点不在定版 12 个内：{}", e.slot)));
+        }
+        let lchars = e.label.chars().count();
+        if lchars == 0 || lchars > 20
+            || e.label.chars().any(|c| "<>&\"\x60".contains(c))
+        {
+            return Err(err("插件 UI 文字须为 1-20 字纯文本"));
+        }
+        if !e.icon.is_empty()
+            && (e.icon.len() > 24
+                || !e.icon.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-'))
+        {
+            return Err(err("插件 UI 图标名不合法"));
+        }
+        if e.action.starts_with("open:") {
+            let route = &e.action[5..];
+            if !PLUGIN_UI_ROUTES.contains(&route) {
+                return Err(err(format!("插件 UI 路由不在白名单：{route}")));
+            }
+        } else if e.action.starts_with("prompt:") {
+            let text = &e.action[7..];
+            let chat_slot = e.slot.starts_with("chat.");
+            if !chat_slot {
+                return Err(err("prompt: 动作只允许出现在聊天挂点"));
+            }
+            if text.is_empty() || text.chars().count() > 40 || text.chars().any(|c| matches!(c, '<' | '>' | '{' | '}')) {
+                return Err(err("prompt: 动作文本须为 1-40 字纯文本"));
+            }
+        } else {
+            return Err(err("插件 UI 动作只允许 open: / prompt: 两种动词"));
+        }
+    }
+    Ok(())
+}
+
+/// M9⑫：包完整性签名 = SHA-256(按名字排序的「名字 + 0 + 内容」拼接，不含 manifest.json)。
+pub fn package_signature(entries: &[(String, Vec<u8>)]) -> String {
+    let mut items: Vec<&(String, Vec<u8>)> = entries
+        .iter()
+        .filter(|(n, _)| n != "manifest.json")
+        .collect();
+    items.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut buf: Vec<u8> = Vec::new();
+    for (name, data) in items {
+        buf.extend_from_slice(name.as_bytes());
+        buf.push(0);
+        buf.extend_from_slice(data);
+        buf.push(0);
+    }
+    crate::backup::sha256_hex(&buf)
+}
+
+/// M9⑫：安装时签名是否有效（空签名 = 未签名包，不拒装但隔离运行）。
+pub fn verify_signature(manifest: &PluginManifest, entries: &[(String, Vec<u8>)]) -> bool {
+    !manifest.signature.is_empty() && manifest.signature == package_signature(entries)
+}
+
+/// M9⑫：从落盘目录重算签名（list 时校验，防安装后篡改）。
+fn disk_signature(install_root: &Path, id: &str) -> Option<String> {
+    let dir = install_root.join(id);
+    if !dir.is_dir() {
+        return None;
+    }
+    let mut files = Vec::new();
+    collect_files_recursive(&dir, 3, &mut files);
+    let mut items: Vec<(String, Vec<u8>)> = Vec::new();
+    for f in files {
+        let rel = f.strip_prefix(&dir).ok()?.to_string_lossy().replace('\\', "/");
+        if rel == "manifest.json" {
+            continue;
+        }
+        let data = std::fs::read(&f).ok()?;
+        items.push((rel, data));
+    }
+    Some(package_signature(&items))
+}
+
 /// 解析 + 全量校验。返回 manifest、条目（含 manifest.json 本身）。
 pub fn validate_package(bytes: &[u8]) -> Result<(PluginManifest, Vec<(String, Vec<u8>)>), DbError> {
     if bytes.len() > MAX_PACKAGE_BYTES {
@@ -269,6 +404,8 @@ pub fn validate_package(bytes: &[u8]) -> Result<(PluginManifest, Vec<(String, Ve
         }
         other => return Err(err(format!("不支持的插件类型：{other}（只允许主题/提示词/表情）"))),
     }
+    // M9⑫：声明式 UI 扩展位白名单审核（挂点/文字/图标/动作动词），失败整包拒装。
+    check_ui_entries(&manifest)?;
     Ok((manifest, entries))
 }
 
@@ -372,11 +509,16 @@ pub struct InstalledPlugin {
     pub kind: String,
     pub enabled: bool,
     pub manifest: PluginManifest,
+    /// M9⑫：签名有效（manifest.signature 非空且与落盘内容一致）。未签名 = false，隔离运行。
+    pub verified: bool,
 }
 
-pub fn list_installed(conn: &rusqlite::Connection) -> Result<Vec<InstalledPlugin>, DbError> {
+pub fn list_installed(
+    conn: &rusqlite::Connection,
+    install_root: &Path,
+) -> Result<Vec<InstalledPlugin>, DbError> {
     let mut stmt = conn.prepare(
-        "SELECT id, name, version, kind, enabled, manifest FROM plugins WHERE deleted_at IS NULL ORDER BY installed_at DESC",
+        "SELECT id, name, version, kind, enabled, manifest, install_path FROM plugins WHERE deleted_at IS NULL ORDER BY installed_at DESC",
     )?;
     let rows = stmt.query_map([], |r| {
         Ok((
@@ -386,11 +528,12 @@ pub fn list_installed(conn: &rusqlite::Connection) -> Result<Vec<InstalledPlugin
             r.get::<_, String>(3)?,
             r.get::<_, i64>(4)?,
             r.get::<_, String>(5)?,
+            r.get::<_, String>(6)?,
         ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (id, name, version, kind, enabled, manifest_raw) = row?;
+        let (id, name, version, kind, enabled, manifest_raw, _install_path) = row?;
         let manifest: PluginManifest =
             serde_json::from_str(&manifest_raw).unwrap_or(PluginManifest {
                 id: id.clone(),
@@ -401,7 +544,12 @@ pub fn list_installed(conn: &rusqlite::Connection) -> Result<Vec<InstalledPlugin
                 description: String::new(),
                 permissions: Vec::new(),
                 scope: String::new(),
+                ui: Vec::new(),
+                signature: String::new(),
             });
+        // M9⑫：每次列出都按落盘内容重算签名（防安装后篡改）；未签名/不一致 = 隔离运行。
+        let verified = !manifest.signature.is_empty()
+            && disk_signature(install_root, &id).as_deref() == Some(manifest.signature.as_str());
         out.push(InstalledPlugin {
             id,
             name,
@@ -409,6 +557,7 @@ pub fn list_installed(conn: &rusqlite::Connection) -> Result<Vec<InstalledPlugin
             kind,
             enabled: enabled != 0,
             manifest,
+            verified,
         });
     }
     Ok(out)

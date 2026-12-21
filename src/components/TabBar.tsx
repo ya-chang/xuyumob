@@ -92,7 +92,7 @@ export function TabBar({ active }: { active: TabKey }) {
           </a>
         );
       })}
-      <PluginSlot id="tabbar" />
+      <PluginSlot id="tabbar.slot" />
     </nav>
   );
 }

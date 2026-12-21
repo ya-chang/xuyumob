@@ -95,14 +95,14 @@ fn emoji_pack_installs_and_hydrates_data_urls() {
     assert_eq!(imgs.len(), 1);
     assert!(imgs[0].1.starts_with("data:image/png;base64,"));
     // 列表 + 停用/启用
-    let list = list_installed(&conn).unwrap();
+    let list = list_installed(&conn, &root).unwrap();
     assert_eq!(list.len(), 1);
     assert!(list[0].enabled);
     set_enabled(&conn, "demo-emoji", false).unwrap();
-    assert!(!list_installed(&conn).unwrap()[0].enabled);
+    assert!(!list_installed(&conn, &root).unwrap()[0].enabled);
     // 卸载删行删目录
     uninstall(&conn, &root, "demo-emoji").unwrap();
-    assert!(list_installed(&conn).unwrap().is_empty());
+    assert!(list_installed(&conn, &root).unwrap().is_empty());
     assert!(!root.join("demo-emoji").exists());
 }
 
@@ -175,7 +175,7 @@ fn prompt_scope_and_kind_whitelist_enforced() {
     install(&conn, &root, &good).unwrap();
     let entries = xuyu_engine::plugin::prompt_entries(&root, "demo-prompt").unwrap();
     assert_eq!(entries[0], ("style".to_string(), "冷静克制".to_string()));
-    let list = list_installed(&conn).unwrap();
+    let list = list_installed(&conn, &root).unwrap();
     assert_eq!(list[0].manifest.scope, "friend:f1");
 }
 
@@ -194,5 +194,60 @@ fn missing_manifest_rejected_and_bad_install_rolls_back() {
     install(&conn, &root, &good).unwrap();
     let bad = build_zip(&[("manifest.json", b"not-json")]);
     assert!(install(&conn, &root, &bad).is_err());
-    assert_eq!(list_installed(&conn).unwrap().len(), 1);
+    assert_eq!(list_installed(&conn, &root).unwrap().len(), 1);
 }
+
+// —— M9⑫：插件运行时（声明式 UI 白名单 + 签名审核 + 未签名隔离）——
+
+#[test]
+fn m9_ui_entries_whitelist_rejected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let conn = open_db(tmp.path());
+    let root = tmp.path().join("plugins");
+    // 挂点不在定版 12 个 → 拒
+    let m1 = format!(r#"{{"id":"demo-ui1","name":"UI","version":"1.0.0","kind":"emoji","author":"","description":"","permissions":[],"scope":"","ui":[{{"slot":"{s}","label":"潜入","icon":"","action":"open:/me"}}]}}"#, s = "hacker.slot");
+    assert!(validate_package(&build_zip(&[("manifest.json", m1.as_bytes()), ("a.png", b"x")])).is_err());
+    // 动作动词不在白名单 → 拒（禁任意指令/脚本）
+    let m2 = format!(r#"{{"id":"demo-ui2","name":"UI","version":"1.0.0","kind":"emoji","author":"","description":"","permissions":[],"scope":"","ui":[{{"slot":"mine.entries","label":"入口","icon":"","action":"eval:alert(1)"}}]}}"#);
+    assert!(validate_package(&build_zip(&[("manifest.json", m2.as_bytes()), ("a.png", b"x")])).is_err());
+    // prompt: 动作只许出现在聊天挂点 → 拒
+    let m3 = format!(r#"{{"id":"demo-ui3","name":"UI","version":"1.0.0","kind":"emoji","author":"","description":"","permissions":[],"scope":"","ui":[{{"slot":"mine.entries","label":"填词","icon":"","action":"prompt:你好"}}]}}"#);
+    assert!(validate_package(&build_zip(&[("manifest.json", m3.as_bytes()), ("a.png", b"x")])).is_err());
+    // 路由不在白名单 → 拒
+    let m4 = format!(r#"{{"id":"demo-ui4","name":"UI","version":"1.0.0","kind":"emoji","author":"","description":"","permissions":[],"scope":"","ui":[{{"slot":"mine.entries","label":"跳转","icon":"","action":"open:/etc/passwd"}}]}}"#);
+    assert!(validate_package(&build_zip(&[("manifest.json", m4.as_bytes()), ("a.png", b"x")])).is_err());
+    // 合法条目 → 通过
+    let m5 = format!(r#"{{"id":"demo-ui5","name":"UI","version":"1.0.0","kind":"emoji","author":"","description":"","permissions":[],"scope":"","ui":[{{"slot":"mine.entries","label":"入口","icon":"sparkles","action":"open:/me"}}]}}"#);
+    assert!(validate_package(&build_zip(&[("manifest.json", m5.as_bytes()), ("a.png", b"x")])).is_ok());
+}
+
+#[test]
+fn m9_signature_verified_and_unsigned_isolated() {
+    let tmp = tempfile::tempdir().unwrap();
+    let conn = open_db(tmp.path());
+    let root = tmp.path().join("plugins");
+    let png: &[u8] = &[0x89, 80, 78, 71, 1, 2, 3];
+    let entries: Vec<(String, Vec<u8>)> = vec![("a.png".to_string(), png.to_vec())];
+    // 未签名包：可装但 verified=false（前端隔离 UI 扩展位）
+    let m0 = format!(r#"{{"id":"demo-unsigned","name":"U","version":"1.0.0","kind":"emoji","author":"","description":"","permissions":[],"scope":"","ui":[{{"slot":"mine.entries","label":"入口","icon":"","action":"open:/me"}}]}}"#);
+    let zip0 = build_zip(&[("manifest.json", m0.as_bytes()), ("a.png", png)]);
+    install(&conn, &root, &zip0).unwrap();
+    let list0 = list_installed(&conn, &root).unwrap();
+    let unsigned = list0.iter().find(|p| p.id == "demo-unsigned").unwrap();
+    assert!(!unsigned.verified);
+    assert_eq!(unsigned.manifest.ui.len(), 1);
+    // 签名有效：verified=true
+    let sig = xuyu_engine::plugin::package_signature(&entries);
+    let m1 = format!(r#"{{"id":"demo-signed","name":"S","version":"1.0.0","kind":"emoji","author":"","description":"","permissions":[],"scope":"","signature":"{sig}","ui":[{{"slot":"mine.entries","label":"入口","icon":"","action":"open:/me"}}]}}"#);
+    let zip1 = build_zip(&[("manifest.json", m1.as_bytes()), ("a.png", png)]);
+    install(&conn, &root, &zip1).unwrap();
+    let list1 = list_installed(&conn, &root).unwrap();
+    let signed = list1.iter().find(|p| p.id == "demo-signed").unwrap();
+    assert!(signed.verified);
+    // 篡改落盘内容后重新列出 → verified=false（隔离）
+    std::fs::write(root.join("demo-signed").join("a.png"), b"tampered").unwrap();
+    let list2 = list_installed(&conn, &root).unwrap();
+    let tampered = list2.iter().find(|p| p.id == "demo-signed").unwrap();
+    assert!(!tampered.verified);
+}
+

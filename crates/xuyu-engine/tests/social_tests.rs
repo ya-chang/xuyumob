@@ -238,6 +238,7 @@ fn moments_crud_and_author_isolation() {
             content: "我的日常",
             images: &["img1.jpg".to_string()],
             location: Some("杭州"),
+            visibility: None,
         },
     )
     .unwrap();
@@ -251,6 +252,7 @@ fn moments_crud_and_author_isolation() {
             content: "她的日常",
             images: &[],
             location: None,
+            visibility: None,
         },
     )
     .unwrap();
