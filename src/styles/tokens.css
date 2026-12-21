@@ -1,6 +1,6 @@
 /* ========================================================================
    絮语 Xuyu · 设计 Token（源：交接包 06-定版Demo.html :root / 深色块全量对齐）
-   主 Token 用 Demo 名（--ink/--line/--bubble-self/--fs-*/--r-*/--sp-*）；
+   主 Token 用 Demo 名（--ink/--line/--bubble-self/--fs-…/--r-…/--sp-…）；
    旧变量名（--text/--bubble-me/--hairline/--idle/--warning 等）保留为别名
    指向新值，别名层不删，旧样式平滑过渡。别名以 var() 引用主 Token，
    深色块只需覆盖主 Token，别名自动跟随。
@@ -25,6 +25,7 @@
   --warn: #8f5f06; /* 白底 5.52:1 */
   --danger: #bc3f3b; /* 白底 5.37:1 */
   --rest: #c2c8cf;
+  --badge-bg: #cf4b47; --badge-ink: #ffffff; --avatar-fallback: #5f7186;
 
   /* 间距：4/8 网格 */
   --sp-1: 4px;

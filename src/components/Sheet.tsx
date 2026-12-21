@@ -128,7 +128,7 @@ export function Sheet(props: {
         <h2 className="sheet__title" id={titleId}>
           {title}
         </h2>
-        {children}
+        <div className="sheet__body">{children}</div>
       </div>
     </div>
   );

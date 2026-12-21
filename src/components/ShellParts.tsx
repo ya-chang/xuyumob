@@ -18,7 +18,7 @@ export function PageHeader({ title, onBack, right, children, testId }: PageHeade
       <div className="page-header__row">
         {onBack ? (
           <button type="button" className="icon-button" aria-label="返回" onClick={onBack} data-testid="back-button">
-            <Icon name="chevron-left" size={26} />
+            <Icon name="chevron-left" size={22} />
           </button>
         ) : null}
         <h1 className="page-header__title">{title}</h1>

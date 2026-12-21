@@ -49,7 +49,7 @@ export function SecondaryPage({ route }: SecondaryPageProps) {
   if (route.pageId === "P09P") {
     return <MomentPublishPage />;
   }
-  if (route.pageId === "P09D") {
+  if (route.pageId === "P09") {
     return <MomentDetailPage parentTab={route.parentTab} momentId={route.params.id ?? ""} />;
   }
   if (route.pageId === "P03L") {

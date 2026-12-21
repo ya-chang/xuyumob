@@ -68,6 +68,13 @@ export function contextLevel(used: number | null, window: number | null): "norma
   return ratio > 0.9 ? "danger" : ratio > 0.7 ? "warn" : "normal";
 }
 
+/** 上下文窗口缩写（Demo：128K）。 */
+function fmtWindow(n: number): string {
+  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M`;
+  if (n >= 1_000) return `${Math.round(n / 1_000)}K`;
+  return String(n);
+}
+
 function prefersReducedMotion(): boolean {
   try {
     return typeof window !== "undefined" && typeof window.matchMedia === "function"
@@ -77,15 +84,40 @@ function prefersReducedMotion(): boolean {
 }
 
 /** 无 mic/camera/file/pin 图标资产时的内联细线图标（不新增文件）。 */
-function InlineIcon({ kind, size = 22 }: { kind: "mic" | "camera" | "file" | "pin"; size?: number }): ReactElement {
+function InlineIcon({ kind, size = 22 }: { kind: "mic" | "camera" | "file" | "pin" | "plus-circle" | "arrow-up" | "copy" | "volume" | "trash" | "stop"; size?: number }): ReactElement {
   const paths: Record<string, ReactElement> = {
-    mic: (<><rect x="9" y="2" width="6" height="12" rx="3" /><path d="M5 10a7 7 0 0 0 14 0M12 19v3" /></>),
+    mic: (<><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" /></>),
     camera: (<><path d="M4 8h3l2-3h6l2 3h3v11H4z" /><circle cx="12" cy="13" r="3.5" /></>),
     file: (<><path d="M6 2h8l4 4v16H6z" /><path d="M14 2v4h4" /></>),
     pin: (<><path d="M12 21s7-6.1 7-11a7 7 0 1 0-14 0c0 4.9 7 11 7 11z" /><circle cx="12" cy="10" r="2.5" /></>),
+    "plus-circle": (<><circle cx="12" cy="12" r="9" /><path d="M12 8v8M8 12h8" /></>),
+    "arrow-up": (<path d="M12 19V5M5.5 11.5 12 5l6.5 6.5" />),
+    copy: (<><rect x="9" y="9" width="12" height="12" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></>),
+    volume: (<><path d="M11 5 6 9H3v6h3l5 4z" /><path d="M15.5 8.5a5 5 0 0 1 0 7M18 6a8.5 8.5 0 0 1 0 12" /></>),
+    trash: (<><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" /></>),
+    stop: (<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none" />),
   };
   return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[kind]}</svg>
+    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={kind === "arrow-up" ? 2.2 : 1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[kind]}</svg>
+  );
+}
+
+/** Demo 头像：彩色底 + 白首字（36 圆角 10）。无头像图时按显示名哈希取克制色板，自己固定 Demo「我」色。 */
+const AVA_COLORS = ["#5f7186", "#6f7d6a", "#7d7461", "#6a5f7d", "#5f7d7a", "#7d6a5f", "#476b9c", "#5d6e5a"];
+function avatarColor(name: string): string {
+  let h = 0;
+  for (const ch of name) h = (h * 31 + (ch.codePointAt(0) ?? 0)) >>> 0;
+  return AVA_COLORS[h % AVA_COLORS.length];
+}
+function MsgAvatarPlaceholder({ name, mine }: { name: string; mine?: boolean }): ReactElement {
+  return (
+    <span
+      className="msg-avatar msg-avatar--placeholder"
+      style={{ background: mine ? "#4e5f75" : avatarColor(name) }}
+      aria-hidden="true"
+    >
+      {mine ? "我" : name.trim().slice(0, 1) || "友"}
+    </span>
   );
 }
 
@@ -218,6 +250,7 @@ type QuoteView =
 
 function MessageBubble({
   bubble,
+  friendName,
   showThinking,
   isGroupLast,
   timeShown,
@@ -232,6 +265,7 @@ function MessageBubble({
   showUsage,
 }: {
   bubble: Bubble;
+  friendName: string;
   showThinking: boolean;
   isGroupLast: boolean;
   timeShown: boolean;
@@ -272,6 +306,35 @@ function MessageBubble({
     }, 280);
   };
 
+  // 引用块内嵌气泡（Demo .bub .quoted）；表情消息无气泡底，引用块置于其上
+  const quoteEl = quoteView?.kind === "tombstone" ? (
+          <button
+            type="button"
+            className="msg-quote msg-quote--tombstone"
+            data-testid={`msg-quote-${row.id}`}
+            aria-disabled="true"
+            aria-label="原消息已删除"
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={onTombstoneClick}
+          >
+            原消息已删除
+          </button>
+        ) : quoteView ? (
+          <button
+            type="button"
+            className="msg-quote"
+            data-testid={`msg-quote-${row.id}`}
+            aria-label={`引用${quoteView.author}的消息，点按跳转到原消息`}
+            onPointerDown={(e) => e.stopPropagation()}
+            onClick={() => onQuoteClick(bubble)}
+          >
+            <span className="msg-quote__author">{quoteView.author}</span>
+            <span className="msg-quote__text">
+              {quoteView.text.startsWith("data:") ? "[表情]" : quoteView.text}
+            </span>
+          </button>
+        ) : null;
+
   return (
     <div
       className={`msg-row ${mine ? "msg-row--mine" : "msg-row--friend"}`}
@@ -305,39 +368,11 @@ function MessageBubble({
         {(mine ? bubble.myAvatar : bubble.friendAvatar) ? (
           <img src={(mine ? bubble.myAvatar : bubble.friendAvatar) as string} alt="" className="msg-avatar" onError={hideBrokenImg} />
         ) : (
-          <span className="msg-avatar msg-avatar--placeholder" aria-hidden="true">
-            {mine ? "我" : <Icon name="user" size={16} />}
-          </span>
+          <MsgAvatarPlaceholder name={friendName} mine={mine} />
         )}
       </button>
       <div className="msg-bubble-wrap">
-        {quoteView?.kind === "tombstone" ? (
-          <button
-            type="button"
-            className="msg-quote msg-quote--tombstone"
-            data-testid={`msg-quote-${row.id}`}
-            aria-disabled="true"
-            aria-label="原消息已删除"
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={onTombstoneClick}
-          >
-            原消息已删除
-          </button>
-        ) : quoteView ? (
-          <button
-            type="button"
-            className="msg-quote"
-            data-testid={`msg-quote-${row.id}`}
-            aria-label={`引用${quoteView.author}的消息，点按跳转到原消息`}
-            onPointerDown={(e) => e.stopPropagation()}
-            onClick={() => onQuoteClick(bubble)}
-          >
-            <span className="msg-quote__author">{quoteView.author}</span>
-            <span className="msg-quote__text">
-              {quoteView.text.startsWith("data:") ? "[表情]" : quoteView.text}
-            </span>
-          </button>
-        ) : null}
+        {row.contentType === "emoji" ? quoteEl : null}
         {bubble.thinking && showThinking ? (
           <div className="msg-thinking" data-testid={`thinking-${row.id}`}>
             <button
@@ -364,6 +399,7 @@ function MessageBubble({
               className={`msg-bubble ${mine ? "msg-bubble--mine" : "msg-bubble--friend"}`}
               key={ci}
             >
+              {ci === 0 ? quoteEl : null}
               {renderRich(chunk)}
             </div>
           ))
@@ -815,12 +851,12 @@ export function ChatPage({
       if (voiceRef.current) { try { voiceRef.current.abort(); } catch { /* 已停 */ } voiceRef.current = null; }
     };
   }, []);
-  // 输入框自适应高（上限 120px，超出内滚）
+  // 输入框自适应高（Demo：min 44 / max 110，超出内滚）
   useEffect(() => {
     const el = inputRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(120, Math.max(24, el.scrollHeight))}px`;
+    el.style.height = `${Math.min(110, Math.max(44, el.scrollHeight))}px`;
   }, [input]);
 
   // P14（M4 审计① P1）：读取聊天偏好，回车/分条/上下文条/语速/通知全部真实消费。
@@ -1493,12 +1529,13 @@ export function ChatPage({
             }
           }
           return (
-            <div key={b.row.id}>
+            <div key={b.row.id} className="chat-msg-group">
               {showTime ? (
                 <div className="chat-time-divider">{fmtTime(b.row.createdAt)}</div>
               ) : null}
               <MessageBubble
                 bubble={{ ...b, friendAvatar: init.avatar, myAvatar }}
+                friendName={friendDisplay}
                 showUsage={init.showTokenUsage}
                 onUsageClick={(row) => { setPanel("none"); setTurnUsageFor(row); }}
                 onTombstoneClick={() => showToast("原消息已删除")}
@@ -1534,9 +1571,7 @@ export function ChatPage({
             {init.avatar ? (
               <img src={init.avatar} alt="" className="msg-avatar" onError={hideBrokenImg} />
             ) : (
-              <span className="msg-avatar msg-avatar--placeholder" aria-hidden="true">
-                <Icon name="user" size={16} />
-              </span>
+              <MsgAvatarPlaceholder name={friendDisplay} />
             )}
             <div className="msg-bubble-wrap">
               {streamBubbles
@@ -1558,9 +1593,7 @@ export function ChatPage({
             {init.avatar ? (
               <img src={init.avatar} alt="" className="msg-avatar" onError={hideBrokenImg} />
             ) : (
-              <span className="msg-avatar msg-avatar--placeholder" aria-hidden="true">
-                <Icon name="user" size={16} />
-              </span>
+              <MsgAvatarPlaceholder name={friendDisplay} />
             )}
             <div className="msg-bubble-wrap">
               <span className="typing" aria-label="正在输入">
@@ -1597,7 +1630,6 @@ export function ChatPage({
           data-testid="chat-quote-bar"
           onClick={() => void jumpToQuote(null, quote, quoteId)}
         >
-          <Icon name="message-circle" size={14} />
           <span className="chat-quote__text">{quote.slice(0, 60)}</span>
           <span
             role="button"
@@ -1646,59 +1678,65 @@ export function ChatPage({
         className="chat-ctxbar"
         onClick={() => { setPanel("none"); setUsageOpen(true); }}
         data-testid="chat-context-bar"
+        aria-label="上下文占用，点看明细"
       >
-        <span className="chat-ctxbar__text">
-          {friendDisplay} · {init.model ?? "未绑模型"} ·{" "}
-          {contextEstimate.used == null ? (
-            "上下文占用：发送后显示（按服务商真实用量）"
-          ) : (
-            <>
-              上一轮{" "}
-              <span
-                className={
-                  contextEstimate.window
-                    ? contextLevel(contextEstimate.used, contextEstimate.window) === "danger"
-                      ? "chat-ctxbar__level chat-ctxbar__level--danger"
-                      : contextLevel(contextEstimate.used, contextEstimate.window) === "warn"
-                        ? "chat-ctxbar__level chat-ctxbar__level--warn"
-                        : "chat-ctxbar__level"
-                    : "chat-ctxbar__level"
-                }
-              >
-                {contextEstimate.used} Token
-              </span>
-              {contextEstimate.window
-                ? ` / 窗口 ${contextEstimate.window}（${Math.min(
+        {/* 细进度条：70% 黄 90% 红（同文案口径）；无数据时空轨 */}
+        <span
+          className="chat-ctxbar__track"
+          {...(contextEstimate.used != null && contextEstimate.window
+            ? {
+                role: "progressbar" as const,
+                "aria-label": "上下文占用",
+                "aria-valuemin": 0,
+                "aria-valuemax": contextEstimate.window,
+                "aria-valuenow": Math.min(contextEstimate.used, contextEstimate.window),
+              }
+            : { "aria-hidden": true })}
+        >
+          <span
+            className={`chat-ctxbar__fill ${
+              contextEstimate.used != null && contextLevel(contextEstimate.used, contextEstimate.window) === "danger"
+                ? "chat-ctxbar__fill--danger"
+                : contextEstimate.used != null && contextLevel(contextEstimate.used, contextEstimate.window) === "warn"
+                  ? "chat-ctxbar__fill--warn"
+                  : ""
+            }`}
+            style={{
+              width: `${
+                contextEstimate.used != null && contextEstimate.window
+                  ? Math.min(100, Math.round((contextEstimate.used / contextEstimate.window) * 100))
+                  : 0
+              }%`,
+            }}
+          />
+        </span>
+        <span className="chat-ctxbar__cap">
+          <span className="chat-ctxbar__text">
+            上下文占用（上一轮真实输入）
+            {init.promptPackTokens > 0 ? ` · 含提示词包 ${init.promptPackTokens}` : ""}
+            {contextEstimate.used != null && contextLevel(contextEstimate.used, contextEstimate.window) === "danger"
+              ? " · 建议压缩"
+              : ""}
+          </span>
+          <span
+            className={`chat-ctxbar__level${
+              contextEstimate.used != null && contextLevel(contextEstimate.used, contextEstimate.window) === "danger"
+                ? " chat-ctxbar__level--danger"
+                : contextEstimate.used != null && contextLevel(contextEstimate.used, contextEstimate.window) === "warn"
+                  ? " chat-ctxbar__level--warn"
+                  : ""
+            }`}
+          >
+            {contextEstimate.used == null
+              ? "发送后显示（按服务商真实用量）"
+              : contextEstimate.window
+                ? `${contextEstimate.used.toLocaleString("en-US")} / ${fmtWindow(contextEstimate.window)} · ${Math.min(
                     100,
                     Math.round((contextEstimate.used / contextEstimate.window) * 100),
-                  )}%）`
-                : " / 窗口未知"}
-              {init.promptPackTokens > 0 ? ` · 含提示词包 ${init.promptPackTokens}` : ""}{contextLevel(contextEstimate.used, contextEstimate.window) === "danger" ? " · 建议压缩" : ""} · 点看明细
-            </>
-          )}
-        </span>
-        {/* 细进度条：70% 黄 90% 红（同文案口径） */}
-        {contextEstimate.used != null && contextEstimate.window ? (
-          <span
-            className="chat-ctxbar__track"
-            role="progressbar"
-            aria-label="上下文占用"
-            aria-valuemin={0}
-            aria-valuemax={contextEstimate.window}
-            aria-valuenow={Math.min(contextEstimate.used, contextEstimate.window)}
-          >
-            <span
-              className={`chat-ctxbar__fill ${
-                contextLevel(contextEstimate.used, contextEstimate.window) === "danger"
-                  ? "chat-ctxbar__fill--danger"
-                  : contextLevel(contextEstimate.used, contextEstimate.window) === "warn"
-                    ? "chat-ctxbar__fill--warn"
-                    : ""
-              }`}
-              style={{ width: `${Math.min(100, Math.round((contextEstimate.used / contextEstimate.window) * 100))}%` }}
-            />
+                  )}%`
+                : `${contextEstimate.used.toLocaleString("en-US")} Token / 窗口未知`}
           </span>
-        ) : null}
+        </span>
       </button>
 
       {voiceOn ? (
@@ -1723,23 +1761,24 @@ export function ChatPage({
       <div className="chat-inputbar">
         <button
           type="button"
-          className="icon-button"
+          className="icon-button chat-plus-btn"
           aria-label="附件"
           aria-expanded={panel === "attach"}
           data-testid="chat-attach"
           onClick={() => setPanel((p) => (p === "attach" ? "none" : "attach"))}
         >
-          <Icon name="plus" size={24} />
+          <InlineIcon kind="plus-circle" size={24} />
         </button>
         {/* 插件宿主：附件区扩展位（无插件时不占位） */}
         <PluginSlot id="chat.attach" />
+        <div className="chat-pill">
         <textarea
           ref={inputRef}
           className="chat-input"
           rows={1}
           maxLength={MAX_MESSAGE_CHARS}
           aria-label={`发消息给${friendDisplay}`}
-          placeholder={init.bound ? `发消息给${friendDisplay}…` : "未绑定模型"}
+          placeholder={init.bound ? `发消息给${friendDisplay}` : "未绑定模型"}
           value={input}
           disabled={!init.bound}
           onChange={(e) => setInputPersist(e.target.value)}
@@ -1754,17 +1793,17 @@ export function ChatPage({
         />
         <button
           type="button"
-          className={`icon-button${voiceOn ? " chat-mic--on" : ""}`}
+          className={`icon-button chat-pill-btn${voiceOn ? " chat-mic--on" : ""}`}
           aria-label={voiceOn ? "停止语音输入" : "语音输入"}
           aria-pressed={voiceOn}
           data-testid="chat-mic"
           onClick={() => (voiceOn ? stopVoice(true) : startVoice())}
         >
-          <InlineIcon kind="mic" size={22} />
+          <InlineIcon kind="mic" size={20} />
         </button>
         <button
           type="button"
-          className="icon-button"
+          className="icon-button chat-pill-btn"
           aria-label="表情"
           aria-expanded={panel === "emoji"}
           data-testid="chat-emoji"
@@ -1783,19 +1822,21 @@ export function ChatPage({
             onClick={() => void stopGen()}
             data-testid="chat-stop"
           >
-            {stopping ? "停止中" : "停止"}
+            <InlineIcon kind="stop" size={17} />
           </button>
         ) : (
           <button
             type="button"
             className="send-button"
             disabled={!input.trim() || !init.bound}
+            aria-label="发送"
             onClick={() => void send()}
             data-testid="chat-send"
           >
-            发送
+            <InlineIcon kind="arrow-up" size={17} />
           </button>
         )}
+        </div>
       </div>
 
       {panel === "emoji" ? (
@@ -1880,36 +1921,36 @@ export function ChatPage({
           <div className="chat-attach-panel__grid">
             <button type="button" className="chat-attach-panel__item" data-testid="attach-image"
               onClick={() => imagePickRef.current?.click()}>
-              <Icon name="image" size={22} />图片<small>压缩后发送</small>
+              <span className="chat-attach-panel__ic"><Icon name="image" size={22} /></span>图片<small>压缩后发送</small>
             </button>
             <button type="button" className="chat-attach-panel__item" data-testid="attach-camera"
               onClick={() => cameraPickRef.current?.click()}>
-              <InlineIcon kind="camera" />拍照<small>压缩后发送</small>
+              <span className="chat-attach-panel__ic"><InlineIcon kind="camera" /></span>拍照<small>压缩后发送</small>
             </button>
             <button type="button" className="chat-attach-panel__item" data-testid="attach-file"
               onClick={() => filePickRef.current?.click()}>
-              <InlineIcon kind="file" />文件<small>随消息发送</small>
+              <span className="chat-attach-panel__ic"><InlineIcon kind="file" /></span>文件<small>随消息发送</small>
             </button>
             <button type="button" className="chat-attach-panel__item" data-testid="attach-voice"
               onClick={() => startVoice()}>
-              <InlineIcon kind="mic" />语音<small>转文字可改再发</small>
+              <span className="chat-attach-panel__ic"><InlineIcon kind="mic" /></span>语音<small>转文字可改再发</small>
             </button>
             <button type="button" className="chat-attach-panel__item" data-testid="attach-location"
               onClick={() => { setPanel("none"); setLocationOpen(true); }}>
-              <InlineIcon kind="pin" />位置<small>发送地点名</small>
+              <span className="chat-attach-panel__ic"><InlineIcon kind="pin" /></span>位置<small>发送地点名</small>
             </button>
             <button type="button" className="chat-attach-panel__item" data-testid="attach-compress"
               disabled={compressing}
               onClick={() => { setPanel("none"); void compressNow(); }}>
-              <Icon name="sparkles" size={22} />压缩上下文<small>{compressing ? "压缩中…" : "旧对话压成摘要"}</small>
+              <span className="chat-attach-panel__ic"><Icon name="sparkles" size={22} /></span>压缩上下文<small>{compressing ? "压缩中…" : "旧对话压成摘要"}</small>
             </button>
             <button type="button" className="chat-attach-panel__item" data-testid="attach-friend-card"
               onClick={() => { setPanel("none"); navigate(`/friend/${friendId}`); }}>
-              <Icon name="user" size={22} />朋友名片<small>{friendDisplay}</small>
+              <span className="chat-attach-panel__ic"><Icon name="user" size={22} /></span>朋友名片<small>{friendDisplay}</small>
             </button>
             <button type="button" className="chat-attach-panel__item" data-testid="attach-packs"
               onClick={() => { setPanel("none"); setPacksOpen(true); }}>
-              <Icon name="puzzle" size={22} />提示词包<small>已启用 {packList.length} 个</small>
+              <span className="chat-attach-panel__ic"><Icon name="puzzle" size={22} /></span>提示词包<small>已启用 {packList.length} 个</small>
             </button>
           </div>
           <button type="button" className="ghost-button chat-attach-panel__cancel"
@@ -1919,7 +1960,7 @@ export function ChatPage({
 
       {moreMenu ? (
         <Sheet onClose={() => setMoreMenu(false)} title={<>{friendDisplay}</>}>
-            <div className="leave-actions">
+            <div className="leave-actions chat-menu-actions">
               <button
                 type="button"
                 className="ghost-button"
@@ -1929,7 +1970,7 @@ export function ChatPage({
                   navigate(`/friend/${friendId}`);
                 }}
               >
-                朋友详情
+                <span className="chat-menu-item__ic"><Icon name="user" size={20} /></span>朋友详情
               </button>
               <button
                 type="button"
@@ -1940,16 +1981,16 @@ export function ChatPage({
                   setSettingsOpen(true);
                 }}
               >
-                聊天设置
+                <span className="chat-menu-item__ic"><Icon name="settings" size={20} /></span>聊天设置
               </button>
               <button type="button" className="ghost-button" data-testid="chat-menu-memory"
-                onClick={() => { setMoreMenu(false); setMemoryOpen(true); }}>记忆</button>
+                onClick={() => { setMoreMenu(false); setMemoryOpen(true); }}><span className="chat-menu-item__ic"><Icon name="database" size={20} /></span>记忆</button>
               <button type="button" className="ghost-button" data-testid="chat-menu-packs"
-                onClick={() => { setMoreMenu(false); setPacksOpen(true); }}>提示词包（已启用 {packList.length} 个）</button>
+                onClick={() => { setMoreMenu(false); setPacksOpen(true); }}><span className="chat-menu-item__ic"><Icon name="puzzle" size={20} /></span>提示词包（已启用 {packList.length} 个）</button>
               <button type="button" className="ghost-button" data-testid="chat-menu-search"
-                onClick={() => { setMoreMenu(false); setSearchOpen(true); }}>查找聊天记录</button>
+                onClick={() => { setMoreMenu(false); setSearchOpen(true); }}><span className="chat-menu-item__ic"><Icon name="search" size={20} /></span>查找聊天记录</button>
               <button type="button" className="ghost-button" onClick={() => setMoreMenu(false)}>
-                取消
+                <span className="chat-menu-item__ic"><Icon name="x" size={20} /></span>取消
               </button>
             </div>
         </Sheet>
@@ -1958,7 +1999,7 @@ export function ChatPage({
       {menuFor ? (
         <Sheet onClose={() => setMenuFor(null)} title={<>消息操作</>}>
             <p className="sheet__hint chat-menu-preview">{menuFor.contentType === "emoji" ? "[表情]" : menuFor.content.slice(0, 80)}</p>
-            <div className="leave-actions">
+            <div className="leave-actions chat-menu-actions">
               <button
                 type="button"
                 className="ghost-button"
@@ -1971,7 +2012,7 @@ export function ChatPage({
                   setMenuFor(null);
                 }}
               >
-                引用
+                <span className="chat-menu-item__ic"><Icon name="message-circle" size={20} /></span>引用
               </button>
               <button
                 type="button"
@@ -1983,7 +2024,7 @@ export function ChatPage({
                   setMenuFor(null);
                 }}
               >
-                复制
+                <span className="chat-menu-item__ic"><InlineIcon kind="copy" size={20} /></span>复制
               </button>
               <button
                 type="button"
@@ -1994,12 +2035,12 @@ export function ChatPage({
                   setMenuFor(null);
                 }}
               >
-                朗读
+                <span className="chat-menu-item__ic"><InlineIcon kind="volume" size={20} /></span>朗读
               </button>
               {menuFor.role === "assistant" && menuFor.replyGroupId ? (
                 <button type="button" className="ghost-button" data-testid="msg-action-retry"
                   onClick={() => { const row = menuFor; setMenuFor(null); void retry(row); }}>
-                  重新发送（会再消耗一轮 Token）
+                  <span className="chat-menu-item__ic"><Icon name="rotate-ccw" size={20} /></span>重新发送（会再消耗一轮 Token）
                 </button>
               ) : null}
               <button
@@ -2020,12 +2061,12 @@ export function ChatPage({
                     .catch(() => showToast("删除失败"));
                 }}
               >
-                删除
+                <span className="chat-menu-item__ic"><InlineIcon kind="trash" size={20} /></span>删除
               </button>
               {/* 插件宿主：消息操作扩展位（无插件时不占位） */}
               <PluginSlot id="message.actions" />
               <button type="button" className="ghost-button" onClick={() => setMenuFor(null)}>
-                取消
+                <span className="chat-menu-item__ic"><Icon name="x" size={20} /></span>取消
               </button>
             </div>
         </Sheet>

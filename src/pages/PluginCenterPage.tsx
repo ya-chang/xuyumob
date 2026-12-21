@@ -454,7 +454,10 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                       </span>
                       <button
                         type="button"
-                        className="ghost-button ghost-button--sm"
+                        role="switch"
+                        aria-checked={p.enabled}
+                        aria-label={`${p.enabled ? "停用" : "启用"}插件 ${p.name}`}
+                        className={`plugin-switch ${p.enabled ? "is-on" : ""}`}
                         data-testid={`p11-toggle-${p.id}`}
                         onClick={async () => {
                           try {
@@ -469,7 +472,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                           await refreshInstalled();
                         }}
                       >
-                        {p.enabled ? "停用" : "启用"}
+                        <span className="sr-only">{p.enabled ? "停用" : "启用"}</span>
                       </button>
                       {updatable ? (
                         <button

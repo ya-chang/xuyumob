@@ -41,6 +41,21 @@ export function customCssScopeError(css: string): string | null {
   return null;
 }
 
+/** 定版 Demo 背景色块（纯白/雾蓝/纸色/青瓷）：渐变以 SVG data URL 存入全局 chatBg，
+ *  与选图背景同源消费（ChatPage bgToCss url()）；纯白即清除全局背景。 */
+const BG_SWATCHES: Array<{ id: string; label: string; css: string; from: string; to: string }> = [
+  { id: "white", label: "纯白", css: "var(--bg)", from: "#ffffff", to: "#ffffff" },
+  { id: "mist", label: "雾蓝", css: "linear-gradient(160deg,#eef2f7,#dde7f0)", from: "#eef2f7", to: "#dde7f0" },
+  { id: "paper", label: "纸色", css: "linear-gradient(160deg,#f6f1e7,#ece1cf)", from: "#f6f1e7", to: "#ece1cf" },
+  { id: "celadon", label: "青瓷", css: "linear-gradient(160deg,#e9f0ea,#d5e2d8)", from: "#e9f0ea", to: "#d5e2d8" },
+];
+
+function bgSwatchValue(sw: (typeof BG_SWATCHES)[number]): string | null {
+  if (sw.id === "white") return null;
+  const svg = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="800"><defs><linearGradient id="g" x1="0" y1="0" x2="0.35" y2="1"><stop offset="0" stop-color="${sw.from}"/><stop offset="1" stop-color="${sw.to}"/></linearGradient></defs><rect width="400" height="800" fill="url(#g)"/></svg>`;
+  return `data:image/svg+xml,${encodeURIComponent(svg)}`;
+}
+
 export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): ReactElement {
   const [cfg, setCfg] = useState<ThemeConfig>(loadTheme);
   const [friends, setFriends] = useState<FriendListItem[]>([]);
@@ -258,6 +273,26 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
             }}
           />
         </div>
+        <div className="bg-swatches" data-testid="p10-chatbg-swatches" role="group" aria-label="聊天背景色块">
+          {BG_SWATCHES.map((sw) => {
+            const value = bgSwatchValue(sw);
+            const active = cfg.chatBg === value;
+            return (
+              <button
+                key={sw.id}
+                type="button"
+                className={active ? "is-active" : ""}
+                style={{ background: sw.css }}
+                aria-pressed={active}
+                data-testid={`p10-chatbg-swatch-${sw.id}`}
+                onClick={() => update({ chatBg: value })}
+              >
+                {sw.label}
+              </button>
+            );
+          })}
+        </div>
+        <p className="hint-line">色块为全局背景；选图或单独为朋友设置时以其为准。</p>
         {friends.length === 0 ? (
           <p className="placeholder-note" data-testid="p10-chatbg-empty">
             还没有朋友，先新建朋友后可单独设置聊天背景；全局背景现在就能选。

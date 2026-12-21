@@ -200,6 +200,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
               aria-label={`用模板「${t.name}」创建朋友`}
               data-testid={`p08-template-${t.id}`}
             >
+              <span className="template-card__ava" aria-hidden="true">{t.name.slice(0, 1)}</span>
               <span className="template-card__name">{t.name}</span>
               <span className="template-card__blurb">{t.blurb}</span>
             </button>
