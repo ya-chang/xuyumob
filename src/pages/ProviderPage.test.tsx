@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
   providerTest: vi.fn(),
   providerModels: vi.fn(),
   providerProbe: vi.fn(),
+  providerFetchModels: vi.fn(),
   friendBindModel: vi.fn(),
   friendsUnbound: vi.fn(),
   settingGet: vi.fn(),
@@ -57,6 +58,7 @@ beforeEach(() => {
   mocks.providerDelete.mockResolvedValue(undefined);
   mocks.providerProbe.mockResolvedValue({ ok: true, latencyMs: 120, errorKind: null, errorDetail: null, models: [{ id: "deepseek-chat", contextWindow: 65536 }] });
   mocks.providerTest.mockResolvedValue({ ok: true, latencyMs: 90, errorKind: null, errorDetail: null, models: [] });
+  mocks.providerFetchModels.mockResolvedValue(["deepseek-chat", "deepseek-reasoner"]);
 });
 
 describe("P12 模型服务页", () => {
@@ -182,6 +184,34 @@ describe("P12 模型服务页", () => {
     const keys = mocks.settingSet.mock.calls.map((c) => c[0]);
     expect(keys).toContain("token.budget.max_output_tokens");
     expect(keys).toContain("chat.summary_mode");
+  });
+});
+
+describe("P12 更新可用模型", () => {
+  it("拉取后填充模型下拉并 toast；失败 toast 报错", async () => {
+    mocks.providerList.mockResolvedValue([provider("p1", "DeepSeek", { model: "" })]);
+    render(<ProviderPage parentTab="me" />);
+    await screen.findByTestId("p12-list");
+    await userEvent.click(screen.getByTestId("p12-provider-p1"));
+    await userEvent.click(screen.getByTestId("p12-fetch-models"));
+    await waitFor(() =>
+      expect(mocks.providerFetchModels).toHaveBeenCalledWith({
+        providerId: "p1",
+        baseUrl: "https://api.deepseek.com/v1",
+        apiKey: null,
+        allowPrivateHttp: false,
+      }),
+    );
+    expect((await screen.findByTestId("p12-toast")).textContent).toContain("已更新 2 个可用模型");
+    expect(screen.getByTestId("p12-fetched-count").textContent).toContain("2 个可用模型");
+    // 模型为空时自动选第一个拉取结果
+    expect((screen.getByTestId("p12-input-model") as HTMLInputElement).value).toBe("deepseek-chat");
+    const options = Array.from(document.querySelectorAll("#p12-model-options option")).map((o) => (o as HTMLOptionElement).value);
+    expect(options).toContain("deepseek-reasoner");
+
+    mocks.providerFetchModels.mockRejectedValueOnce(new Error("鉴权失败"));
+    await userEvent.click(screen.getByTestId("p12-fetch-models"));
+    await waitFor(() => expect(screen.getByTestId("p12-toast").textContent).toContain("更新可用模型失败"));
   });
 });
 

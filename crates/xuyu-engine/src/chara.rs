@@ -247,7 +247,7 @@ fn extract_png_chara_json(bytes: &[u8]) -> Result<String, CharaError> {
     }
     let mut pos = 8usize;
     while pos + 8 <= bytes.len() {
-        let len = u32::from_be_bytes(bytes[pos..pos + 4].try_into().unwrap()) as usize;
+        let len = u32::from_be_bytes(bytes[pos..pos + 4].try_into().map_err(|_| CharaError::PngNoCharaChunk)?) as usize;
         let kind = &bytes[pos + 4..pos + 8];
         let data_start = pos + 8;
         let data_end = data_start

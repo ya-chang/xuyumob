@@ -12,5 +12,7 @@ authors = ["Xuyu"]
 opt-level = "s"
 lto = true
 codegen-units = 1
-panic = "abort"
+# panic=unwind（原 abort）：单点 panic 只杀当前任务而非整 App 闪退；
+# 配合 panic hook 落日志 + 锁中毒恢复，偶发异常不再连环闪退。体积代价小（opt s + lto）。
+panic = "unwind"
 strip = "symbols"

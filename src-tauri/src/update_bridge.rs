@@ -7,7 +7,7 @@ use serde::Serialize;
 use tauri::{AppHandle, Manager, State, Wry};
 use xuyu_engine::update::{self, UpdateManifest};
 
-use crate::app_bridge::{call_plugin, AppPlugins};
+use crate::app_bridge::{call_plugin, UpdatePluginHandle};
 use crate::state::AppState;
 
 /// 清单源（M5）：GitHub raw 真源为唯一清单源。原 xuyu.lxi.be 镜像位长期未上线，
@@ -67,10 +67,10 @@ pub async fn update_download(
 #[tauri::command]
 pub fn update_verify_signature(app: AppHandle<Wry>, apk_path: String) -> Result<serde_json::Value, String> {
     let plugins = app
-        .try_state::<AppPlugins>()
-        .ok_or_else(|| "应用插件未初始化".to_string())?;
+        .try_state::<UpdatePluginHandle>()
+        .ok_or_else(|| "更新插件未初始化".to_string())?;
     let handle = plugins
-        .update
+        .0
         .clone()
         .ok_or_else(|| "更新插件仅移动端可用".to_string())?;
     call_plugin(&handle, "verifySignatures", serde_json::json!({ "path": apk_path }))
@@ -80,10 +80,10 @@ pub fn update_verify_signature(app: AppHandle<Wry>, apk_path: String) -> Result<
 #[tauri::command]
 pub fn update_install(app: AppHandle<Wry>, apk_path: String) -> Result<serde_json::Value, String> {
     let plugins = app
-        .try_state::<AppPlugins>()
-        .ok_or_else(|| "应用插件未初始化".to_string())?;
+        .try_state::<UpdatePluginHandle>()
+        .ok_or_else(|| "更新插件未初始化".to_string())?;
     let handle = plugins
-        .update
+        .0
         .clone()
         .ok_or_else(|| "更新插件仅移动端可用".to_string())?;
     call_plugin(

@@ -89,3 +89,26 @@ export const STICKERS: Sticker[] = MANIFEST.map(([hex, char, name]) => ({
 export const STICKER_BY_CHAR: Map<string, string> = new Map(
   STICKERS.map((s) => [s.char, s.url]),
 );
+const dataUrlCache = new Map<string, string>();
+
+/**
+ * 内置表情发送用：把打包内 GIF 读成本地 data URL（走现有 message_send_emoji，
+ * contentType="emoji"）。只读应用自身资源、不发网络请求；按 url 缓存，
+ * 避免每次点击重复读。失败抛错由调用方 toast，不静默吞。
+ */
+export async function stickerDataUrl(sticker: Sticker): Promise<string> {
+  const hit = dataUrlCache.get(sticker.url);
+  if (hit) return hit;
+  const res = await fetch(sticker.url);
+  if (!res.ok) throw new Error("表情读取失败，请重试");
+  const blob = await res.blob();
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = () => resolve(String(reader.result ?? ""));
+    reader.onerror = () => reject(new Error("表情读取失败，请重试"));
+    reader.readAsDataURL(blob);
+  });
+  if (!dataUrl.startsWith("data:image/")) throw new Error("表情读取失败，请重试");
+  dataUrlCache.set(sticker.url, dataUrl);
+  return dataUrl;
+}

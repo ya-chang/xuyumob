@@ -17,8 +17,11 @@ use tauri::Manager;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    state::install_panic_hook();
     tauri::Builder::default()
-        .plugin(app_bridge::init())
+        .plugin(app_bridge::init_lock())
+        .plugin(app_bridge::init_notify())
+        .plugin(app_bridge::init_update())
         .plugin(keystore_bridge::init())
         .plugin(system_ui_bridge::init())
         .setup(|app| {
@@ -65,6 +68,7 @@ pub fn run() {
             provider_bridge::provider_delete,
             provider_bridge::provider_test,
             provider_bridge::provider_models,
+            provider_bridge::provider_fetch_models,
             provider_bridge::provider_probe,
             provider_bridge::friend_bind_model,
             provider_bridge::friends_unbound,

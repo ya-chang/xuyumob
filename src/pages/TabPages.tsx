@@ -17,7 +17,10 @@ import { navigate, useNav, type TabKey } from "../lib/router";
 import { navHint } from "../lib/nav-hint";
 import { isResting } from "../lib/presence";
 import { displayName } from "../lib/display";
+import { formatTokens } from "../lib/num";
 import { PluginSlot } from "../components/PluginSlot";
+import { ImageCropper } from "../components/ImageCropper";
+import { SETTING_KEYS } from "../lib/api";
 
 // ---------------------------------------------------------------------------
 // 共用小组件
@@ -909,17 +912,17 @@ function ContactsTab() {
     );
   }, [friends, query]);
 
-  // 分组：全部 + 各分组（chip 带人数、空组也显示，定版）；默认组「我的朋友」，示例组末尾。
+  // 分组：全部 + 各分组（chip 带人数、空组也显示，定版）；无分组归「未分组」
+  // （新建默认无分组，不预选任何组），未分组/示例排末尾；无人未分组时不显示该段。
   const groupCounts = useMemo(() => {
     const map = new Map<string, number>();
     for (const g of knownGroups) if (!map.has(g)) map.set(g, 0);
     for (const f of friends) {
-      const g = f.groupName?.trim() || "我的朋友";
+      const g = f.groupName?.trim() || "未分组";
       map.set(g, (map.get(g) ?? 0) + 1);
     }
-    if (!map.has("我的朋友")) map.set("我的朋友", 0);
     return [...map.entries()].sort((a, b) => {
-      const rank = (g: string) => (g === "我的朋友" ? 0 : g === "示例" ? 2 : 1);
+      const rank = (g: string) => (g === "示例" ? 2 : g === "未分组" ? 1 : 0);
       return rank(a[0]) - rank(b[0]) || a[0].localeCompare(b[0], "zh-Hans-CN");
     });
   }, [friends, knownGroups]);
@@ -930,7 +933,7 @@ function ContactsTab() {
       .filter(([g]) => filterGroup == null || filterGroup === g)
       .map(([g]) => {
         const list = filtered
-          .filter((f) => (f.groupName?.trim() || "我的朋友") === g)
+          .filter((f) => (f.groupName?.trim() || "未分组") === g)
           .sort((a, b) => displayName(a).localeCompare(displayName(b), "zh-Hans-CN"));
         return [g, list] as const;
       })
@@ -1377,10 +1380,10 @@ function ContactsTab() {
                 <button
                   key={g}
                   type="button"
-                  className={`friend-chip ${(g === "我的朋友" ? moveGroup === "" || moveGroup === g : moveGroup === g) ? "friend-chip--active" : ""}`}
-                  aria-pressed={g === "我的朋友" ? moveGroup === "" || moveGroup === g : moveGroup === g}
+                  className={`friend-chip ${(g === "未分组" ? moveGroup === "" || moveGroup === g : moveGroup === g) ? "friend-chip--active" : ""}`}
+                  aria-pressed={g === "未分组" ? moveGroup === "" || moveGroup === g : moveGroup === g}
                   data-testid={`contacts-move-chip-${g}`}
-                  onClick={() => setMoveGroup(g === "我的朋友" ? "" : g)}
+                  onClick={() => setMoveGroup(g === "未分组" ? "" : g)}
                 >
                   <span className="friend-chip__label">{g}</span> <span className="friend-chip__count">{count}</span>
                 </button>
@@ -1457,13 +1460,13 @@ function ContactsTab() {
                   const f = moveFor;
                   const target = moveGroup.trim();
                   try {
-                    await api.friendSetGroup(f.id, target && target !== "我的朋友" ? target : null);
-                    if (target && target !== "我的朋友") {
+                    await api.friendSetGroup(f.id, target && target !== "未分组" ? target : null);
+                    if (target && target !== "未分组") {
                       // M9⑧：新分组入实体表（空组也持久化、进备份）
                       await m9Api.groupEnsure(target).catch(() => null);
                     }
                     setMoveFor(null);
-                    setToast(target ? `已移到「${target}」` : "已移到「我的朋友」");
+                    setToast(target && target !== "未分组" ? `已移到「${target}」` : "已移到「未分组」");
                     void reload();
                   } catch {
                     setToast("移动分组没成功，再试一次");
@@ -1499,6 +1502,11 @@ function MomentsTab() {
   const [authorMap, setAuthorMap] = useState<Map<string, FriendListItem>>(new Map());
   const [loadError, setLoadError] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
+  // 动态封面背景（可换、本地持久化）：settings 表 moments.cover 为准，
+  // localStorage 镜像兜底（无后端预览环境）；空 = 默认蓝灰渐变。
+  const [cover, setCover] = useState<string | null>(null);
+  const [coverCropFile, setCoverCropFile] = useState<File | null>(null);
+  const coverInputRef = useRef<HTMLInputElement>(null);
 
   const reload = () =>
     socialApi
@@ -1519,10 +1527,36 @@ function MomentsTab() {
     return () => clearTimeout(t);
   }, [toast]);
 
+  /** 封面持久化：settings 表（随备份）+ localStorage 镜像；空串 = 恢复默认渐变。 */
+  const persistCover = async (dataUrl: string | null) => {
+    setCover(dataUrl);
+    try {
+      if (dataUrl) localStorage.setItem(SETTING_KEYS.momentsCover, dataUrl);
+      else localStorage.removeItem(SETTING_KEYS.momentsCover);
+    } catch { /* 配额不足时以 settings 表为准 */ }
+    try {
+      await api.settingSet(SETTING_KEYS.momentsCover, dataUrl ?? "");
+      setToast(dataUrl ? "封面已更新" : "已恢复默认封面");
+    } catch {
+      setToast("封面已在本机保存，写入资料库失败");
+    }
+  };
+
   useEffect(() => {
     if (active) {
       void reload();
       void socialApi.meProfileGet().then(setMe).catch(() => undefined);
+      void api
+        .settingGet(SETTING_KEYS.momentsCover)
+        .then((v) => {
+          if (v) setCover(v);
+          else {
+            try { setCover(localStorage.getItem(SETTING_KEYS.momentsCover)); } catch { /* 忽略 */ }
+          }
+        })
+        .catch(() => {
+          try { setCover(localStorage.getItem(SETTING_KEYS.momentsCover)); } catch { /* 忽略 */ }
+        });
       void api.friendList().then((list) => setAuthorMap(new Map(list.map((f) => [f.id, f])))).catch(() => undefined);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -1554,7 +1588,44 @@ function MomentsTab() {
           <div
             className="moments-cover__bg"
             aria-hidden="true"
-            style={me?.avatar ? { backgroundImage: `url(${me.avatar})` } : undefined}
+            style={cover ? { backgroundImage: `url(${cover})` } : undefined}
+          />
+          <div className="moments-cover__actions">
+            <button
+              type="button"
+              className="moments-cover__action"
+              data-testid="moments-cover-change"
+              aria-label="更换动态封面背景"
+              onClick={() => coverInputRef.current?.click()}
+            >
+              <Icon name="image-plus" size={16} />
+              换封面
+            </button>
+            {cover ? (
+              <button
+                type="button"
+                className="moments-cover__action"
+                data-testid="moments-cover-reset"
+                aria-label="恢复默认封面"
+                onClick={() => void persistCover(null)}
+              >
+                <Icon name="rotate-ccw" size={16} />
+                默认
+              </button>
+            ) : null}
+          </div>
+          <input
+            ref={coverInputRef}
+            type="file"
+            accept="image/*"
+            aria-label="选择封面背景图片"
+            hidden
+            data-testid="moments-cover-input"
+            onChange={(e) => {
+              const f = e.target.files?.[0] ?? null;
+              e.target.value = "";
+              if (f) setCoverCropFile(f);
+            }}
           />
           <div className="moments-cover__who">
             <span className="moments-cover__name">{me?.name ?? "我"}</span>
@@ -1743,6 +1814,18 @@ function MomentsTab() {
         </Sheet>
       ) : null}
 
+      {coverCropFile ? (
+        <ImageCropper
+          file={coverCropFile}
+          aspect="wide"
+          title="裁剪动态封面"
+          onCancel={() => setCoverCropFile(null)}
+          onConfirm={(dataUrl) => {
+            setCoverCropFile(null);
+            void persistCover(dataUrl);
+          }}
+        />
+      ) : null}
       {toast ? (
         <div className="toast" role="status" data-testid="moments-toast">
           {toast}
@@ -1834,8 +1917,6 @@ function MeTab() {
     m9Api.localUsage().then(setUsage).catch(() => undefined);
   }, [active]);
   const fmtNum = (n: number | undefined) => (n == null ? "—" : n.toLocaleString("zh-CN"));
-  const fmtK = (n: number | undefined | null) =>
-    n == null ? "—" : n >= 1000 ? `${Math.round(n / 1000).toLocaleString("zh-CN")}K` : String(n);
   const fmtBytes = (bytes: number | undefined) => {
     if (bytes == null) return "—";
     if (bytes >= 1024 * 1024) return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
@@ -1887,10 +1968,10 @@ function MeTab() {
           <div className="token-card__head">
             <span className="token-card__title">本月 Token</span>
             <span className="token-card__budget-label">
-              {monthlyBudget > 0 ? `预算 ${fmtK(monthlyBudget)}` : "预算不限"}
+              {monthlyBudget > 0 ? `预算 ${formatTokens(monthlyBudget)}` : "预算不限"}
             </span>
           </div>
-          <div className="token-card__big">{fmtNum(stats?.monthTotalTokens ?? budget?.monthUsed)}</div>
+          <div className="token-card__big">{formatTokens(stats?.monthTotalTokens ?? budget?.monthUsed)}</div>
           <div className="token-card__track" aria-hidden="true">
             <div className="token-card__fill" style={{ width: `${budgetPct ?? 0}%` }} />
           </div>
@@ -1899,13 +1980,13 @@ function MeTab() {
               {budgetPct != null ? `已用 ${budgetPct}% · ` : ""}仅统计接口真实用量
             </span>
             <span>
-              剩余 {budget ? (budget.monthRemaining < 0 ? "不限" : fmtK(budget.monthRemaining)) : "—"}
+              剩余 {budget ? (budget.monthRemaining < 0 ? "不限" : formatTokens(budget.monthRemaining)) : "—"}
             </span>
           </div>
           {stats ? (
             <p className="token-card__detail">
-              输入 {fmtNum(stats.monthInputTokens)} · 输出 {fmtNum(stats.monthOutputTokens)} · 累计{" "}
-              {fmtNum(stats.totalTokens)} · 本月 {stats.monthTurns} 次回复
+              输入 {formatTokens(stats.monthInputTokens)} · 输出 {formatTokens(stats.monthOutputTokens)} · 累计{" "}
+              {formatTokens(stats.totalTokens)} · 本月 {stats.monthTurns} 次回复
               {stats.unreturnedUsageTurns > 0
                 ? ` · ${stats.unreturnedUsageTurns} 次回复的服务商未返回用量`
                 : ""}
@@ -1917,7 +1998,7 @@ function MeTab() {
           <div className="token-card__budget-edit" data-testid="me-token-budget">
             {budget && budget.warn80 ? (
               <p className="form-error" role="alert" data-testid="me-budget-warn">
-                本月已用 {fmtNum(budget.monthUsed)} Token，超过预算的 80%。
+                本月已用 {formatTokens(budget.monthUsed)} Token，超过预算的 80%。
               </p>
             ) : null}
             <div className="token-card__budget-row">

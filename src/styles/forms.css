@@ -1089,7 +1089,17 @@ textarea.text-input {
   font-size: var(--fs-body);
   color: var(--ink);
 }
-.switch-row > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.switch-row > span {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+  /* 标题与说明分行：标题一行、small 说明一行，不与开关抢宽 */
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  line-height: 1.45;
+}
+.switch-row > span > small { overflow-wrap: anywhere; }
 .switch-row > span > small,
 .menu-item__hint {
   display: block;
@@ -1104,6 +1114,7 @@ textarea.text-input {
   -webkit-appearance: none;
   position: relative;
   flex: none;
+  flex-shrink: 0;
   width: 50px;
   height: 30px;
   margin: 0;
@@ -1598,3 +1609,46 @@ input[type="range"].field__input {
 /* 危险项图标块底色（带图标时 .icon 自带 surface-2，危险项改 danger-soft） */
 .sheet .leave-actions > button.danger-button > .icon { background: var(--danger-soft); color: var(--danger); }
 .sheet .leave-actions > button.primary-button > .icon { color: var(--accent); }
+
+/* ---- 世界书空状态 / 添加条目胶囊（DeepSeek 风：纯白、浅灰、蓝灰强调） ---- */
+.worldbook-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: var(--sp-2);
+  margin: var(--sp-3) 0;
+  padding: var(--sp-5) var(--sp-4);
+  border: 1px dashed var(--line-2);
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  text-align: center;
+}
+.worldbook-empty__title {
+  margin: 0;
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+  color: var(--ink);
+}
+.worldbook-empty__hint {
+  margin: 0;
+  font-size: var(--fs-sub);
+  line-height: 1.6;
+  color: var(--ink-3);
+}
+.worldbook-add {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  margin-top: var(--sp-2);
+  padding: 0 20px;
+  border: 1px solid var(--line-2);
+  border-radius: var(--r-pill);
+  background: var(--surface);
+  color: var(--accent);
+  font-size: var(--fs-body);
+  font-weight: var(--fw-medium);
+}
+.worldbook-add:active { background: var(--surface-2); }
+.worldbook-add--block { width: 100%; margin-top: var(--sp-3); }

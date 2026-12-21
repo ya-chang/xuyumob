@@ -52,6 +52,10 @@ class LockPlugin(private val activity: Activity) : Plugin(activity) {
     private var overlay: android.view.View? = null
 
     private fun showOverlay() {
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            activity.runOnUiThread { showOverlay() }
+            return
+        }
         if (overlay != null) return
         val root = android.widget.LinearLayout(activity)
         root.orientation = android.widget.LinearLayout.VERTICAL
@@ -87,6 +91,10 @@ class LockPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     private fun removeOverlay() {
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            activity.runOnUiThread { removeOverlay() }
+            return
+        }
         overlay?.let { v -> (v.parent as? android.view.ViewGroup)?.removeView(v) }
         overlay = null
     }
@@ -136,6 +144,10 @@ class LockPlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     private fun showLock(reason: String) {
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            activity.runOnUiThread { showLock(reason) }
+            return
+        }
         if (prompting) return
         val fragmentActivity = activity as? androidx.fragment.app.FragmentActivity ?: return
         prompting = true
@@ -196,6 +208,7 @@ class LockPlugin(private val activity: Activity) : Plugin(activity) {
 
     init {
         activity.application.registerActivityLifecycleCallbacks(lifecycleCallbacks)
+        activity.window?.decorView?.post { handleStart() }
     }
 
     // ---- 命令 ----
@@ -246,6 +259,11 @@ class LockPlugin(private val activity: Activity) : Plugin(activity) {
 
     @Command
     fun auth(invoke: Invoke) {
+        // Rust async 命令在线程池执行：BiometricPrompt 必须在主线程创建/弹出。
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) {
+            activity.runOnUiThread { auth(invoke) }
+            return
+        }
         val args = invoke.parseArgs(LockAuthArgs::class.java)
         val fragmentActivity = activity as? androidx.fragment.app.FragmentActivity
         if (fragmentActivity == null) {

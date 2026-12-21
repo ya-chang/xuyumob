@@ -29,7 +29,6 @@ use xuyu_engine::time::{new_id, now_ms};
 
 use crate::state::{AppState, ChatJob};
 
-const DEFAULT_MAX_OUTPUT_TOKENS: u64 = 1024;
 const HISTORY_LIMIT: u32 = 15;
 const TRIGGER_HISTORY: usize = 5;
 
@@ -240,7 +239,7 @@ fn prompt_pack_block(
             p.enabled && (p.manifest.scope == "global" || p.manifest.scope == friend_scope)
         };
     let mut picked: Vec<(String, String)> = Vec::new();
-    let mut collect = |p: &xuyu_engine::plugin::InstalledPlugin, picked: &mut Vec<(String, String)>| {
+    let collect = |p: &xuyu_engine::plugin::InstalledPlugin, picked: &mut Vec<(String, String)>| {
         if let Ok(entries) = xuyu_engine::plugin::prompt_entries(root, &p.id) {
             let text = entries
                 .iter()
@@ -429,7 +428,6 @@ fn classify_error(err: &str) -> &'static str {
 struct Prepared {
     params: SendParams,
     conversation_id: String,
-    user_message_id: String,
     model_name: String,
     provider_id: String,
 }
@@ -444,7 +442,7 @@ fn prepare(
     insert_user_row: bool,
     exclude_message_id: Option<&str>,
 ) -> Result<Prepared, String> {
-    let db = state.db.lock().expect("db mutex poisoned");
+    let db = crate::state::lock_recover(&state.db);
     let conn = db.conn();
 
     let friend = get_friend_full(conn, friend_id)
@@ -667,11 +665,22 @@ fn prepare(
         let _ = xuyu_engine::db::social_ops::conversation_set_draft(conn, friend_id, None, None);
     }
 
-    let max_tokens = get_setting(conn, "token.budget.max_output_tokens")
-        .ok()
-        .flatten()
-        .and_then(|v| v.trim().parse::<u64>().ok())
-        .unwrap_or(DEFAULT_MAX_OUTPUT_TOKENS);
+    // 单轮回复上限取消限制：用户设多少是多少，后端不钳制、不兜底默认值。
+    // 优先级：朋友级 sampling.maxReplyTokens > 全局 token.budget.max_output_tokens；
+    // 两处都未设（或设 0=不限制）→ None，请求体不传 max_tokens，由服务商决定。
+    let friend_max = persona
+        .sampling
+        .as_ref()
+        .and_then(|s| s.get("maxReplyTokens"))
+        .and_then(|v| v.as_u64())
+        .filter(|n| *n > 0);
+    let max_tokens = friend_max.or_else(|| {
+        get_setting(conn, "token.budget.max_output_tokens")
+            .ok()
+            .flatten()
+            .and_then(|v| v.trim().parse::<u64>().ok())
+            .filter(|n| *n > 0)
+    });
     let summary_mode = get_setting(conn, "chat.summary_mode")
         .ok()
         .flatten()
@@ -765,7 +774,6 @@ fn prepare(
     Ok(Prepared {
         params,
         conversation_id,
-        user_message_id,
         model_name: model,
         provider_id: provider.id.clone(),
     })
@@ -843,7 +851,7 @@ pub struct ChatInitView {
 
 #[tauri::command]
 pub fn chat_init(state: State<'_, AppState>, friend_id: String) -> Result<ChatInitView, String> {
-    let db = state.db.lock().expect("db mutex poisoned");
+    let db = crate::state::lock_recover(&state.db);
     let conn = db.conn();
     let friend = get_friend_full(conn, &friend_id)
         .map_err(|e| e.to_string())?
@@ -896,11 +904,7 @@ pub fn chat_init(state: State<'_, AppState>, friend_id: String) -> Result<ChatIn
         today_tokens,
         daily_warn_tokens,
     };
-    let generating = state
-        .jobs
-        .lock()
-        .map(|jobs| jobs.contains_key(&friend_id))
-        .unwrap_or(false);
+    let generating = crate::state::lock_recover(&state.jobs).contains_key(&friend_id);
 
     // M5 修复轮 P1-16：提示词包注入占用（估算，明示到上下文占用条）。
     let prompt_pack_tokens = prompt_pack_block(
@@ -926,7 +930,7 @@ pub fn chat_init(state: State<'_, AppState>, friend_id: String) -> Result<ChatIn
         model,
         context_window,
         prompt_pack_tokens,
-        max_output_tokens: setting_u64("token.budget.max_output_tokens", DEFAULT_MAX_OUTPUT_TOKENS),
+        max_output_tokens: setting_u64("token.budget.max_output_tokens", 0),
         summary_mode: setting("chat.summary_mode", "local"),
         // M5 修复轮 P1-15：布尔设置统一口径——写入端写 "1"/"0"，旧判 == "true" 永假
         // （显示用量/思考开关形同虚设）。兼容 "1" 与 "true" 两种历史写法。
@@ -946,7 +950,7 @@ pub fn chat_messages(
     before_ms: Option<i64>,
     before_rowid: Option<i64>,
 ) -> Result<Vec<ChatMessageRow>, String> {
-    let db = state.db.lock().expect("db mutex poisoned");
+    let db = crate::state::lock_recover(&state.db);
     let conn = db.conn();
     // M5 修复轮 P1-34：复合游标 (created_at, rowid)——同毫秒消息翻页不跳过。
     let mut rows = list_chat_messages(conn, &friend_id, limit.unwrap_or(200), before_ms, before_rowid)
@@ -974,10 +978,10 @@ pub fn chat_messages(
             .map(|n| n > 0)
             .unwrap_or(false);
         if !exists {
-            meta.as_object_mut()
-                .expect("meta is object")
-                .insert("quoteDeleted".into(), json!(true));
-            row.meta = Some(meta.to_string());
+            if let Some(obj) = meta.as_object_mut() {
+                obj.insert("quoteDeleted".into(), json!(true));
+                row.meta = Some(meta.to_string());
+            }
         }
     }
     Ok(rows)
@@ -989,7 +993,7 @@ pub fn chat_delete_message(
     friend_id: String,
     id: String,
 ) -> Result<bool, String> {
-    let db = state.db.lock().expect("db mutex poisoned");
+    let db = crate::state::lock_recover(&state.db);
     soft_delete_chat_message(db.conn(), &friend_id, &id).map_err(|e| e.to_string())
 }
 
@@ -1037,7 +1041,7 @@ pub fn chat_send(
 #[tauri::command]
 pub fn chat_stop(state: State<'_, AppState>, friend_id: String) -> Result<(), String> {
     let job = {
-        let jobs = state.jobs.lock().expect("jobs mutex poisoned");
+        let jobs = crate::state::lock_recover(&state.jobs);
         jobs.get(&friend_id).map(|j| (j.cancelled.clone(), j.inner.abort()))
     };
     if let Some((cancelled, ())) = job {
@@ -1063,7 +1067,7 @@ pub fn chat_retry(
     // M5 修复轮 P0-3：list_chat_messages 返回按时间倒序（新→旧），直接取第一条 user
     // 即「该回复之前最近的用户消息」；旧实现 .rev() 后取到窗口最旧的 user。
     let (user_message_id, content, quote, quote_id, quote_author) = {
-        let db = state.db.lock().expect("db mutex poisoned");
+        let db = crate::state::lock_recover(&state.db);
         let conn = db.conn();
         let group = match list_reply_group(conn, &friend_id, &reply_group_id) {
             Ok(g) => g,
@@ -1169,7 +1173,7 @@ pub async fn chat_compress(state: State<'_, AppState>, friend_id: String) -> Res
 /// 杜绝「检查通过后、登记前」的竞态窗口（旧实现两段锁之间可双发）。
 /// 返回 false 表示该朋友已在生成中。start_generation 随后会覆盖占位为真实任务。
 fn reserve_slot(state: &AppState, friend_id: &str) -> bool {
-    let mut jobs = state.jobs.lock().expect("jobs mutex poisoned");
+    let mut jobs = crate::state::lock_recover(&state.jobs);
     if jobs.contains_key(friend_id) {
         return false;
     }
@@ -1178,7 +1182,6 @@ fn reserve_slot(state: &AppState, friend_id: &str) -> bool {
         ChatJob {
             inner: tauri::async_runtime::spawn(async {}),
             cancelled: Arc::new(AtomicBool::new(false)),
-            partial: Arc::new(Mutex::new(String::new())),
         },
     );
     true
@@ -1186,10 +1189,7 @@ fn reserve_slot(state: &AppState, friend_id: &str) -> bool {
 
 /// M5 修复轮 P0-4：预备失败时释放占位，避免幽灵占用挡住后续发送。
 fn release_slot(state: &AppState, friend_id: &str) {
-    state
-        .jobs
-        .lock()
-        .expect("jobs mutex poisoned")
+    crate::state::lock_recover(&state.jobs)
         .remove(friend_id);
 }
 
@@ -1217,15 +1217,14 @@ fn start_generation(
     let inner = tauri::async_runtime::spawn(async move {
         let _gen_guard = gen_lock.lock().await;
         let result = engine.send_stream(params, tx).await;
-        *result_slot_inner.lock().expect("result slot poisoned") = Some(result);
+        *crate::state::lock_recover(&result_slot_inner) = Some(result);
     });
 
-    state.jobs.lock().expect("jobs mutex poisoned").insert(
+    crate::state::lock_recover(&state.jobs).insert(
         friend_id.clone(),
         ChatJob {
             inner,
             cancelled: cancelled.clone(),
-            partial: partial.clone(),
         },
     );
 
@@ -1262,16 +1261,12 @@ fn start_generation(
             // 维护本地累积（停止时留下的部分）
             if !event.content.is_empty() && event.replace != Some(true) {
                 accumulated.push_str(&event.content);
-                if let Ok(mut p) = partial2.lock() {
-                    p.push_str(&event.content);
-                }
+                crate::state::lock_recover(&partial2).push_str(&event.content);
             }
             // M5 修复轮 P0-2：分条回复逐片 replace=true——全部片收集后落库，
             // 不得只留最后一片；单片 replace 视为整段修正（parts 仅一项）。
             if event.replace == Some(true) && !event.content.is_empty() {
-                if let Ok(mut parts) = reply_parts2.lock() {
-                    parts.push(event.content.clone());
-                }
+                crate::state::lock_recover(&reply_parts2).push(event.content.clone());
             }
             if event.usage.is_some() {
                 usage = event.usage.clone();
@@ -1292,7 +1287,7 @@ fn start_generation(
         }
 
         // 引擎已收尾（或被中止）：取结果并落库分条消息。
-        let result = result_slot2.lock().expect("result slot").take();
+        let result = crate::state::lock_recover(&result_slot2).take();
         // M9④：本轮真实记忆注入量落库——引擎组 prompt 时按实际注入计，
         // take 后清除防旧值冒充；本轮未组 prompt（模板/跳过/早期中止）记真实 0。
         {
@@ -1300,7 +1295,8 @@ fn start_generation(
                 .take_last_inject_tokens(&friend2)
                 .map(|n| n.min(600) as i64)
                 .unwrap_or(0);
-            if let Ok(db_guard) = db.lock() {
+            {
+                let db_guard = crate::state::lock_recover(&db);
                 let _ = xuyu_engine::db::m9_ops::record_inject_tokens(
                     db_guard.conn(),
                     &friend2,
@@ -1312,14 +1308,12 @@ fn start_generation(
         // M5 修复轮 P0-2：优先落库全部分片（分条回复逐片保留，引擎已按 split_message 切好），
         // 其次对整段累积文本按同口径切分。
         let (text, bubbles): (String, Vec<String>) = {
-            let parts = reply_parts2.lock().map(|p| p.clone()).unwrap_or_default();
+            let parts = crate::state::lock_recover(&reply_parts2).clone();
             if !parts.is_empty() {
                 (parts.join("\n"), parts)
             } else {
-                let t = partial2
-                    .lock()
-                    .map(|p| p.clone())
-                    .unwrap_or_else(|_| accumulated.clone());
+                let partial_text = crate::state::lock_recover(&partial2).clone();
+                let t = if partial_text.is_empty() { accumulated.clone() } else { partial_text };
                 let b = if t.trim().is_empty() { Vec::new() } else { split_message(&t) };
                 (t, b)
             }
@@ -1351,7 +1345,7 @@ fn start_generation(
         if !reasoning_acc.is_empty() {
             if let Some(last) = rows_written.last() {
                 let last_id = last.id.clone();
-                let db_guard = db.lock().expect("db mutex poisoned");
+                let db_guard = crate::state::lock_recover(&db);
                 let _ = db_guard.conn().execute(
                     "UPDATE messages SET meta = json_set(COALESCE(meta, '{}'), '$.thinking', ?2) WHERE id = ?1",
                     rusqlite::params![last_id, reasoning_acc],
@@ -1363,7 +1357,7 @@ fn start_generation(
         // （打开会话即由前端 mark_read 清零）。
         if !rows_written.is_empty() {
             let preview: String = text.chars().take(30).collect();
-            let db_guard = db.lock().expect("db mutex poisoned");
+            let db_guard = crate::state::lock_recover(&db);
             let _ = xuyu_engine::db::social_ops::conversation_touch(
                 db_guard.conn(),
                 &friend2,
@@ -1404,7 +1398,7 @@ fn start_generation(
                 meta: Some("{\"kind\":\"summary\"}"),
                 created_at: now_ms(),
             };
-            let db_guard = db.lock().expect("db mutex poisoned");
+            let db_guard = crate::state::lock_recover(&db);
             let _ = insert_chat_message(db_guard.conn(), &row);
         }
 
@@ -1418,7 +1412,7 @@ fn start_generation(
         let _ = app2.emit("chat://finished", payload);
 
         // 清理任务登记，允许下一轮发送。
-        jobs.lock().expect("jobs mutex poisoned").remove(&friend_id);
+        crate::state::lock_recover(&jobs).remove(&friend_id);
     });
 }
 
@@ -1446,7 +1440,7 @@ fn write_reply_rows(
         bubbles.push(String::new());
     }
 
-    let db = db.lock().expect("db mutex poisoned");
+    let db = crate::state::lock_recover(&db);
     let conn = db.conn();
     let now = now_ms();
     let mut written = Vec::new();
@@ -1564,7 +1558,7 @@ mod tests {
         );
         // seed 默认已勾选 allowPrivateHttp；把 meta 改回未勾选验证拦截。
         {
-            let db = state.db.lock().expect("db");
+            let db = crate::state::lock_recover(&state.db);
             let conn = db.conn();
             let mut provider = xuyu_engine::db::ops::get_provider(conn, PROVIDER)
                 .expect("get provider")
@@ -1627,7 +1621,7 @@ mod tests {
                 r#"{"mode":"structured","fields":{"description":"A的人设"}}"#,
             );
             {
-                let db = state.db.lock().expect("db");
+                let db = crate::state::lock_recover(&state.db);
                 let conn = db.conn();
                 let now = now_ms();
                 insert_provider(
@@ -1689,7 +1683,7 @@ mod tests {
         };
 
         rt.block_on(async {
-            let mut params_for = |friend_id: &str, base_url: &str, content: &str, message_id: &str| {
+            let params_for = |friend_id: &str, base_url: &str, content: &str, message_id: &str| {
                 xuyu_engine::engine::chat_engine::SendParams {
                     content: content.to_string(),
                     friend_id: friend_id.to_string(),
@@ -1704,14 +1698,14 @@ mod tests {
                     base_url: Some(base_url.to_string()),
                     quote_content: None,
                     user_name: None,
-                    max_tokens: 256,
+                    max_tokens: Some(256),
                     summary_mode: "local".to_string(),
                     humanize: false,
                     sampling_overrides: None,
                 }
             };
             let base_of = |pid: &str| -> String {
-                let db = state.db.lock().expect("db");
+                let db = crate::state::lock_recover(&state.db);
                 let row = xuyu_engine::db::ops::get_provider(db.conn(), pid)
                     .expect("get provider")
                     .expect("provider exists");
@@ -1765,7 +1759,7 @@ mod tests {
     fn summary_usage_counts_into_usage_summary() {
         let temp = tempfile::tempdir().expect("tempdir");
         let state = seed(temp.path(), "http://127.0.0.1:9");
-        let db = state.db.lock().expect("db");
+        let db = crate::state::lock_recover(&state.db);
         let conn = db.conn();
         let conversation_id = ensure_conversation(conn, FRIEND).expect("conversation");
         // 主回复一轮（真实 usage 150）。
@@ -1841,7 +1835,7 @@ mod tests {
         let state = init_state(temp).expect("init state");
         let now = now_ms();
         {
-            let db = state.db.lock().expect("db");
+            let db = crate::state::lock_recover(&state.db);
             let conn = db.conn();
             insert_provider(
                 conn,
@@ -1904,7 +1898,7 @@ mod tests {
         let state = seed(temp.path(), "http://127.0.0.1:0");
         let conversation_id;
         {
-            let db = state.db.lock().expect("db");
+            let db = crate::state::lock_recover(&state.db);
             conversation_id = ensure_conversation(db.conn(), FRIEND).expect("conversation");
         }
 
@@ -1963,7 +1957,7 @@ mod tests {
 
         // usage_summary 只统计 usage_source='api'
         {
-            let db = state.db.lock().expect("db");
+            let db = crate::state::lock_recover(&state.db);
             let summary = usage_summary(db.conn(), FRIEND, None).expect("summary");
             assert_eq!(summary.turns, 1);
             assert_eq!(summary.total_tokens, 150);
@@ -1977,7 +1971,7 @@ mod tests {
         let state = seed(temp.path(), "http://127.0.0.1:0");
         let conversation_id;
         {
-            let db = state.db.lock().expect("db");
+            let db = crate::state::lock_recover(&state.db);
             conversation_id = ensure_conversation(db.conn(), FRIEND).expect("conversation");
         }
         let parts = vec![
@@ -2009,11 +2003,11 @@ mod tests {
     fn retry_targets_latest_user_and_history_excludes_it() {
         let temp = tempfile::tempdir().expect("tempdir");
         let state = seed(temp.path(), "https://api.example.com");
-        let conversation_id = ensure_conversation(state.db.lock().expect("db").conn(), FRIEND)
+        let conversation_id = ensure_conversation(crate::state::lock_recover(&state.db).conn(), FRIEND)
             .expect("conversation");
 
         let mk = |id: &str, role: &str, content: &str, meta: Option<String>, gid: Option<&str>, ts: i64| {
-            let db = state.db.lock().expect("db");
+            let db = crate::state::lock_recover(&state.db);
             insert_chat_message(
                 db.conn(),
                 &NewChatMessage {
@@ -2041,7 +2035,7 @@ mod tests {
         mk("r-g2", "assistant", "失败二", None, Some("g-p03"), 3_001);
 
         // ① 目标=组前最近 user（u-target），不是窗口最旧（u-old）。
-        let db = state.db.lock().expect("db");
+        let db = crate::state::lock_recover(&state.db);
         let first_ts = 3_000i64;
         let picked = list_chat_messages(db.conn(), FRIEND, 30, Some(first_ts), None)
             .expect("list")
@@ -2105,7 +2099,7 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let state = seed(temp.path(), "https://api.example.com");
         {
-            let db = state.db.lock().expect("db");
+            let db = crate::state::lock_recover(&state.db);
             let conn = db.conn();
             let binding_json = format!(
                 r#"{{"providerId":"{}","model":"mock-model","contextWindow":300}}"#,
@@ -2185,8 +2179,8 @@ mod tests {
             let result = prepare(&state, FRIEND, "在吗", None, None, None, true, None);
             result.expect("prepare")
         };
-        // 默认 max_tokens 走 P12 设置（默认 1024）；首轮无历史
-        assert_eq!(prepared.params.max_tokens, 1024);
+        // 未设单轮上限 → 不传 max_tokens（取消默认 1024 钳制）；首轮无历史
+        assert_eq!(prepared.params.max_tokens, None);
         assert!(prepared.params.history.is_empty());
 
         let (tx, mut rx) = stream_channel();
@@ -2231,7 +2225,7 @@ mod tests {
 
         // 用户消息行已落库
         {
-            let db = state.db.lock().expect("db");
+            let db = crate::state::lock_recover(&state.db);
             let history = list_chat_messages(db.conn(), FRIEND, 10, None, None).expect("history");
             assert!(history.iter().any(|m| m.role == "user" && m.content == "在吗"));
         }

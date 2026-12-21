@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { PageHeader } from "../components/ShellParts";
 import { api, socialApi, type MeProfile } from "../lib/api";
-import { compressImage } from "../lib/image";
+import { ImageCropper } from "../components/ImageCropper";
 import { forceLeave, goBack, setLeaveGuard, type LeaveIntent } from "../lib/router";
 import { Avatar } from "./TabPages";
 
@@ -71,16 +71,8 @@ export function MeEditPage(): ReactElement {
     return () => setLeaveGuard(null);
   }, [dirty]);
 
-  const pickAvatar = async (file: File | null) => {
-    if (!file) return;
-    try {
-      const { full } = await compressImage(file);
-      if (full) setProfile((p) => ({ ...p, avatar: full }));
-      else setToast("头像处理失败，请换一张图片");
-    } catch {
-      setToast("头像处理失败，请换一张图片");
-    }
-  };
+  // 头像裁剪（方形）：选图先进裁剪组件，确认后才写入资料草稿
+  const [cropFile, setCropFile] = useState<File | null>(null);
 
   const save = async (): Promise<boolean> => {
     if (saving || !loaded) return false;
@@ -146,15 +138,16 @@ export function MeEditPage(): ReactElement {
           <>
             <label className="me-avatar-edit">
               <Avatar src={profile.avatar} name={profile.name} size={72} />
-              <span className="me-avatar-edit__hint">点击更换头像（本地处理，原图不外发）</span>
+              <span className="me-avatar-edit__hint">点击更换头像（可裁剪，本地处理，原图不外发）</span>
               <input
                 type="file"
                 accept="image/*"
                 aria-label="更换头像"
                 hidden
                 onChange={(e) => {
-                  void pickAvatar(e.target.files?.[0] ?? null);
+                  const f = e.target.files?.[0] ?? null;
                   e.target.value = "";
+                  if (f) setCropFile(f);
                 }}
               />
             </label>
@@ -189,6 +182,19 @@ export function MeEditPage(): ReactElement {
           </>
         )}
       </div>
+
+      {cropFile ? (
+        <ImageCropper
+          file={cropFile}
+          aspect="square"
+          title="裁剪头像"
+          onCancel={() => setCropFile(null)}
+          onConfirm={(dataUrl) => {
+            setProfile((p) => ({ ...p, avatar: dataUrl }));
+            setCropFile(null);
+          }}
+        />
+      ) : null}
 
       {toast ? (
         <div className="toast" role="status" data-testid="me-edit-toast">

@@ -251,7 +251,7 @@ impl MemoryStore for InMemoryStore {
         let mut sess = self
             .sessions
             .read()
-            .expect("in-memory store RwLock poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .get(friend_id)
             .cloned()
             .unwrap_or_default();
@@ -262,7 +262,7 @@ impl MemoryStore for InMemoryStore {
     fn save_session(&self, friend_id: &str, sess: &SessionMemory) {
         self.sessions
             .write()
-            .expect("in-memory store RwLock poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .insert(friend_id.to_string(), sess.clone());
     }
 }
@@ -664,8 +664,9 @@ pub fn dream(sess: &mut SessionMemory, sid: &str) -> DreamReport {
                     continue;
                 }
                 if cos(&base_vec, &embed(&sums[j].c)) >= MEM_DEDUP_THRESHOLD {
-                    let last = semantic.last_mut().expect("semantic bucket not empty");
-                    merge_payload(last, &sums[j]);
+                    if let Some(last) = semantic.last_mut() {
+                        merge_payload(last, &sums[j]);
+                    }
                     report.merged += 1;
                     used.insert(j);
                 }
@@ -1420,11 +1421,11 @@ impl Memory {
     }
 
     pub fn set_embedder(&self, embedder: Embedder) {
-        *self.embedder.write().expect("embedder RwLock poisoned") = Some(embedder);
+        *self.embedder.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(embedder);
     }
 
     pub fn embed(&self, text: &str) -> Vec<f32> {
-        let guard = self.embedder.read().expect("embedder RwLock poisoned");
+        let guard = self.embedder.read().unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(custom) = *guard {
             return custom(text);
         }
@@ -1434,7 +1435,7 @@ impl Memory {
     pub fn current_character(&self) -> String {
         self.current
             .read()
-            .expect("current character RwLock poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clone()
     }
 
@@ -1442,7 +1443,7 @@ impl Memory {
     where
         F: FnOnce(&mut SessionMemory, &str) -> R,
     {
-        let mut map = self.sessions.write().expect("memory sessions RwLock poisoned");
+        let mut map = self.sessions.write().unwrap_or_else(|poisoned| poisoned.into_inner());
         // M5 修复轮 P0-5：加载失败的会话只在临时副本上执行本次操作——
         // 不进缓存（防空会话在内存层长期占位）、不回写存储（防一次读失败把持久记忆清库）。
         if !map.contains_key(id) {
@@ -1455,7 +1456,7 @@ impl Memory {
             }
             map.insert(id.to_string(), sess);
         }
-        let session = map.get_mut(id).expect("session just inserted");
+        let session = map.entry(id.to_string()).or_default();
         let result = f(session, id);
         sync_layers(session);
         self.store.save_session(id, session);
@@ -1559,7 +1560,7 @@ impl Memory {
     }
 
     pub fn flush(&self) {
-        let mut map = self.sessions.write().expect("memory sessions RwLock poisoned");
+        let mut map = self.sessions.write().unwrap_or_else(|poisoned| poisoned.into_inner());
         for (id, session) in map.iter_mut() {
             sync_layers(session);
             self.store.save_session(id, session);
@@ -1571,7 +1572,7 @@ impl Memory {
     pub fn invalidate_session(&self, id: &str) {
         self.sessions
             .write()
-            .expect("memory sessions RwLock poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .remove(id);
     }
 
@@ -1579,7 +1580,7 @@ impl Memory {
     pub fn invalidate_all(&self) {
         self.sessions
             .write()
-            .expect("memory sessions RwLock poisoned")
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
             .clear();
     }
 
@@ -1622,7 +1623,7 @@ impl Memory {
 // chat_engine 直接调用固有方法（set_character / add_message / get_context / save）。
 impl Memory {
     pub fn set_character(&self, id: &str) {
-        *self.current.write().expect("current character RwLock poisoned") = id.to_string();
+        *self.current.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = id.to_string();
         // 预加载该角色会话，确保存储与索引在首条消息前就绪。
         self.with_session(id, |_, _| ());
     }
@@ -1752,8 +1753,6 @@ mod tests {
         assert!(est_tokens(&"汉".repeat(120)) >= 120);
         assert_eq!(est_tokens("abcd"), 1);
     }
-
-    use super::*;
 
     fn mem() -> Memory {
         Memory::with_store(InMemoryStore::new())

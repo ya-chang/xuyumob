@@ -289,8 +289,8 @@ describe("P07 世界书上限与分组点选（定版）", () => {
 
     await userEvent.click(screen.getByTestId("p07-fold-params"));
     const params = await screen.findByTestId("p07-params");
-    expect(params.textContent).toContain("携带对话轮数");
-    expect(params.textContent).toContain("不放假拉条");
+    expect(params.textContent).toContain("历史携带轮数");
+    expect(params.textContent).toContain("留空为不限");
     expect(screen.queryByTestId("p07-sampling-carryRounds")).toBeNull();
   });
 });

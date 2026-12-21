@@ -4,38 +4,46 @@
 use serde_json::{json, Value};
 use tauri::{plugin::PluginHandle, AppHandle, Manager, Wry};
 
-pub struct AppPlugins {
-    pub lock: Option<PluginHandle<Wry>>,
-    pub notify: Option<PluginHandle<Wry>>,
-    pub update: Option<PluginHandle<Wry>>,
+/// 三个 Android 插件各自独立的 Rust 插件名（关键修复）：
+/// Tauri Kotlin 侧 PluginManager 以 Rust 插件名为键存插件（plugins[name] = handle），
+/// 旧实现把 Lock/Notify/Update 三个插件注册在同一个 "xuyu-app" 名下，后注册的
+/// UpdatePlugin 覆盖前两者，setConfig/auth/notify 等命令全部落到 UpdatePlugin 上，
+/// 真机报 "No command setConfig found for plugin app.xuyu.mobile.update.UpdatePlugin"，
+/// 应用锁与通知从未真正生效。现拆为三个独立插件，各占一个名字。
+pub struct LockPluginHandle(pub Option<PluginHandle<Wry>>);
+pub struct NotifyPluginHandle(pub Option<PluginHandle<Wry>>);
+pub struct UpdatePluginHandle(pub Option<PluginHandle<Wry>>);
+
+macro_rules! android_plugin {
+    ($name:literal, $pkg:literal, $class:literal, $state:ident) => {
+        tauri::plugin::Builder::new($name)
+            .setup(|app, api| {
+                #[cfg(target_os = "android")]
+                {
+                    let handle = api.register_android_plugin($pkg, $class)?;
+                    app.manage($state(Some(handle)));
+                }
+                #[cfg(not(target_os = "android"))]
+                {
+                    let _ = api;
+                    app.manage($state(None));
+                }
+                Ok(())
+            })
+            .build()
+    };
 }
 
-pub fn init() -> tauri::plugin::TauriPlugin<Wry> {
-    tauri::plugin::Builder::new("xuyu-app")
-        .setup(|app, api| {
-            #[cfg(target_os = "android")]
-            {
-                let lock = api.register_android_plugin("app.xuyu.mobile.applock", "LockPlugin")?;
-                let notify = api.register_android_plugin("app.xuyu.mobile.notify", "NotifyPlugin")?;
-                let update = api.register_android_plugin("app.xuyu.mobile.update", "UpdatePlugin")?;
-                app.manage(AppPlugins {
-                    lock: Some(lock),
-                    notify: Some(notify),
-                    update: Some(update),
-                });
-            }
-            #[cfg(not(target_os = "android"))]
-            {
-                let _ = api;
-                app.manage(AppPlugins {
-                    lock: None,
-                    notify: None,
-                    update: None,
-                });
-            }
-            Ok(())
-        })
-        .build()
+pub fn init_lock() -> tauri::plugin::TauriPlugin<Wry> {
+    android_plugin!("xuyu-lock", "app.xuyu.mobile.applock", "LockPlugin", LockPluginHandle)
+}
+
+pub fn init_notify() -> tauri::plugin::TauriPlugin<Wry> {
+    android_plugin!("xuyu-notify", "app.xuyu.mobile.notify", "NotifyPlugin", NotifyPluginHandle)
+}
+
+pub fn init_update() -> tauri::plugin::TauriPlugin<Wry> {
+    android_plugin!("xuyu-update", "app.xuyu.mobile.update", "UpdatePlugin", UpdatePluginHandle)
 }
 
 /// 插件命令转发：run_mobile_plugin 仅在移动端 target 可用（Windows host 交叉编译校验友好）。
@@ -60,15 +68,15 @@ pub fn call_plugin(
 }
 
 fn lock_handle(app: &AppHandle<Wry>) -> Result<Option<PluginHandle<Wry>>, String> {
-    app.try_state::<AppPlugins>()
-        .map(|s| s.lock.clone())
-        .ok_or_else(|| "应用插件未初始化".to_string())
+    app.try_state::<LockPluginHandle>()
+        .map(|s| s.0.clone())
+        .ok_or_else(|| "应用锁插件未初始化".to_string())
 }
 
 fn notify_handle(app: &AppHandle<Wry>) -> Result<Option<PluginHandle<Wry>>, String> {
-    app.try_state::<AppPlugins>()
-        .map(|s| s.notify.clone())
-        .ok_or_else(|| "应用插件未初始化".to_string())
+    app.try_state::<NotifyPluginHandle>()
+        .map(|s| s.0.clone())
+        .ok_or_else(|| "通知插件未初始化".to_string())
 }
 
 /// 应用锁配置镜像到 Kotlin 侧（enabled + timing），供冷启动/切后台自动锁使用。

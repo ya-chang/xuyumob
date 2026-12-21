@@ -11,7 +11,7 @@ use xuyu_engine::time::{new_id, now_ms};
 use crate::state::AppState;
 
 fn with_db<T>(state: &State<'_, AppState>, f: impl FnOnce(&rusqlite::Connection) -> xuyu_engine::error::Result<T>) -> Result<T, String> {
-    let db = state.db.lock().expect("db mutex poisoned");
+    let db = crate::state::lock_recover(&state.db);
     f(db.conn()).map_err(|e| e.to_string())
 }
 
@@ -238,7 +238,7 @@ pub fn moment_save(
 #[tauri::command]
 pub fn moment_delete(state: State<'_, AppState>, id: String) -> Result<bool, String> {
     let names: Vec<String> = {
-        let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+        let db = crate::state::lock_recover(&state.db);
         let conn = db.conn();
         let row = social_ops::get_moment(conn, &id).map_err(|e| e.to_string())?;
         let ok = social_ops::delete_moment(conn, &id).map_err(|e| e.to_string())?;
@@ -266,7 +266,7 @@ pub fn moment_delete(state: State<'_, AppState>, id: String) -> Result<bool, Str
 #[tauri::command]
 pub fn data_wipe_all(state: State<'_, AppState>) -> Result<(), String> {
     {
-        let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+        let db = crate::state::lock_recover(&state.db);
         xuyu_engine::db::ops::wipe_all_data(db.conn()).map_err(|e| e.to_string())?;
     }
     // 动态图片文件（目录整体删除，含缩略图）
@@ -342,7 +342,7 @@ mod tests {
     fn init_state_seeds_example_friend_and_commands_data_path_works() {
         let temp = tempfile::tempdir().expect("tempdir");
         let state = crate::state::init_state(temp.path()).expect("init_state");
-        let db = state.db.lock().expect("db mutex");
+        let db = crate::state::lock_recover(&state.db);
         let conn = db.conn();
         // init_state 已预置示例朋友（幂等由 social_tests 覆盖）
         let overview = social_ops::conversation_overview_list(conn).expect("overview");

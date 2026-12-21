@@ -1,5 +1,5 @@
 import { Sheet } from "../components/Sheet";
-import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { Icon } from "../components/Icon";
 import { hideBrokenImg } from "../lib/img-fallback";
@@ -23,6 +23,7 @@ import { goBack, navigate, useNav } from "../lib/router";
 import { takeChatAnchor } from "../lib/nav-hint";
 import { chatBgCssAsync, onChatBgChanged } from "../lib/theme";
 import { displayName } from "../lib/display";
+import { formatTokens } from "../lib/num";
 import { PluginSlot } from "../components/PluginSlot";
 import {
   isRestingEnabled,
@@ -33,7 +34,7 @@ import {
   setScheduleOn,
   type RestReplyMode,
 } from "../lib/presence";
-import { STICKERS } from "../lib/stickers";
+import { STICKERS, stickerDataUrl } from "../lib/stickers";
 import { fmtTime, renderRich } from "../lib/chat-format";
 import { m9Api } from "../lib/api";
 import type { ContextUsageView, MemoryEntryView, MemoryLayerStatsView, PromptPackView } from "../lib/api";
@@ -69,12 +70,6 @@ export function contextLevel(used: number | null, window: number | null): "norma
   return ratio > 0.9 ? "danger" : ratio > 0.7 ? "warn" : "normal";
 }
 
-/** 上下文窗口缩写（Demo：128K）。 */
-function fmtWindow(n: number): string {
-  if (n >= 1_000_000) return `${(n / 1_000_000).toFixed(n % 1_000_000 === 0 ? 0 : 1)}M`;
-  if (n >= 1_000) return `${Math.round(n / 1_000)}K`;
-  return String(n);
-}
 
 function prefersReducedMotion(): boolean {
   try {
@@ -84,23 +79,17 @@ function prefersReducedMotion(): boolean {
   } catch { return false; }
 }
 
-/** 无 mic/camera/file/pin 图标资产时的内联细线图标（不新增文件）。 */
+/** 聊天页图标统一走 Lucide Icon 组件（素材包实际用到的图标已补齐 assets/icons）；
+ *  仅「停止」保留实心方块（生成中状态语义，细线 square 辨识度不足）。 */
 function InlineIcon({ kind, size = 22 }: { kind: "mic" | "camera" | "file" | "pin" | "plus-circle" | "arrow-up" | "copy" | "volume" | "trash" | "stop"; size?: number }): ReactElement {
-  const paths: Record<string, ReactElement> = {
-    mic: (<><rect x="9" y="3" width="6" height="11" rx="3" /><path d="M5.5 11.5a6.5 6.5 0 0 0 13 0M12 18v3" /></>),
-    camera: (<><path d="M4 8h3l2-3h6l2 3h3v11H4z" /><circle cx="12" cy="13" r="3.5" /></>),
-    file: (<><path d="M6 2h8l4 4v16H6z" /><path d="M14 2v4h4" /></>),
-    pin: (<><path d="M12 21s7-6.1 7-11a7 7 0 1 0-14 0c0 4.9 7 11 7 11z" /><circle cx="12" cy="10" r="2.5" /></>),
-    "plus-circle": (<><circle cx="12" cy="12" r="9" /><path d="M12 8v8M8 12h8" /></>),
-    "arrow-up": (<path d="M12 19V5M5.5 11.5 12 5l6.5 6.5" />),
-    copy: (<><rect x="9" y="9" width="12" height="12" rx="2" /><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1" /></>),
-    volume: (<><path d="M11 5 6 9H3v6h3l5 4z" /><path d="M15.5 8.5a5 5 0 0 1 0 7M18 6a8.5 8.5 0 0 1 0 12" /></>),
-    trash: (<><path d="M4 7h16M9 7V4h6v3M6 7l1 13h10l1-13M10 11v6M14 11v6" /></>),
-    stop: (<rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" stroke="none" />),
-  };
-  return (
-    <svg width={size} height={size} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth={kind === "arrow-up" ? 2.2 : 1.8} strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">{paths[kind]}</svg>
-  );
+  if (kind === "stop") {
+    return (
+      <svg width={size} height={size} viewBox="0 0 24 24" aria-hidden="true">
+        <rect x="7" y="7" width="10" height="10" rx="2" fill="currentColor" />
+      </svg>
+    );
+  }
+  return <Icon name={kind} size={size} />;
 }
 
 /** Demo 头像：彩色底 + 白首字（36 圆角 10）。无头像图时按显示名哈希取克制色板，自己固定 Demo「我」色。 */
@@ -137,7 +126,6 @@ function speechRecognitionCtor(): (new () => SpeechRecognitionLike) | null {
 export interface ChatPrefs {
   enterSend: boolean;
   splitPace: "fast" | "normal" | "slow";
-  showContextBar: boolean;
   ttsRate: number;
   notifyEnabled: boolean;
   notifySound: boolean;
@@ -148,7 +136,6 @@ export interface ChatPrefs {
 export const DEFAULT_CHAT_PREFS: ChatPrefs = {
   enterSend: true,
   splitPace: "normal",
-  showContextBar: false, // M5：上下文预算横幅默认关（P14 可开）
   ttsRate: 1,
   notifyEnabled: true,
   notifySound: true,
@@ -175,8 +162,6 @@ interface Bubble {
   chunks: string[];
   thinking: string | null;
   quote: BubbleQuote | null;
-  friendAvatar?: string | null;
-  myAvatar?: string | null;
 }
 
 function toBubble(row: ChatMessageRow): Bubble {
@@ -249,23 +234,10 @@ type QuoteView =
   | { kind: "link" | "pending"; author: string; text: string }
   | { kind: "tombstone" };
 
-function MessageBubble({
-  bubble,
-  friendName,
-  showThinking,
-  isGroupLast,
-  timeShown,
-  quoteView,
-  onLongPress,
-  onRetry,
-  onAvatarDetail,
-  onPat,
-  onQuoteClick,
-  onTombstoneClick,
-  onUsageClick,
-  showUsage,
-}: {
+interface MessageBubbleProps {
   bubble: Bubble;
+  friendAvatar: string | null;
+  myAvatar: string | null;
   friendName: string;
   showThinking: boolean;
   isGroupLast: boolean;
@@ -279,9 +251,31 @@ function MessageBubble({
   onTombstoneClick: () => void;
   onUsageClick: (row: ChatMessageRow) => void;
   showUsage: boolean;
-}): ReactElement {
+  /** 回调闭包依赖（拍一拍后缀/busy）：变化时强制刷新，避免 memo 吞掉新闭包 */
+  memoKey: string;
+}
+
+const MessageBubble = memo(function MessageBubble({
+  bubble,
+  friendAvatar,
+  myAvatar,
+  friendName,
+  showThinking,
+  isGroupLast,
+  timeShown,
+  quoteView,
+  onLongPress,
+  onRetry,
+  onAvatarDetail,
+  onPat,
+  onQuoteClick,
+  onTombstoneClick,
+  onUsageClick,
+  showUsage,
+}: MessageBubbleProps): ReactElement {
   const { row } = bubble;
   const mine = row.role === "user";
+  const cachedTokens = cachedOf(row.meta);
   const [thinkOpen, setThinkOpen] = useState(false);
   const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pressStart = useRef<{ x: number; y: number } | null>(null);
@@ -366,8 +360,8 @@ function MessageBubble({
         onPointerDown={(e) => e.stopPropagation()}
         onClick={onAvatarClick}
       >
-        {(mine ? bubble.myAvatar : bubble.friendAvatar) ? (
-          <img src={(mine ? bubble.myAvatar : bubble.friendAvatar) as string} alt="" className="msg-avatar" onError={hideBrokenImg} />
+        {(mine ? myAvatar : friendAvatar) ? (
+          <img src={(mine ? myAvatar : friendAvatar) as string} alt="" className="msg-avatar" onError={hideBrokenImg} />
         ) : (
           <MsgAvatarPlaceholder name={friendName} mine={mine} />
         )}
@@ -437,11 +431,11 @@ function MessageBubble({
           {!mine && isGroupLast && showUsage && row.status === "done" && row.usageTotal != null ? (
             <button type="button" className="msg-usage" data-testid={`msg-usage-${row.id}`}
               aria-label="查看本轮用量明细" onClick={() => onUsageClick(row)}>
-              本轮 入 {row.usageInput ?? "—"} · 出 {row.usageOutput ?? "—"} · 合计 {row.usageTotal} Token
+              本轮 入 {formatTokens(row.usageInput)} · 出 {formatTokens(row.usageOutput)} · 合计 {formatTokens(row.usageTotal)} Token
             </button>
           ) : null}
-          {!mine && isGroupLast && cachedOf(row.meta) != null ? (
-            <span className="msg-usage-cached">缓存命中 {cachedOf(row.meta)} Token</span>
+          {!mine && isGroupLast && cachedTokens != null ? (
+            <span className="msg-usage-cached">缓存命中 {formatTokens(cachedTokens)} Token</span>
           ) : null}
         </div>
         {/* UI 重做轮 M6U-B：长按菜单的点按/键盘替代入口（触控 ≥44dp） */}
@@ -457,7 +451,25 @@ function MessageBubble({
       </div>
     </div>
   );
-}
+}, (a, b) =>
+  a.bubble === b.bubble &&
+  a.friendAvatar === b.friendAvatar &&
+  a.myAvatar === b.myAvatar &&
+  a.friendName === b.friendName &&
+  a.showThinking === b.showThinking &&
+  a.isGroupLast === b.isGroupLast &&
+  a.timeShown === b.timeShown &&
+  a.showUsage === b.showUsage &&
+  a.memoKey === b.memoKey &&
+  (a.quoteView === b.quoteView ||
+    (a.quoteView != null &&
+      b.quoteView != null &&
+      a.quoteView.kind === b.quoteView.kind &&
+      (a.quoteView.kind === "tombstone" ||
+        (b.quoteView.kind !== "tombstone" &&
+          a.quoteView.author === b.quoteView.author &&
+          a.quoteView.text === b.quoteView.text)))),
+);
 
 // ---------------------------------------------------------------------------
 // 主页面
@@ -878,16 +890,15 @@ export function ChatPage({
     el.style.height = `${Math.min(110, Math.max(44, el.scrollHeight))}px`;
   }, [input]);
 
-  // P14（M4 审计① P1）：读取聊天偏好，回车/分条/上下文条/语速/通知全部真实消费。
+  // P14（M4 审计① P1）：读取聊天偏好，回车/分条/语速/通知全部真实消费。
   useEffect(() => {
     void (async () => {
       try {
         const g = async (key: string, def: string) => (await api.settingGet(key).catch(() => null)) ?? def;
-        const [enterSend, splitPace, showContextBar, ttsRate, notifyEnabled, notifySound, quietStart, quietEnd] =
+        const [enterSend, splitPace, ttsRate, notifyEnabled, notifySound, quietStart, quietEnd] =
           await Promise.all([
             g(SETTING_KEYS.enterSend, "1"),
             g(SETTING_KEYS.splitPace, "normal"),
-            g(SETTING_KEYS.showContextBar, "0"), // M5：上下文预算横幅默认关
             g(SETTING_KEYS.ttsRate, "1"),
             g(SETTING_KEYS.notifyEnabled, "1"),
             g(SETTING_KEYS.notifySound, "1"),
@@ -897,7 +908,6 @@ export function ChatPage({
         setPrefs({
           enterSend: enterSend === "1" || enterSend === "true",
           splitPace: splitPace === "fast" || splitPace === "slow" ? splitPace : "normal",
-          showContextBar: showContextBar === "1" || showContextBar === "true",
           ttsRate: Number(ttsRate) || 1,
           notifyEnabled: notifyEnabled === "1" || notifyEnabled === "true",
           notifySound: notifySound === "1" || notifySound === "true",
@@ -1145,6 +1155,20 @@ export function ChatPage({
     }
     if (mode === "sleepy") showToast("对方休息中，已发送（困倦简短）");
     return false;
+  };
+
+  /** 表情包发送（内置包 + 插件包共用）：走现有 message_send_emoji，
+   *  落库 contentType="emoji"，不经文本发送链路、不占 Token。 */
+  const sendEmojiMessage = async (getDataUrl: () => Promise<string>) => {
+    if (busy) { showToast("正在生成，先停止再发表情包"); return; }
+    if (!lockAction("send-emoji")) return;
+    if (restSendBlocked()) return;
+    try {
+      const dataUrl = await getDataUrl();
+      await pluginApi.sendEmoji(friendId, dataUrl);
+      await load();
+      scrollToBottom(true);
+    } catch (e) { showToast(String(e)); }
   };
 
   const send = async () => {
@@ -1555,7 +1579,10 @@ export function ChatPage({
                 <div className="chat-time-divider">{fmtTime(b.row.createdAt)}</div>
               ) : null}
               <MessageBubble
-                bubble={{ ...b, friendAvatar: init.avatar, myAvatar }}
+                bubble={b}
+                friendAvatar={init.avatar}
+                myAvatar={myAvatar}
+                memoKey={`${patSuffix}|${selfPatSuffix}|${busy}`}
                 friendName={friendDisplay}
                 showUsage={init.showTokenUsage}
                 onUsageClick={(row) => { setPanel("none"); setTurnUsageFor(row); }}
@@ -1734,7 +1761,7 @@ export function ChatPage({
         <span className="chat-ctxbar__cap">
           <span className="chat-ctxbar__text">
             上下文占用（上一轮真实输入）
-            {init.promptPackTokens > 0 ? ` · 含提示词包 ${init.promptPackTokens}` : ""}
+            {init.promptPackTokens > 0 ? ` · 含提示词包约 ${formatTokens(init.promptPackTokens)}（估算）` : ""}
             {contextEstimate.used != null && contextLevel(contextEstimate.used, contextEstimate.window) === "danger"
               ? " · 建议压缩"
               : ""}
@@ -1751,11 +1778,11 @@ export function ChatPage({
             {contextEstimate.used == null
               ? "发送后显示（按服务商真实用量）"
               : contextEstimate.window
-                ? `${contextEstimate.used.toLocaleString("en-US")} / ${fmtWindow(contextEstimate.window)} · ${Math.min(
+                ? `${formatTokens(contextEstimate.used)} / ${formatTokens(contextEstimate.window)} · ${Math.min(
                     100,
                     Math.round((contextEstimate.used / contextEstimate.window) * 100),
                   )}%`
-                : `${contextEstimate.used.toLocaleString("en-US")} Token / 窗口未知`}
+                : `${formatTokens(contextEstimate.used)} Token / 窗口未知`}
           </span>
         </span>
       </button>
@@ -1882,36 +1909,45 @@ export function ChatPage({
                   </button>
                 ))}
               </div>
-            ) : packEmojis.length === 0 ? (
-              <div className="chat-panel-empty" data-testid="emoji-packs-empty">
-                <p>还没有表情包插件</p>
-                <button type="button" className="ghost-button" data-testid="emoji-packs-go-plugins"
-                  onClick={() => { setPanel("none"); navigate("/plugins"); }}>去插件中心</button>
-              </div>
             ) : (
-              packEmojis.map((pack) => (
+              <>
+                {/* 内置表情包（用户素材 60 个 GIF）：点击直接发为表情消息；
+                    与「默认表情」点选插入文本字符区分，文本发送不受影响。 */}
+                <div className="chat-emoji-pack" data-testid="emoji-pack-builtin">
+                  <div className="chat-emoji-pack__title">内置表情包 · 点选直接发送</div>
+                  <div className="chat-emoji-pack__grid">
+                    {STICKERS.map((st) => (
+                      <button type="button" key={st.char} className="chat-emoji-pack__item"
+                        aria-label={`发送表情 ${st.name.replace(/\.gif$/, "")}`}
+                        data-testid={`builtin-sticker-${st.char}`}
+                        onClick={() => void sendEmojiMessage(() => stickerDataUrl(st))}>
+                        <img src={st.url} alt="" width={40} height={40} loading="lazy" decoding="async" onError={hideBrokenImg} />
+                      </button>
+                    ))}
+                  </div>
+                </div>
+                {packEmojis.map((pack) => (
                 <div className="chat-emoji-pack" key={pack.packName} data-testid={`emoji-pack-${pack.packName}`}>
                   <div className="chat-emoji-pack__title">{pack.packName}</div>
                   <div className="chat-emoji-pack__grid">
                     {pack.items.map(([name, dataUrl]) => (
                       <button type="button" key={name} className="chat-emoji-pack__item"
                         aria-label={`发送表情 ${name}`}
-                        onClick={async () => {
-                          if (busy) { showToast("正在生成，先停止再发表情包"); return; }
-                          if (!lockAction("send-emoji")) return;
-                          if (restSendBlocked()) return;
-                          try {
-                            await pluginApi.sendEmoji(friendId, dataUrl);
-                            await load();
-                            scrollToBottom(true);
-                          } catch (e) { showToast(String(e)); }
-                        }}>
+                        onClick={() => void sendEmojiMessage(async () => dataUrl)}>
                         <img src={dataUrl} alt={name} onError={hideBrokenImg} />
                       </button>
                     ))}
                   </div>
                 </div>
-              ))
+                ))}
+                {packEmojis.length === 0 ? (
+                  <div className="chat-panel-empty chat-panel-empty--inline" data-testid="emoji-packs-plugins-empty">
+                    <p>更多表情包可在插件中心安装</p>
+                    <button type="button" className="ghost-button" data-testid="emoji-packs-go-plugins"
+                      onClick={() => { setPanel("none"); navigate("/plugins"); }}>去插件中心</button>
+                  </div>
+                ) : null}
+              </>
             )}
           </div>
           {/* 临时提示词芯片：只插入一次、仅本次发送；已启用包的自动注入在提示词包抽屉看 */}
@@ -2096,9 +2132,9 @@ export function ChatPage({
       {settingsOpen ? (
         <Sheet onClose={() => setSettingsOpen(false)} title={<>聊天设置</>} tall>
             <p className="sheet__hint">
-              本会话累计 Token {init.usage.session.totalTokens}（{init.usage.session.turns} 次回复）·
-              绑定模型 {init.model ?? "未绑定"}（上下文窗口 {init.contextWindow ?? "未知"}）·
-              记忆注入上限 {MEMORY_INJECT_CAP} Token（仅记忆三层）
+              本会话累计 Token {formatTokens(init.usage.session.totalTokens)}（{init.usage.session.turns} 次回复）·
+              绑定模型 {init.model ?? "未绑定"}（上下文窗口 {init.contextWindow != null ? formatTokens(init.contextWindow) : "未知"}）·
+              记忆注入上限 {formatTokens(MEMORY_INJECT_CAP)} Token（仅记忆三层）
             </p>
             <div className="chat-setting-links">
               <button type="button" className="ghost-button" data-testid="chat-setting-memory"
@@ -2249,25 +2285,25 @@ export function ChatPage({
         <Sheet onClose={() => setUsageOpen(false)} title={<>上下文占用明细</>}>
             <ul className="usage-list" data-testid="usage-detail">
               <li>
-                上一轮真实输入 {contextEstimate.used ?? "—"} Token
+                上一轮真实输入 {formatTokens(contextEstimate.used)} Token
                 {contextEstimate.window && contextEstimate.used != null
-                  ? `，占模型窗口 ${contextEstimate.window} 的 ${Math.min(100, Math.round((contextEstimate.used / contextEstimate.window) * 100))}%`
+                  ? `，占模型窗口 ${formatTokens(contextEstimate.window)} 的 ${Math.min(100, Math.round((contextEstimate.used / contextEstimate.window) * 100))}%`
                   : "（窗口未知，服务商未标注，不做推测）"}
                 。超过 70% 变黄、90% 变红并提示压缩。
               </li>
-              <li>人设与世界设定：{ctxUsage ? `${ctxUsage.personaTokens} Token` : "加载中…"}</li>
-              <li>记忆注入（上限 {MEMORY_INJECT_CAP}，仅记忆三层）：{ctxUsage ? `${ctxUsage.memoryTokens} Token` : "加载中…"}{memStats ? `（本轮注入 ${memStats.lastInjectTokens}）` : ""}</li>
-              <li>提示词包（已启用 {packList.length} 个）：{init.promptPackTokens} Token（后端估算，计入人设层，不占记忆的 {MEMORY_INJECT_CAP}）</li>
-              <li>对话历史与摘要（与发送同窗口，含 carryTurns 换算）：{ctxUsage ? `${ctxUsage.historyTokens} Token` : "加载中…"}</li>
-              <li>思考过程（历史消息内）：{ctxUsage ? `${ctxUsage.thinkingTokens} Token` : "加载中…"}</li>
-              <li>四项合计：{ctxUsage ? `${ctxUsage.totalTokens} Token` : "—"}{ctxUsage?.contextWindow ? ` / 模型窗口 ${ctxUsage.contextWindow}` : "（窗口未知）"}</li>
+              <li>人设与世界设定（估算）：{ctxUsage ? `${formatTokens(ctxUsage.personaTokens)} Token` : "加载中…"}</li>
+              <li>记忆注入（估算，上限 {formatTokens(MEMORY_INJECT_CAP)}，仅记忆三层）：{ctxUsage ? `${formatTokens(ctxUsage.memoryTokens)} Token` : "加载中…"}{memStats ? `（本轮注入约 ${formatTokens(memStats.lastInjectTokens)}）` : ""}</li>
+              <li>提示词包（已启用 {packList.length} 个）：约 {formatTokens(init.promptPackTokens)} Token（后端估算，计入人设层，不占记忆的 {formatTokens(MEMORY_INJECT_CAP)}）</li>
+              <li>对话历史与摘要（估算，与发送同窗口，含 carryTurns 换算）：{ctxUsage ? `${formatTokens(ctxUsage.historyTokens)} Token` : "加载中…"}</li>
+              <li>思考过程（估算，历史消息内）：{ctxUsage ? `${formatTokens(ctxUsage.thinkingTokens)} Token` : "加载中…"}</li>
+              <li>四项合计（估算）：{ctxUsage ? `${formatTokens(ctxUsage.totalTokens)} Token` : "—"}{ctxUsage?.contextWindow ? ` / 模型窗口 ${formatTokens(ctxUsage.contextWindow)}` : "（窗口未知）"}</li>
               <li>
-                本对话累计：入 {init.usage.session.inputTokens} / 出 {init.usage.session.outputTokens} /
-                合计 {init.usage.session.totalTokens}（{init.usage.session.turns} 次回复）；
-                近 7 天 {init.usage.last7Days.totalTokens}，近 30 天 {init.usage.last30Days.totalTokens}
+                本对话累计（真实用量）：入 {formatTokens(init.usage.session.inputTokens)} / 出 {formatTokens(init.usage.session.outputTokens)} /
+                合计 {formatTokens(init.usage.session.totalTokens)}（{init.usage.session.turns} 次回复）；
+                近 7 天 {formatTokens(init.usage.last7Days.totalTokens)}，近 30 天 {formatTokens(init.usage.last30Days.totalTokens)}
               </li>
               <li>
-                今日消耗：{init.usage.todayTokens} Token（日提醒阈值 {init.usage.dailyWarnTokens}）
+                今日消耗（真实用量）：{formatTokens(init.usage.todayTokens)} Token（日提醒阈值 {formatTokens(init.usage.dailyWarnTokens)}）
                 {init.usage.todayTokens >= init.usage.dailyWarnTokens ? (
                   <span className="msg-usage-warn">已超阈值，注意控制用量</span>
                 ) : null}
@@ -2277,8 +2313,9 @@ export function ChatPage({
               ) : null}
             </ul>
             <p className="sheet__hint">
-              {MEMORY_INJECT_CAP} 只管记忆注入：人设与世界设定、已启用提示词包、对话历史与摘要另行计入。
-              压缩把旧对话压成摘要，记忆锚点不受影响。计数只来自接口真实用量，不做本地估算。
+              {formatTokens(MEMORY_INJECT_CAP)} 只管记忆注入：人设与世界设定、已启用提示词包、对话历史与摘要另行计入。
+              压缩把旧对话压成摘要，记忆锚点不受影响。累计/今日/上一轮输入只来自接口真实用量；
+              上面四项分层是后端估算，只作占比参考，不计量。
             </p>
             <div className="leave-actions">
               <button type="button" className="primary-button" disabled={compressing}
@@ -2293,11 +2330,11 @@ export function ChatPage({
       {turnUsageFor ? (
         <Sheet onClose={() => setTurnUsageFor(null)} title={<>本轮用量</>}>
             <ul className="usage-list" data-testid="turn-usage-detail">
-              <li>输入 Token：{turnUsageFor.usageInput ?? "服务商未返回"}</li>
-              <li>输出 Token（含思考）：{turnUsageFor.usageOutput ?? "服务商未返回"}</li>
-              <li>合计：{turnUsageFor.usageTotal ?? "服务商未返回"}</li>
-              <li>其中思考：{thinkingTokensOf(turnUsageFor.meta) ?? "服务商未单独返回"}</li>
-              <li>缓存命中：{cachedOf(turnUsageFor.meta) ?? "服务商未返回"}</li>
+              <li>输入 Token：{turnUsageFor.usageInput != null ? formatTokens(turnUsageFor.usageInput) : "服务商未返回"}</li>
+              <li>输出 Token（含思考）：{turnUsageFor.usageOutput != null ? formatTokens(turnUsageFor.usageOutput) : "服务商未返回"}</li>
+              <li>合计：{turnUsageFor.usageTotal != null ? formatTokens(turnUsageFor.usageTotal) : "服务商未返回"}</li>
+              <li>其中思考：{thinkingTokensOf(turnUsageFor.meta) != null ? formatTokens(thinkingTokensOf(turnUsageFor.meta)) : "服务商未单独返回"}</li>
+              <li>缓存命中：{cachedOf(turnUsageFor.meta) != null ? formatTokens(cachedOf(turnUsageFor.meta)) : "服务商未返回"}</li>
               <li>来源：{turnUsageFor.usageSource ? `接口 usage 返回（${turnUsageFor.usageSource}）` : "服务商未返回用量"}</li>
               {turnUsageFor.model ? <li>模型：{turnUsageFor.model}</li> : null}
             </ul>
@@ -2316,10 +2353,10 @@ export function ChatPage({
               <li>① 核心锚点 · 长期保留：{memStats ? `${memStats.anchorCount} 条` : "加载中…"}</li>
               <li>② 活跃上下文 · 随对话更新：{memStats ? `${memStats.activeCount} 条` : "加载中…"}</li>
               <li>③ 临时状态 · 当下情绪与场景：{memStats ? `${memStats.ephemeralCount} 条` : "加载中…"}</li>
-              <li>对话摘要：{memStats ? `${memStats.summaryCount} 条` : "加载中…"}；每轮注入上限 {MEMORY_INJECT_CAP} Token · 只算记忆三层；本轮注入量 {memStats ? `${memStats.lastInjectTokens} Token` : "加载中…"}</li>
+              <li>对话摘要：{memStats ? `${memStats.summaryCount} 条` : "加载中…"}；每轮注入上限 {formatTokens(MEMORY_INJECT_CAP)} Token · 只算记忆三层；本轮注入量（估算）{memStats ? `约 ${formatTokens(memStats.lastInjectTokens)} Token` : "加载中…"}</li>
             </ul>
             <p className="sheet__hint">
-              不占这 {MEMORY_INJECT_CAP} 的：人设与世界设定、已启用提示词包、最近 15 轮对话与摘要。
+              不占这 {formatTokens(MEMORY_INJECT_CAP)} 的：人设与世界设定、已启用提示词包、最近 15 轮对话与摘要。
               超限时先裁临时状态、再裁活跃命中的低权重条，核心锚点最后裁；单条记忆最长 120 字。
               锚点为核心锚点层（长期保留），下方可查看 / 添加 / 删除 / 清空，全部走后端记忆接口。
             </p>
@@ -2356,7 +2393,7 @@ export function ChatPage({
       {packsOpen ? (
         <Sheet onClose={() => setPacksOpen(false)} title={<>提示词包</>}>
             <p className="sheet__hint">
-              启用的包每轮自动注入，占用计入上下文条（不占记忆的 {MEMORY_INJECT_CAP}）；
+              启用的包每轮自动注入，占用计入上下文条（不占记忆的 {formatTokens(MEMORY_INJECT_CAP)}）；
               表情面板底部的临时芯片只插入一次、仅本次。
             </p>
             {packList.length === 0 && dbPacks.length === 0 ? (
@@ -2392,7 +2429,7 @@ export function ChatPage({
                     {pack.name} · {pack.scope === "global" ? "全局" : "仅本朋友"} · {pack.entries} 条（插件包，管理在插件中心）
                   </li>
                 ))}
-                <li>本轮自动注入占用：{init.promptPackTokens} Token（后端估算）</li>
+                <li>本轮自动注入占用：约 {formatTokens(init.promptPackTokens)} Token（后端估算）</li>
               </ul>
             )}
             <button type="button" className="ghost-button" data-testid="db-pack-new"

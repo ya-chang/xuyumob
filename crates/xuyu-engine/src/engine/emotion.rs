@@ -218,7 +218,7 @@ impl Emotion {
             let loaded = self.load_character(id);
             guard.characters.insert(id.to_string(), loaded);
         }
-        guard.characters.get_mut(id).expect("character slot must exist")
+        guard.characters.entry(id.to_string()).or_insert_with(CharacterEmotion::fresh)
     }
 
     pub fn current_character(&self) -> String {

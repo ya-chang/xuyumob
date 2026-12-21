@@ -17,7 +17,8 @@ pub struct ChatRequest {
     pub provider: String,
     pub model: String,
     pub temperature: f64,
-    pub max_tokens: u64,
+    /// None = 不传 max_tokens（未设上限）；Some(n) 原样传，不钳制。
+    pub max_tokens: Option<u64>,
     pub api_key: Option<String>,
     pub base_url: Option<String>,
     pub sampling: SamplingParams,
@@ -27,15 +28,8 @@ fn round2(value: f64) -> f64 {
     (value * 100.0).round() / 100.0
 }
 
-/// 兼容用户把完整端点粘进来的情况：`.../v1/chat/completions` 再去拼一次路径
-/// 会变成 `.../chat/completions/chat/completions`，服务商只会回 404。
-fn normalize_base_url(base: &str) -> String {
-    let trimmed = base.trim().trim_end_matches('/');
-    let stripped = trimmed
-        .strip_suffix("/chat/completions")
-        .unwrap_or(trimmed);
-    stripped.trim_end_matches('/').to_string()
-}
+// normalize_base_url 复用 providers.rs 同一份实现（兼容完整端点粘贴），勿再复制。
+use crate::providers::normalize_base_url;
 
 fn endpoint(request: &ChatRequest) -> Result<(String, String), String> {
     // 移植注：桌面端此处按 provider 名回查全局 provider 表（store::models）。
@@ -64,6 +58,12 @@ fn request_body(request: &ChatRequest, stream: bool) -> Value {
         "presence_penalty": request.sampling.presence_penalty,
         "stream": stream
     });
+    if request.max_tokens.is_none() {
+        // 未设单轮上限：不传 max_tokens，避免服务商按小默认值截断长回复。
+        if let Some(obj) = body.as_object_mut() {
+            obj.remove("max_tokens");
+        }
+    }
     if stream {
         // M2 审计③：流式必须显式请求 usage，否则大多数服务商流里不回传用量。
         body["stream_options"] = json!({ "include_usage": true });
@@ -343,7 +343,7 @@ mod tests {
             provider: "mock".to_string(),
             model: "mock-model".to_string(),
             temperature: 0.7,
-            max_tokens: 128,
+            max_tokens: Some(128),
             api_key: Some("k".to_string()),
             base_url: Some("http://127.0.0.1:9".to_string()),
             sampling: SamplingParams {
@@ -367,6 +367,15 @@ mod tests {
         );
         // 非流式不需要 stream_options。
         assert!(request_body(&request, false).get("stream_options").is_none());
+    }
+
+    #[test]
+    fn max_tokens_omitted_when_unset_and_unclamped_when_set() {
+        let mut request = sample_request();
+        request.max_tokens = None;
+        assert!(request_body(&request, true).get("max_tokens").is_none(), "未设上限不传 max_tokens");
+        request.max_tokens = Some(1_000_000);
+        assert_eq!(request_body(&request, true)["max_tokens"], json!(1_000_000), "设多少传多少，不钳制");
     }
 
     #[tokio::test]
@@ -437,7 +446,7 @@ mod tests {
             provider: "custom".to_string(),
             model: "mock".to_string(),
             temperature: 0.7,
-            max_tokens: 64,
+            max_tokens: Some(64),
             api_key: Some("test".to_string()),
             base_url: Some(format!("http://{}", address)),
             sampling: SamplingParams {
@@ -552,7 +561,7 @@ mod tests {
             provider: "custom".to_string(),
             model: "mock".to_string(),
             temperature: 0.7,
-            max_tokens: 64,
+            max_tokens: Some(64),
             api_key: Some("test".to_string()),
             base_url: Some(format!("http://{}", address)),
             sampling: SamplingParams {

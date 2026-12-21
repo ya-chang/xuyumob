@@ -201,9 +201,6 @@ fn missing_manifest_rejected_and_bad_install_rolls_back() {
 
 #[test]
 fn m9_ui_entries_whitelist_rejected() {
-    let tmp = tempfile::tempdir().unwrap();
-    let conn = open_db(tmp.path());
-    let root = tmp.path().join("plugins");
     // 挂点不在定版 12 个 → 拒
     let m1 = format!(r#"{{"id":"demo-ui1","name":"UI","version":"1.0.0","kind":"emoji","author":"","description":"","permissions":[],"scope":"","ui":[{{"slot":"{s}","label":"潜入","icon":"","action":"open:/me"}}]}}"#, s = "hacker.slot");
     assert!(validate_package(&build_zip(&[("manifest.json", m1.as_bytes()), ("a.png", b"x")])).is_err());

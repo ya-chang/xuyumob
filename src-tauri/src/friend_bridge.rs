@@ -186,7 +186,7 @@ fn to_full(input: &FriendInput, id: String, now: i64) -> FriendFull {
 /// 朋友列表（通讯录最小组：头像/名字/作息/是否绑定模型）。
 #[tauri::command]
 pub fn friend_list(state: State<'_, AppState>) -> Result<Vec<FriendBrief>, String> {
-    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let db = crate::state::lock_recover(&state.db);
     let rows = list_friends_full(db.conn()).map_err(|e| e.to_string())?;
     Ok(rows
         .into_iter()
@@ -219,7 +219,7 @@ pub fn friend_list(state: State<'_, AppState>) -> Result<Vec<FriendBrief>, Strin
 /// 朋友完整资料（含世界书与解析后的模型绑定）。
 #[tauri::command]
 pub fn friend_get(state: State<'_, AppState>, id: String) -> Result<Option<FriendView>, String> {
-    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let db = crate::state::lock_recover(&state.db);
     let Some(full) = get_friend_full(db.conn(), &id).map_err(|e| e.to_string())? else {
         return Ok(None);
     };
@@ -240,7 +240,7 @@ pub fn friend_save(
     if name.chars().count() > 40 {
         return Err("名字最多 40 字".to_string());
     }
-    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let db = crate::state::lock_recover(&state.db);
     let conn = db.conn();
     let now = now_ms();
     let id = match input.id.as_deref().filter(|s| !s.is_empty()) {
@@ -304,7 +304,7 @@ pub fn friend_save_lorebook(
     if entries.len() > 200 {
         return Err("世界书最多 200 条".to_string());
     }
-    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let db = crate::state::lock_recover(&state.db);
     let conn = db.conn();
     if get_friend_full(conn, &friend_id)
         .map_err(|e| e.to_string())?
@@ -426,7 +426,7 @@ pub fn friend_save_full(
     if entries.len() > 200 {
         return Err("世界书最多 200 条".to_string());
     }
-    let mut db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let mut db = crate::state::lock_recover(&state.db);
     let now = now_ms();
     let id = save_friend_full(&mut db, &input, &entries, now)?;
     let full = get_friend_full(db.conn(), &id)
@@ -443,7 +443,7 @@ pub fn friend_name_exists(
     name: String,
     exclude_id: Option<String>,
 ) -> Result<Option<String>, String> {
-    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let db = crate::state::lock_recover(&state.db);
     let hit = find_friend_by_name(db.conn(), name.trim(), exclude_id.as_deref())
         .map_err(|e| e.to_string())?;
     Ok(hit.map(|f| f.id))
@@ -452,7 +452,7 @@ pub fn friend_name_exists(
 /// 删朋友 = 人设/记忆/摘要/世界书/记录全删（软删除）。与「删会话」不同。
 #[tauri::command]
 pub fn friend_delete(state: State<'_, AppState>, id: String) -> Result<u32, String> {
-    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let db = crate::state::lock_recover(&state.db);
     let n = purge_friend(db.conn(), &id, now_ms()).map_err(|e| e.to_string())?;
     drop(db);
     // M5 修复轮 P0-6：删朋友后淘汰记忆缓存，防旧记忆被缓存复活回库。
@@ -463,7 +463,7 @@ pub fn friend_delete(state: State<'_, AppState>, id: String) -> Result<u32, Stri
 /// 移动分组（M3 审计⑩ P02）：只改分组字段，不动人设。
 #[tauri::command]
 pub fn friend_set_group(state: State<'_, AppState>, friend_id: String, group_name: Option<String>) -> Result<u32, String> {
-    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let db = crate::state::lock_recover(&state.db);
     let n = xuyu_engine::db::ops::set_friend_group(db.conn(), &friend_id, group_name.as_deref())
         .map_err(|e| e.to_string())?;
     Ok(n as u32)
@@ -484,7 +484,7 @@ pub fn chara_parse(file_base64: String) -> Result<CharaCard, String> {
 /// 硬规则：默认不含 API Key、不含聊天记录；世界书/开场白/示例对话/标签全保留。
 #[tauri::command]
 pub fn chara_export(state: State<'_, AppState>, friend_id: String) -> Result<String, String> {
-    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let db = crate::state::lock_recover(&state.db);
     let conn = db.conn();
     let (name, remark, tags_json, persona_json, avatar_path): (String, String, String, String, String) = conn
         .query_row(

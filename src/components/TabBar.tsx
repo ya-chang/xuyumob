@@ -78,15 +78,7 @@ export function TabBar({ active }: { active: TabKey }) {
               navigate(tab.path);
             }}
           >
-            {tab.key === "moments" ? (
-              // 定版 Demo 动态图标：光圈形（非图片框）
-              <svg width="23" height="23" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.7" strokeLinecap="round" aria-hidden="true">
-                <circle cx="12" cy="12" r="8.5" />
-                <path d="M12 3.5v4M12 16.5v4M3.5 12h4M16.5 12h4M6 6l2.8 2.8M15.2 15.2 18 18M18 6l-2.8 2.8M8.8 15.2 6 18" />
-              </svg>
-            ) : (
-              <Icon name={tab.icon as IconName} size={23} />
-            )}
+            <Icon name={tab.icon as IconName} size={23} />
             {tab.key === "messages" && unread > 0 ? (
               // 06 Demo 硬规则：未读徽标数字 flex 居中（min-width 16px + padding）
               <span className="badge" data-testid="tab-messages-badge" aria-hidden="true">

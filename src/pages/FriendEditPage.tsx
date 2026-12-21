@@ -3,6 +3,7 @@ import { Sheet } from "../components/Sheet";
 // 手动保存；有未保存修改时任何返回（页内返回/系统返回键/侧滑）都先弹三选一弹窗。
 import { useEffect, useMemo, useRef, useState } from "react";
 import { Icon } from "../components/Icon";
+import { ImageCropper } from "../components/ImageCropper";
 import { hideBrokenImg } from "../lib/img-fallback";
 import { PageHeader } from "../components/ShellParts";
 import {
@@ -23,7 +24,7 @@ import {
   type TabKey,
 } from "../lib/router";
 import { takePendingDraft } from "../lib/pendingDraft";
-import { clampNumStr } from "../lib/num";
+import { clampNumStr, formatTokens } from "../lib/num";
 import {
   normalizeRestReply,
   restReplyOverride,
@@ -98,18 +99,6 @@ export function emptyFriendDraft(): FriendInput {
   };
 }
 
-/** 图片选择 → canvas 压缩 → data URL（本地小图，不落密钥类信息）。 */
-async function pickImageDataUrl(file: File, maxSide: number): Promise<string> {
-  const bitmap = await createImageBitmap(file);
-  const scale = Math.min(1, maxSide / Math.max(bitmap.width, bitmap.height));
-  const canvas = document.createElement("canvas");
-  canvas.width = Math.max(1, Math.round(bitmap.width * scale));
-  canvas.height = Math.max(1, Math.round(bitmap.height * scale));
-  canvas.getContext("2d")!.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-  bitmap.close();
-  return canvas.toDataURL("image/jpeg", 0.85);
-}
-
 interface FriendEditPageProps {
   parentTab: TabKey;
   friendId: string;}
@@ -146,6 +135,8 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
   const [groupOptions, setGroupOptions] = useState<string[]>([]);
   const avatarInput = useRef<HTMLInputElement>(null);
   const coverInput = useRef<HTMLInputElement>(null);
+  // 头像（方形）/封面背景（宽幅）裁剪：选图先进裁剪组件，确认后写入草稿
+  const [cropTarget, setCropTarget] = useState<{ file: File; kind: "avatar" | "cover" } | null>(null);
 
   const snapshot = JSON.stringify([draft, lorebook, scheduleOn, restMode, tagsText, kwText]);
   const dirty = loaded && snapshot !== baseline;
@@ -488,7 +479,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                 type="button"
                 className="avatar-picker"
                 onClick={() => avatarInput.current?.click()}
-                aria-label="更换头像"
+                aria-label="更换头像（可裁剪）"
                 data-testid="p07-avatar"
               >
                 {draft.avatar ? (
@@ -502,7 +493,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                 type="button"
                 className="cover-picker"
                 onClick={() => coverInput.current?.click()}
-                aria-label="更换封面"
+                aria-label="更换封面背景（可裁剪）"
                 data-testid="p07-cover"
               >
                 {draft.cover ? (
@@ -516,13 +507,10 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                 type="file"
                 accept="image/*"
                 hidden
-                onChange={async (e) => {
+                onChange={(e) => {
                   const f = e.target.files?.[0];
                   e.target.value = "";
-                  if (f) {
-                    const dataUrl = await pickImageDataUrl(f, 256);
-                    setDraft((d) => ({ ...d, avatar: dataUrl }));
-                  }
+                  if (f) setCropTarget({ file: f, kind: "avatar" });
                 }}
               />
               <input
@@ -530,13 +518,10 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                 type="file"
                 accept="image/*"
                 hidden
-                onChange={async (e) => {
+                onChange={(e) => {
                   const f = e.target.files?.[0];
                   e.target.value = "";
-                  if (f) {
-                    const dataUrl = await pickImageDataUrl(f, 800);
-                    setDraft((d) => ({ ...d, cover: dataUrl }));
-                  }
+                  if (f) setCropTarget({ file: f, kind: "cover" });
                 }}
               />
             </div>
@@ -591,11 +576,11 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                   data-testid="p07-group-chip-default"
                   onClick={() => setDraft({ ...draft, groupName: "" })}
                 >
-                  我的朋友
+                  未分组
                 </button>
               </div>
-              <input id="p07-group-input" className="field__input" value={draft.groupName ?? ""} maxLength={20} placeholder="或输入新分组名（留空为「我的朋友」）" onChange={(e) => setDraft({ ...draft, groupName: e.target.value })} data-testid="p07-group" />
-              <span className="hint-line">一位朋友只在一个分组；保存后通讯录筛选与分组段立即同步。</span>
+              <input id="p07-group-input" className="field__input" value={draft.groupName ?? ""} maxLength={20} placeholder="或输入新分组名（留空为未分组）" onChange={(e) => setDraft({ ...draft, groupName: e.target.value })} data-testid="p07-group" />
+              <span className="hint-line">一位朋友只在一个分组；新建默认未分组，保存后通讯录筛选与分组段立即同步。</span>
             </div>
             <div className="field">
               <label className="switch-row" data-testid="p07-schedule-row">
@@ -752,7 +737,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
               </label>
             )}
             <div className="token-note" data-testid="p07-token-note">
-              {personaText.length} 字 · 粗略估算约 {roughTokens(personaText)} Token（粗略估算，不计量不落库）
+              {personaText.length} 字 · 粗略估算约 {formatTokens(roughTokens(personaText))} Token（粗略估算，不计量不落库）
               {roughTokens(personaText) > ROUGH_TOKEN_WARN ? (
                 <span className="form-error" data-testid="p07-token-warn">
                   人设偏长：建议把细节移到世界书按触发注入，更省 Token
@@ -833,9 +818,17 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
               <div data-testid="p07-worldbook">
                 <p className="hint-line">对话里出现触发词时，这条设定才注入，平时不占 Token。单个触发词最多 20 字，条目内容最多 500 字。</p>
                 {lorebook.length === 0 ? (
-                  <div className="state-card" data-testid="p07-worldbook-empty">
-                    <p>还没有世界书条目</p>
-                    <p className="state-card__hint">把不常提到的设定放这里，触发时才注入，更省 Token。</p>
+                  <div className="worldbook-empty" data-testid="p07-worldbook-empty">
+                    <p className="worldbook-empty__title">还没有世界书条目</p>
+                    <p className="worldbook-empty__hint">把不常提到的设定放这里，触发时才注入，更省 Token。</p>
+                    <button
+                      type="button"
+                      className="worldbook-add"
+                      onClick={() => setLorebook((list) => [...list, { id: null, title: "", keywords: [], content: "", enabled: true, constant: false }])}
+                      data-testid="p07-wb-add"
+                    >
+                      <Icon name="plus" size={16} /> 添加条目
+                    </button>
                   </div>
                 ) : null}
                 {lorebook.map((e, i) => (
@@ -894,14 +887,16 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                     </div>
                   </div>
                 ))}
-                <button
-                  type="button"
-                  className="ghost-button"
-                  onClick={() => setLorebook((list) => [...list, { id: null, title: "", keywords: [], content: "", enabled: true, constant: false }])}
-                  data-testid="p07-wb-add"
-                >
-                  + 添加条目
-                </button>
+                {lorebook.length > 0 ? (
+                  <button
+                    type="button"
+                    className="worldbook-add worldbook-add--block"
+                    onClick={() => setLorebook((list) => [...list, { id: null, title: "", keywords: [], content: "", enabled: true, constant: false }])}
+                    data-testid="p07-wb-add"
+                  >
+                    <Icon name="plus" size={16} /> 添加条目
+                  </button>
+                ) : null}
               </div>
             ) : null}
 
@@ -944,8 +939,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
               <div data-testid="p07-params">
                 <p className="hint-line">
                   这些拉条只影响这位朋友怎么说话、每轮花多少 Token。不懂就别动，推荐值就是稳妥值；调乱了点「恢复推荐值」。
-                  未单独设置时按推荐值显示，拖动后才单独保存。
-                  「携带对话轮数」后端暂无对应字段，这里不放假拉条，避免改了不生效。
+                  未单独设置时按推荐值显示，拖动后才单独保存；单轮上限留空为不限。
                 </p>
                 {SAMPLING_SLIDERS.map(({ key, label, min, max, step, rec, ends, help }) => {
                   const value = draft.persona.sampling?.[key] ?? rec;
@@ -982,33 +976,45 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                 })}
                 <div className="field" data-testid="p07-slider-maxReplyTokens">
                   <span className="field__label">
-                    单轮最大输出 Token：{draft.persona.sampling?.maxReplyTokens ?? 1024}
-                    {(draft.persona.sampling?.maxReplyTokens ?? 1024) === 1024 ? "（推荐）" : "（推荐 1024）"}
+                    单轮最大输出 Token：{draft.persona.sampling?.maxReplyTokens != null ? formatTokens(draft.persona.sampling.maxReplyTokens) : "不限"}
+                    {draft.persona.sampling?.maxReplyTokens === 1024 ? "（推荐）" : "（推荐 1K，留空不限）"}
                   </span>
                   <input
                     className="field__input"
-                    type="range"
-                    min={128}
-                    max={4096}
-                    step={128}
-                    value={draft.persona.sampling?.maxReplyTokens ?? 1024}
-                    aria-label="单轮最大输出 Token"
-                    aria-valuetext={`${draft.persona.sampling?.maxReplyTokens ?? 1024}${(draft.persona.sampling?.maxReplyTokens ?? 1024) === 1024 ? "，推荐值" : "，推荐 1024"}`}
-                    onChange={(e) => setSampling({ maxReplyTokens: Number(e.target.value) })}
+                    type="number"
+                    inputMode="numeric"
+                    min={1}
+                    placeholder="留空为不限（推荐 1024）"
+                    value={draft.persona.sampling?.maxReplyTokens ?? ""}
+                    aria-label="单轮最大输出 Token（留空不限）"
+                    onChange={(e) => {
+                      const v = e.target.value.trim();
+                      setSampling({ maxReplyTokens: v === "" ? null : Math.max(1, Math.floor(Number(v)) || 1) });
+                    }}
                     data-testid="p07-max-reply"
                   />
-                  <span className="slider-ends"><span>← 短而省</span><span>能长篇 · 更贵 →</span></span>
                   <span className="hint-line">
-                    一条回复最多能写多长，这是上限、不是目标。调小更短更省 Token，但长话可能被截断；调大能写长篇，每轮也更贵。推荐 512–1024。
+                    一条回复最多能写多长，这是上限、不是目标，前端不设上限。调小更短更省 Token，但长话可能被截断；
+                    调大能写长篇，每轮也更贵；留空则不限（由模型自身上限决定）。推荐 512–1024。
                   </span>
-                  <button
-                    type="button"
-                    className="ghost-button ghost-button--sm"
-                    data-testid="p07-sampling-reset-maxReplyTokens"
-                    onClick={() => setSampling({ maxReplyTokens: 1024 })}
-                  >
-                    恢复推荐值 1024
-                  </button>
+                  <div className="field__row">
+                    <button
+                      type="button"
+                      className="ghost-button ghost-button--sm"
+                      data-testid="p07-sampling-reset-maxReplyTokens"
+                      onClick={() => setSampling({ maxReplyTokens: 1024 })}
+                    >
+                      恢复推荐值 1024
+                    </button>
+                    <button
+                      type="button"
+                      className="ghost-button ghost-button--sm"
+                      data-testid="p07-max-reply-unlimited"
+                      onClick={() => setSampling({ maxReplyTokens: null })}
+                    >
+                      不限
+                    </button>
+                  </div>
                 </div>
                 {/* M9⑪：采样「携带对话轮数」入库生效（一问一答=1 轮；决定发给模型的最近历史长度） */}
                 <div className="field" data-testid="p07-slider-carryTurns">
@@ -1070,6 +1076,18 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
         ) : null}
       </div>
 
+      {cropTarget ? (
+        <ImageCropper
+          file={cropTarget.file}
+          aspect={cropTarget.kind === "avatar" ? "square" : "wide"}
+          title={cropTarget.kind === "avatar" ? "裁剪头像" : "裁剪封面背景"}
+          onCancel={() => setCropTarget(null)}
+          onConfirm={(dataUrl) => {
+            setDraft((d) => ({ ...d, [cropTarget.kind]: dataUrl }));
+            setCropTarget(null);
+          }}
+        />
+      ) : null}
       {leaveDialog ? (
         <Sheet onClose={() => setLeaveDialog(null)} testId="p07-leave-dialog" closeOnMask={false} title={<>有未保存的修改</>}>
             <p className="hint-line">离开前要保存对这位朋友的修改吗？</p>

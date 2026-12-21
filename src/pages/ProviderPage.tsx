@@ -16,7 +16,7 @@ import {
   type TestResult,
 } from "../lib/api";
 import { goBack, navigate, type TabKey } from "../lib/router";
-import { clampNumStr } from "../lib/num";
+import { clampNumStr, formatTokens } from "../lib/num";
 import { displayName } from "../lib/display";
 
 type LoadState = "loading" | "ready" | "error";
@@ -120,6 +120,9 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
   const [keyVisible, setKeyVisible] = useState(false);
   const [budget, setBudget] = useState({ ...DEFAULT_BUDGET });
   const [budgetSaved, setBudgetSaved] = useState(false);
+  const [fetchedModels, setFetchedModels] = useState<string[]>([]);
+  const [fetchingModels, setFetchingModels] = useState(false);
+  const [toast, setToast] = useState<string | null>(null);
 
   const reload = useCallback(async () => {
     setState("loading");
@@ -152,6 +155,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
 
   const startAdd = () => {
     setProbe(null);
+    setFetchedModels([]);
     setSaveError(null);
     setDraftPicking(true);
     setDraft(emptyDraft());
@@ -161,12 +165,14 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
     setDraft(draftFromPreset(p));
     setDraftPicking(false);
     setProbe(null);
+    setFetchedModels([]);
     setSaveError(null);
     setKeyVisible(false); // 审计⑫：Key 显隐状态不跨 draft 残留
   };
 
   const startEdit = (p: ProviderView) => {
     setProbe(null);
+    setFetchedModels([]);
     setSaveError(null);
     setDraftPicking(false);
     setDraft(draftFromProvider(p));
@@ -214,6 +220,36 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
       });
     } finally {
       setProbing(false);
+    }
+  };
+
+  /** 「更新可用模型」：调后端 provider_fetch_models 拉模型 id 列表填充下拉；
+   *  已保存且未重填 Key 时只传 providerId（后端用密钥库 Key），否则传 baseUrl+Key。 */
+  const fetchModels = async () => {
+    if (!draft || fetchingModels) return;
+    if (!draft.baseUrl.trim()) {
+      setToast("先填写接口地址 baseUrl，再更新可用模型");
+      return;
+    }
+    setFetchingModels(true);
+    try {
+      const ids = await api.providerFetchModels({
+        providerId: draft.id && !draft.apiKey ? draft.id : null,
+        baseUrl: draft.baseUrl.trim(),
+        apiKey: draft.apiKey || null,
+        allowPrivateHttp: draft.allowPrivateHttp,
+      });
+      if (ids.length === 0) {
+        setToast("服务商没有返回可用模型，可手动填写模型名");
+        return;
+      }
+      setFetchedModels(ids);
+      setDraft((d) => (d && !d.model ? { ...d, model: ids[0] } : d));
+      setToast(`已更新 ${ids.length} 个可用模型，点模型框下拉选择`);
+    } catch (e) {
+      setToast(`更新可用模型失败：${String(e)}`);
+    } finally {
+      setFetchingModels(false);
     }
   };
 
@@ -284,8 +320,8 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
   const saveBudget = async () => {
     // 保存前统一钳制（手输越界/空值不落库）；计数只认接口 usage，这里只是阈值。
     const next = {
-      maxOutputTokens: clampNumStr(budget.maxOutputTokens, 1, 100000) || DEFAULT_BUDGET.maxOutputTokens,
-      dailyWarnTokens: clampNumStr(budget.dailyWarnTokens, 1, 10000000) || DEFAULT_BUDGET.dailyWarnTokens,
+      maxOutputTokens: clampNumStr(budget.maxOutputTokens, 1, Number.MAX_SAFE_INTEGER) || DEFAULT_BUDGET.maxOutputTokens,
+      dailyWarnTokens: clampNumStr(budget.dailyWarnTokens, 1, Number.MAX_SAFE_INTEGER) || DEFAULT_BUDGET.dailyWarnTokens,
       compressPct: clampNumStr(budget.compressPct, 50, 95) || DEFAULT_BUDGET.compressPct,
       summaryMode: budget.summaryMode === "llm" ? "llm" : "local",
     };
@@ -308,8 +344,9 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
   const modelOptions = useMemo(() => {
     const base = presetById(draft?.presetId ?? "")?.models ?? [];
     const probed = probe?.ok ? probe.models.map((m) => m.id) : [];
-    return Array.from(new Set([...probed, ...base].filter(Boolean)));
-  }, [draft?.presetId, probe]);
+    // 拉取到的可用模型优先，其次测试连接结果，最后预设列表
+    return Array.from(new Set([...fetchedModels, ...probed, ...base].filter(Boolean)));
+  }, [draft?.presetId, probe, fetchedModels]);
 
   return (
     <section className="secondary-page" data-testid="secondary-P12" data-page-id="P12" aria-label="模型服务">
@@ -401,35 +438,33 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
             <h2 className="section-title">Token 预算</h2>
             <p className="hint-line">不懂就别动，推荐值就是稳妥值；调乱了点下面「恢复推荐值」，再保存。计数只来自接口返回的真实 usage，不做本地估算；每日阈值只提醒、不停聊，也不是月度硬上限。</p>
             <label className="field">
-              <span className="field__label">单轮回复上限（Token，推荐 {DEFAULT_BUDGET.maxOutputTokens}）</span>
+              <span className="field__label">单轮回复上限（Token，推荐 {formatTokens(Number(DEFAULT_BUDGET.maxOutputTokens))}，前端不设上限）</span>
               <input
                 className="field__input"
                 type="number"
                 inputMode="numeric"
                 min={1}
-                max={100000}
                 value={budget.maxOutputTokens}
                 onChange={(e) => { setBudgetSaved(false); setBudget({ ...budget, maxOutputTokens: e.target.value }); }}
                 onBlur={(e) => {
-                  const v = clampNumStr(e.target.value, 1, 100000);
+                  const v = clampNumStr(e.target.value, 1, Number.MAX_SAFE_INTEGER);
                   if (v !== e.target.value) setBudget({ ...budget, maxOutputTokens: v });
                 }}
                 data-testid="p12-budget-max-output"
               />
-              <span className="hint-line">一条回复最多写多长，这是上限不是目标。调小更省 Token 但可能截断长话；调大能写长篇、每轮更贵。推荐 512–1024。</span>
+              <span className="hint-line">一条回复最多写多长，这是上限不是目标，前端不设上限。调小更省 Token 但可能截断长话；调大能写长篇、每轮更贵。推荐 512–1024。</span>
             </label>
             <label className="field">
-              <span className="field__label">每日用量提醒阈值（Token，推荐 {DEFAULT_BUDGET.dailyWarnTokens}）</span>
+              <span className="field__label">每日用量提醒阈值（Token，推荐 {formatTokens(Number(DEFAULT_BUDGET.dailyWarnTokens))}）</span>
               <input
                 className="field__input"
                 type="number"
                 inputMode="numeric"
                 min={1}
-                max={10000000}
                 value={budget.dailyWarnTokens}
                 onChange={(e) => setBudget({ ...budget, dailyWarnTokens: e.target.value })}
                 onBlur={(e) => {
-                  const v = clampNumStr(e.target.value, 1, 10000000);
+                  const v = clampNumStr(e.target.value, 1, Number.MAX_SAFE_INTEGER);
                   if (v !== e.target.value) setBudget({ ...budget, dailyWarnTokens: v });
                 }}
                 data-testid="p12-budget-daily-warn"
@@ -460,7 +495,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
               data-testid="p12-budget-reset-rec"
               onClick={() => setBudget({ ...DEFAULT_BUDGET })}
             >
-              恢复推荐值（上限 {DEFAULT_BUDGET.maxOutputTokens} / 每日提醒 {DEFAULT_BUDGET.dailyWarnTokens} / 压缩 {DEFAULT_BUDGET.compressPct}%）
+              恢复推荐值（上限 {formatTokens(Number(DEFAULT_BUDGET.maxOutputTokens))} / 每日提醒 {formatTokens(Number(DEFAULT_BUDGET.dailyWarnTokens))} / 压缩 {DEFAULT_BUDGET.compressPct}%）
             </button>
 
             <h2 className="section-title">摘要方式（滚动摘要）</h2>
@@ -612,7 +647,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
               </label>
             ) : null}
 
-            <label className="field">
+            <div className="field">
               <span className="field__label">模型（可下拉选择或手动输入）</span>
               <input
                 className="field__input"
@@ -640,7 +675,21 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
                   <option key={m} value={m} />
                 ))}
               </datalist>
-            </label>
+              <button
+                type="button"
+                className="ghost-button ghost-button--sm"
+                onClick={() => void fetchModels()}
+                disabled={fetchingModels}
+                data-testid="p12-fetch-models"
+              >
+                {fetchingModels ? "更新中…" : "更新可用模型"}
+              </button>
+              {fetchedModels.length > 0 ? (
+                <span className="hint-line" data-testid="p12-fetched-count">
+                  已拉取 {fetchedModels.length} 个可用模型，点上方模型框下拉选择；也可继续手动输入。
+                </span>
+              ) : null}
+            </div>
             <label className="field">
               <span className="field__label">上下文窗口（服务商标注才自动填，未知请手动填写）</span>
               <input
@@ -693,6 +742,12 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
               ) : null}
             </div>
         </Sheet>
+      ) : null}
+
+      {toast ? (
+        <div className="toast" role="status" data-testid="p12-toast">
+          {toast}
+        </div>
       ) : null}
 
       {deleting ? (

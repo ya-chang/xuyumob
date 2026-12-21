@@ -774,7 +774,7 @@ pub fn token_budget_status(conn: &Connection, month_start_ms: i64) -> Result<Tok
     let (month_remaining, warn_80) = if monthly_budget > 0 {
         (
             (monthly_budget - month_used).max(0),
-            month_used * 10 >= monthly_budget * 8,
+            month_used.saturating_mul(10) >= monthly_budget.saturating_mul(8),
         )
     } else {
         (-1, false)

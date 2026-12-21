@@ -311,6 +311,23 @@ export const api = {
   providerModels: (id: string) => invoke<ModelInfo[]>("provider_models", { id }),
   providerProbe: (baseUrl: string, apiKey: string | null, allowPrivateHttp: boolean) =>
     invoke<TestResult>("provider_probe", { baseUrl, apiKey, allowPrivateHttp }),
+  /**
+   * 「更新可用模型」：后端命令 provider_fetch_models（与后端路约定）。
+   * 入参沿用现有 provider 命令结构：已保存服务商传 providerId（后端用密钥库
+   * 里的 Key），新建/改了 Key 时传 baseUrl + apiKey 明文（仅本次调用、不落库）；
+   * allowPrivateHttp 与 provider_probe 同口径。返回模型 id 列表（string[]）；
+   * 前端同时兼容 ModelInfo[] 形态，统一归一为 id 数组。
+   */
+  providerFetchModels: async (args: {
+    providerId: string | null;
+    baseUrl: string;
+    apiKey: string | null;
+    allowPrivateHttp: boolean;
+  }): Promise<string[]> => {
+    const raw = await invoke<Array<string | ModelInfo>>("provider_fetch_models", { id: args.providerId, baseUrl: args.baseUrl, apiKey: args.apiKey, allowPrivateHttp: args.allowPrivateHttp });
+    const ids = (raw ?? []).map((m) => (typeof m === "string" ? m : m?.id)).filter(Boolean) as string[];
+    return Array.from(new Set(ids));
+  },
   friendBindModel: (friendId: string, bindingJson: string | null) =>
     invoke<void>("friend_bind_model", { friendId, bindingJson }),
   friendsUnbound: () => invoke<FriendBrief[]>("friends_unbound"),
@@ -517,7 +534,6 @@ export const SETTING_KEYS = {
   showTokenUsage: "chat.show_token_usage",
   showThinking: "chat.show_thinking",
   // P14（M3）
-  showContextBar: "chat.show_context_bar",
   enterSend: "chat.enter_send",
   splitPace: "chat.split_pace", // fast | normal | slow
   humanizer: "chat.humanizer", // P1-34：人味改写显式开关，1=开，默认 0 不改写正文
@@ -528,7 +544,7 @@ export const SETTING_KEYS = {
   ttsRate: "tts.rate", // 0.5-2.0
   lockEnabled: "lock.enabled",
   lockTiming: "lock.timing", // cold | background
-  language: "app.language", // system | zh-CN
+  momentsCover: "moments.cover", // 动态页封面背景 data URL（本地裁剪后，settings 表持久化）
 } as const;
 
 export const DEFAULT_BUDGET = {

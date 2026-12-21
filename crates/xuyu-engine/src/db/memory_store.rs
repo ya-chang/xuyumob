@@ -47,7 +47,7 @@ impl SqliteMemoryStore {
     }
 
     fn load_session_inner(&self, friend_id: &str) -> Result<SessionMemory> {
-        let db = self.db.lock().expect("db mutex poisoned");
+        let db = self.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let conn = db.conn();
         let mut sess = SessionMemory::default();
 
@@ -157,7 +157,7 @@ impl SqliteMemoryStore {
     }
 
     fn save_session_inner(&self, friend_id: &str, sess: &SessionMemory) -> Result<()> {
-        let mut db = self.db.lock().expect("db mutex poisoned");
+        let mut db = self.db.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
         let now = now_ms();
         db.with_transaction(|tx| {
             // M5 修复轮 P1-17：增量同步——旧实现每轮 DELETE 全表重插全部条目（写放大，

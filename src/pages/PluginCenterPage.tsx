@@ -434,7 +434,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                   const updatable = !!remote && compareSemver(remote.version, p.version) > 0;
                   return (
                     <div className="provider-row" key={p.id} data-testid={`p11-installed-${p.id}`}>
-                      <Icon name={(p.kind === "theme" ? "palette" : p.kind === "prompt" ? "message-square" : "smile") as never} size={20} />
+                      <Icon name={(p.kind === "theme" ? "palette" : p.kind === "prompt" ? "message-square" : "smile")} size={20} />
                       <span className="provider-row__text">
                         <span className="provider-row__name">
                           {p.name}
@@ -538,7 +538,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                       setDetailKind("market");
                     }}
                   >
-                    <Icon name={(m.kind === "theme" ? "palette" : m.kind === "prompt" ? "message-square" : "smile") as never} size={20} />
+                    <Icon name={(m.kind === "theme" ? "palette" : m.kind === "prompt" ? "message-square" : "smile")} size={20} />
                     <span className="provider-row__text">
                       <span className="provider-row__name">
                         {m.icon ?? m.name.slice(0, 1)} {m.name}

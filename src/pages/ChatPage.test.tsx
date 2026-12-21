@@ -427,7 +427,7 @@ describe("定版收口：上限/阈值/面板/抽屉/语音/自己头像", () =>
     expect(screen.getByTestId("chat-char-count").textContent).toContain("2000 / 2000");
   });
 
-  it("表情面板两段切换+底部临时芯片行；表情包空态去插件中心", async () => {
+  it("表情面板两段切换+底部临时芯片行；表情包区含内置包点选发送", async () => {
     render(<ChatPage parentTab="messages" friendId="f1" />);
     await screen.findByTestId("chat-input");
     fireEvent.click(screen.getByTestId("chat-emoji"));
@@ -435,8 +435,23 @@ describe("定版收口：上限/阈值/面板/抽屉/语音/自己头像", () =>
     expect(screen.getByTestId("emoji-tab-packs")).toBeTruthy();
     expect(screen.getByTestId("chat-prompt-chips").textContent).toContain("临时提示词 · 仅本次");
     fireEvent.click(screen.getByTestId("emoji-tab-packs"));
-    expect(await screen.findByTestId("emoji-packs-empty")).toBeTruthy();
+    // 内置表情包（60 个 GIF）常驻表情包区，插件包为空时仅底部提示
+    const builtin = await screen.findByTestId("emoji-pack-builtin");
+    expect(builtin.querySelectorAll("button").length).toBe(60);
+    expect(screen.getByTestId("emoji-packs-plugins-empty")).toBeTruthy();
     expect(screen.getByTestId("emoji-packs-go-plugins")).toBeTruthy();
+    // 点选内置表情走 sendEmoji（表情消息），不写入文本输入框
+    const fetchMock = vi.fn().mockResolvedValue({
+      ok: true,
+      blob: () => Promise.resolve(new Blob(["gif"], { type: "image/gif" })),
+    });
+    vi.stubGlobal("fetch", fetchMock);
+    fireEvent.click(builtin.querySelector("button") as HTMLElement);
+    await waitFor(() => expect(pluginApiMock.sendEmoji).toHaveBeenCalled());
+    const [, dataUrl] = pluginApiMock.sendEmoji.mock.calls.at(-1) as [string, string];
+    expect(dataUrl.startsWith("data:image/gif")).toBe(true);
+    expect((screen.getByTestId("chat-input") as HTMLTextAreaElement).value).toBe("");
+    vi.unstubAllGlobals();
   });
 
   it("附件九宫格：未开放项禁用，语音无识别能力诚实提示", async () => {
@@ -460,13 +475,13 @@ describe("定版收口：上限/阈值/面板/抽屉/语音/自己头像", () =>
     render(<ChatPage parentTab="messages" friendId="f1" />);
     fireEvent.click(await screen.findByTestId("msg-usage-a1"));
     const detail = await screen.findByTestId("turn-usage-detail");
-    expect(detail.textContent).toContain("12480");
+    expect(detail.textContent).toContain("12.5K");
     expect(detail.textContent).toContain("其中思考：服务商未单独返回");
     fireEvent.click(screen.getByText("关闭"));
     fireEvent.click(screen.getByTestId("chat-context-bar"));
     const ctx = await screen.findByTestId("usage-detail");
-    await waitFor(() => expect(ctx.textContent).toContain("人设与世界设定：300 Token"));
-    expect(ctx.textContent).toContain("记忆注入（上限 600");
+    await waitFor(() => expect(ctx.textContent).toContain("人设与世界设定（估算）：300 Token"));
+    expect(ctx.textContent).toContain("记忆注入（估算，上限 600");
   });
 
   it("聊天设置含记忆/提示词包/查找/重新生成/清空；记忆抽屉诚实标注后端缺口", async () => {

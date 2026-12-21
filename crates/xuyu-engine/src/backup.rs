@@ -876,7 +876,7 @@ pub fn auto_backup(
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
     let now = crate::time::now_ms();
-    let interval_ms = interval_days.max(0) * 86_400_000;
+    let interval_ms = interval_days.max(0).saturating_mul(86_400_000);
     if now - last_at < interval_ms {
         return Ok(None);
     }
@@ -1165,7 +1165,6 @@ pub fn friend_pack_estimate(
         }
     }
     // 动态图片随「他的动态」进包
-    let mut image_files = 0usize;
     if sections.moments {
         if let Ok(rows) = dump_rows_for_friend(conn, "moments", friend_id) {
             for row in &rows {
@@ -1174,7 +1173,6 @@ pub fn friend_pack_estimate(
                         for name in names {
                             let p = data_dir.join("moments").join(&name);
                             if let Ok(md) = std::fs::metadata(&p) {
-                                image_files += 1;
                                 size += md.len() as usize;
                             }
                         }
@@ -1198,9 +1196,9 @@ pub fn export_friend_pack(
     json_only: bool,
 ) -> Result<(Vec<u8>, String), EngineError> {
     let friend_name = friend_of(conn, friend_id)?;
+    let mut image_files = 0usize;
     let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    let mut image_files = 0usize;
     for table in friend_pack_tables(sections) {
         let rows = dump_rows_for_friend(conn, table, friend_id)?;
         if table == "moments" {

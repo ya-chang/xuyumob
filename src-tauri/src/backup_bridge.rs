@@ -49,7 +49,7 @@ fn dir_size(path: &std::path::Path) -> u64 {
 /// 数据概览（朋友/消息/动态数、总占用、上次备份时间）。
 #[tauri::command]
 pub fn backup_stats(state: State<'_, AppState>) -> Result<BackupStats, String> {
-    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let db = crate::state::lock_recover(&state.db);
     let conn = db.conn();
     let count = |sql: &str| -> i64 {
         conn.query_row(sql, [], |r| r.get(0)).unwrap_or(0)
@@ -91,7 +91,7 @@ pub fn backup_export(
     plugins: bool,
     password: Option<String>,
 ) -> Result<BackupExportResult, String> {
-    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let db = crate::state::lock_recover(&state.db);
     let sections = BackupSections {
         friends,
         messages,
@@ -152,7 +152,7 @@ pub fn backup_import(
     } else {
         ImportMode::Merge
     };
-    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let db = crate::state::lock_recover(&state.db);
     let report = backup::import_backup_with_password(
         db.conn(),
         &state.data_dir,
@@ -175,7 +175,7 @@ pub fn backup_auto_run(
     max_copies: i64,
     interval_days: i64,
 ) -> Result<Option<String>, String> {
-    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let db = crate::state::lock_recover(&state.db);
     backup::auto_backup(
         db.conn(),
         &state.data_dir,
@@ -235,7 +235,7 @@ pub fn backup_rollback(state: State<'_, AppState>, snapshot_name: String) -> Res
     }
     let path = state.data_dir.join("snapshots").join(&snapshot_name);
     let bytes = std::fs::read(&path).map_err(|e| format!("快照读取失败: {e}"))?;
-    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let db = crate::state::lock_recover(&state.db);
     let report = backup::import_backup(
         db.conn(),
         &state.data_dir,

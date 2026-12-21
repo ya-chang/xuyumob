@@ -91,7 +91,7 @@ pub fn desktop_import(state: State<'_, AppState>, b64: String, mode: String) -> 
     } else {
         xuyu_engine::backup::ImportMode::Merge
     };
-    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let db = crate::state::lock_recover(&state.db);
     let report = desktop::import_desktop(
         db.conn(),
         &state.data_dir,
@@ -109,7 +109,7 @@ pub fn desktop_import(state: State<'_, AppState>, b64: String, mode: String) -> 
 /// 导出为桌面版格式（zip；models.yaml 不含 apiKey）。
 #[tauri::command]
 pub fn desktop_export(state: State<'_, AppState>) -> Result<DesktopExportResult, String> {
-    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let db = crate::state::lock_recover(&state.db);
     let bytes = desktop::export_desktop(db.conn(), &state.data_dir, env!("CARGO_PKG_VERSION"))
         .map_err(|e| e.to_string())?;
     let name = format!("xuyu-desktop-{}.zip", xuyu_engine::time::now_ms());

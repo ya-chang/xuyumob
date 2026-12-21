@@ -73,8 +73,8 @@ pub struct SendParams {
     pub base_url: Option<String>,
     pub quote_content: Option<String>,
     pub user_name: Option<String>,
-    /// token.budget.max_output_tokens（P12 设置，默认 1024）。
-    pub max_tokens: u64,
+    /// 单轮回复上限：None = 未设/不限制，请求体不传 max_tokens；Some(n) 原样传，不钳制。
+    pub max_tokens: Option<u64>,
     /// V4：chat.summary_mode（local | llm）。
     pub summary_mode: String,
     /// M5 修复轮 P1-34：人味改写（错别字/删句/换 emoji）显式开关，默认 false=不改写正文。
@@ -119,7 +119,7 @@ impl SendParams {
         let max_tokens = params
             .get("maxTokens")
             .and_then(Value::as_u64)
-            .unwrap_or(1024);
+            .filter(|n| *n > 0);
         let summary_mode = optional_string(params, "summaryMode").unwrap_or_else(|| "local".to_string());
         let sampling_overrides = params.get("sampling").and_then(|value| {
             let f = |key: &str| value.get(key).and_then(Value::as_f64);
@@ -624,7 +624,7 @@ fn build_messages(&self, params: &SendParams, system_prompt: &str) -> Vec<Value>
         );
         let mut request = request_base.clone();
         request.messages = vec![json!({ "role": "user", "content": prompt })];
-        request.max_tokens = 256;
+        request.max_tokens = Some(256);
         request.sampling = sampling::SamplingParams {
             temperature: 0.3,
             top_p: 0.9,
@@ -956,7 +956,7 @@ mod tests {
             base_url: Some("http://127.0.0.1:9".to_string()),
             quote_content: None,
             user_name: None,
-            max_tokens: 1024,
+            max_tokens: None,
             summary_mode: "local".to_string(),
         humanize: false,
             sampling_overrides: None,
@@ -1070,7 +1070,7 @@ mod tests {
         assert_eq!(params.message_id, "msg-1");
         assert_eq!(params.content, "你好");
         assert_eq!(params.provider.as_deref(), Some("deepseek"));
-        assert_eq!(params.max_tokens, 2048);
+        assert_eq!(params.max_tokens, Some(2048));
         assert_eq!(params.summary_mode, "llm");
     }
 
@@ -1116,7 +1116,7 @@ mod tests {
             provider: "mock".to_string(),
             model: "mock".to_string(),
             temperature: 0.7,
-            max_tokens: 16,
+            max_tokens: Some(16),
             api_key: None,
             base_url: Some("http://127.0.0.1:9".to_string()),
             sampling: sampling::SamplingParams {

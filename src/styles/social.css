@@ -2631,3 +2631,42 @@
 .switch-row { min-height: var(--row-h-sm); }
 .sheet__hint { font-size: var(--fs-sub); color: var(--ink-2); }
 .segmented__item { height: 36px; min-height: 36px; }
+
+/* —— 图片裁剪（素材路）：Sheet 内拖动/缩放，蓝灰确认键，触控 ≥44px —— */
+.cropper { display: flex; flex-direction: column; gap: var(--sp-3); }
+.cropper__hint { margin: 0; font-size: var(--fs-sub); color: var(--ink-2); }
+.cropper__stage {
+  position: relative; width: 100%; overflow: hidden; border-radius: var(--r-lg);
+  background: var(--surface-2); touch-action: none; cursor: grab; user-select: none;
+  -webkit-user-select: none;
+}
+.cropper__stage:active { cursor: grabbing; }
+.cropper__stage--square { width: min(100%, 52vh); margin-inline: auto; }
+.cropper__img { position: absolute; left: 0; top: 0; max-width: none; pointer-events: none; }
+.cropper__frame {
+  position: absolute; inset: 0; border: 2px solid rgba(255, 255, 255, 0.85);
+  border-radius: inherit; box-shadow: inset 0 0 0 1px rgba(28, 30, 33, 0.18);
+  pointer-events: none;
+}
+.cropper__zoom { display: flex; align-items: center; gap: var(--sp-2); min-height: 44px; font-size: var(--fs-sub); color: var(--ink-2); }
+.cropper__zoom input[type="range"] { flex: 1; min-height: 44px; accent-color: var(--accent); }
+.cropper__reset { display: inline-flex; align-items: center; gap: 4px; min-height: 44px; }
+.cropper__actions { display: flex; gap: var(--sp-3); }
+.cropper__actions > button {
+  flex: 1; display: inline-flex; align-items: center; justify-content: center;
+  gap: var(--sp-2); min-height: 48px;
+}
+/* 动态封面换图入口：左下小胶囊，不遮名字/头像 */
+.moments-cover__actions {
+  position: absolute; left: var(--page-x); bottom: var(--sp-3); z-index: 2;
+  display: flex; gap: var(--sp-2);
+}
+.moments-cover__action {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 36px;
+  padding: 0 12px; border: none; border-radius: var(--r-pill);
+  background: rgba(28, 30, 33, 0.42); color: #fff; font-size: var(--fs-sub);
+  backdrop-filter: blur(6px); -webkit-backdrop-filter: blur(6px);
+}
+.moments-cover__action:active { background: rgba(28, 30, 33, 0.58); }
+/* 表情包区底部插件提示（内置包之下，不再整区空态） */
+.chat-panel-empty--inline { padding: var(--sp-3) 0 var(--sp-2); text-align: center; }

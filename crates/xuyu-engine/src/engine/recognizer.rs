@@ -184,7 +184,7 @@ fn empathy_for(label: &str) -> &'static [&'static str] {
         .iter()
         .find(|(key, _)| *key == label)
         .map(|(_, lines)| *lines)
-        .unwrap_or_else(|| EMPATHY.last().unwrap().1)
+        .unwrap_or_else(|| EMPATHY.last().map(|e| e.1).unwrap_or(&[]))
 }
 
 fn suggestion_for(label: &str) -> Option<&'static str> {

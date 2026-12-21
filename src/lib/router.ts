@@ -12,7 +12,7 @@ export interface TabDef {
 export const TABS: readonly TabDef[] = [
   { key: "messages", path: "/messages", label: "消息", icon: "message-circle" },
   { key: "contacts", path: "/contacts", label: "通讯录", icon: "users" },
-  { key: "moments", path: "/moments", label: "动态", icon: "image" },
+  { key: "moments", path: "/moments", label: "动态", icon: "aperture" },
   { key: "me", path: "/me", label: "我的", icon: "user" },
 ] as const;
 

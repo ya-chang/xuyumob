@@ -17,7 +17,7 @@ fn with_db<T>(
     state: &State<'_, AppState>,
     f: impl FnOnce(&rusqlite::Connection) -> xuyu_engine::error::Result<T>,
 ) -> Result<T, String> {
-    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let db = crate::state::lock_recover(&state.db);
     f(db.conn()).map_err(|e| e.to_string())
 }
 
@@ -70,7 +70,7 @@ pub fn memory_entries(
 
 #[tauri::command]
 pub fn context_usage(state: State<'_, AppState>, friend_id: String) -> Result<ContextUsageView, String> {
-    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let db = crate::state::lock_recover(&state.db);
     context_usage_view(&state, db.conn(), &friend_id).map_err(|e| e.to_string())
 }
 
@@ -277,7 +277,7 @@ pub fn message_send_attachment(
         other => return Err(format!("不支持的附件类型：{other}")),
     };
 
-    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let db = crate::state::lock_recover(&state.db);
     let conn = db.conn();
     let conv = ensure_conversation(conn, &friend_id).map_err(|e| e.to_string())?;
     let id = new_id();
@@ -318,7 +318,7 @@ pub fn friend_pack_estimate(
     friend_id: String,
     sections: xuyu_engine::backup::FriendPackSections,
 ) -> Result<FriendPackEstimate, String> {
-    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let db = crate::state::lock_recover(&state.db);
     let (size_bytes, counts) = xuyu_engine::backup::friend_pack_estimate(
         db.conn(),
         &state.data_dir,
@@ -350,7 +350,7 @@ pub fn friend_pack_export(
     let password = password.filter(|p| !p.trim().is_empty());
     let json_only = format.as_deref() == Some("json");
     let (bytes, file_name) = {
-        let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+        let db = crate::state::lock_recover(&state.db);
         xuyu_engine::backup::export_friend_pack(
             db.conn(),
             &state.data_dir,
@@ -397,7 +397,7 @@ pub fn friend_pack_import(
         .decode(b64.trim())
         .map_err(|e| format!("数据包解码失败: {e}"))?;
     let report = {
-        let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+        let db = crate::state::lock_recover(&state.db);
         xuyu_engine::backup::import_friend_pack(
             db.conn(),
             &state.data_dir,
@@ -428,7 +428,7 @@ mod tests {
         let temp = tempfile::tempdir().expect("tempdir");
         let state = crate::state::init_state(temp.path()).expect("init_state");
         let friend_id: String = {
-            let db = state.db.lock().expect("db");
+            let db = crate::state::lock_recover(&state.db);
             db.conn()
                 .query_row("SELECT id FROM friends LIMIT 1", [], |r| r.get(0))
                 .expect("seeded friend")
@@ -439,7 +439,7 @@ mod tests {
     #[test]
     fn m9_bridge_memory_pack_budget_smoke() {
         let (_temp, state, friend_id) = seeded_state();
-        let db = state.db.lock().expect("db");
+        let db = crate::state::lock_recover(&state.db);
         let conn = db.conn();
         // 记忆三层 + 锚点增删
         m9_ops::add_anchor(conn, &friend_id, "锚点内容").expect("anchor");
@@ -460,7 +460,7 @@ mod tests {
         let (_temp, state, friend_id) = seeded_state();
         let id;
         {
-            let db = state.db.lock().expect("db");
+            let db = crate::state::lock_recover(&state.db);
             let conn = db.conn();
             let conv = ensure_conversation(conn, &friend_id).expect("conv");
             id = new_id();
@@ -474,7 +474,7 @@ mod tests {
             )
             .expect("insert");
         }
-        let db = state.db.lock().expect("db");
+        let db = crate::state::lock_recover(&state.db);
         let rows =
             xuyu_engine::db::chat_ops::list_chat_messages(db.conn(), &friend_id, 10, None, None)
                 .expect("rows");

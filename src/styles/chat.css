@@ -838,7 +838,8 @@
   background: var(--surface-2);
 }
 
-/* 胶囊（Demo .pill）：圆角 28、min-height 56、1px line-2 边+柔影、padding 6/6/6/16 */
+/* 胶囊（定版 56px）：单行总高精确 56 = 上下 padding 5 + textarea 44 + 边框 2；
+   多行时 textarea 长高（max 110 内滚），图标贴底。圆角 28、纯白、1px line-2 边+柔影 */
 .chat-page .chat-pill {
   flex: 1;
   min-width: 0;
@@ -848,7 +849,7 @@
   border: 1px solid var(--line-2);
   box-shadow: 0 2px 14px rgba(28, 30, 33, 0.05);
   border-radius: 28px;
-  padding: 6px 6px 6px 16px;
+  padding: 5px 6px 5px 16px;
   min-height: 56px;
 }
 
@@ -862,7 +863,8 @@
   color: var(--ink);
   font-size: var(--fs-body);
   line-height: 1.45;
-  padding: 11px 0;
+  /* 单行 44 高：上下 padding 10 + 行高约 22，placeholder 垂直居中 */
+  padding: 10px 0;
   min-height: 44px;
   max-height: 110px;
   overflow-y: auto;

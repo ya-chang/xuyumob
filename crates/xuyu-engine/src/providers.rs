@@ -290,8 +290,10 @@ pub async fn probe_models(
     let body: serde_json::Value = serde_json::from_slice(&raw)
         .map_err(|e| api_err(ApiErrorKind::Unknown, format!("响应解析失败：{e}")))?;
 
-    let empty = Vec::new();
-    let list = body.get("data").and_then(|d| d.as_array()).unwrap_or(&empty);
+    let list = body
+        .get("data")
+        .and_then(|d| d.as_array())
+        .ok_or_else(|| api_err(ApiErrorKind::Unknown, "响应格式异常：缺少 data 模型数组（非 OpenAI 兼容 /models 响应）"))?;
     let mut models: Vec<ModelInfo> = Vec::with_capacity(list.len());
     for item in list {
         let id = match item.get("id").and_then(|x| x.as_str()) {
@@ -304,6 +306,7 @@ pub async fn probe_models(
         });
     }
     models.sort_by(|a, b| a.id.cmp(&b.id));
+    models.dedup_by(|a, b| a.id == b.id);
     Ok(ModelProbe {
         latency_ms,
         models,

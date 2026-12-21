@@ -342,7 +342,7 @@ fn to_ms(ts: i64) -> i64 {
     if ts.abs() > 1_000_000_000_000 {
         ts
     } else {
-        ts * 1000
+        ts.saturating_mul(1000)
     }
 }
 
@@ -352,27 +352,39 @@ fn parse_rfc3339_ms(s: &str) -> i64 {
     if s.len() < 19 {
         return crate::time::now_ms();
     }
-    let mut parts = s[0..10].split('-').filter_map(|x| x.parse::<i64>().ok());
+    // 导入文件的时间戳不可信：按字节切片前先验字符边界，含多字节字符不得 panic。
+    let Some(date_part) = s.get(0..10) else {
+        return crate::time::now_ms();
+    };
+    let mut parts = date_part.split('-').filter_map(|x| x.parse::<i64>().ok());
     let (Some(y), Some(m), Some(d)) = (parts.next(), parts.next(), parts.next()) else {
         return crate::time::now_ms();
     };
-    let mut tparts = s[11..19].split(':').filter_map(|x| x.parse::<i64>().ok());
+    let Some(time_part) = s.get(11..19) else {
+        return crate::time::now_ms();
+    };
+    let mut tparts = time_part.split(':').filter_map(|x| x.parse::<i64>().ok());
     let (Some(h), Some(mi), Some(sec)) = (tparts.next(), tparts.next(), tparts.next()) else {
         return crate::time::now_ms();
     };
     let mut offset_min = 0i64;
-    let tail = &s[19..];
+    let tail = s.get(19..).unwrap_or("");
     if let Some(rest) = tail.strip_prefix('Z') {
         let _ = rest;
     } else if tail.starts_with('+') || tail.starts_with('-') {
         let sign = if tail.starts_with('-') { -1 } else { 1 };
-        let nums: Vec<i64> = tail[1..].split(':').filter_map(|x| x.parse().ok()).collect();
+        let nums: Vec<i64> = tail[1..].split(':').filter_map(|x| x.parse().ok()).collect(); // tail[0] 为 ASCII +/-，边界安全
         if let Some(oh) = nums.first() {
             offset_min = sign * (oh * 60 + nums.get(1).copied().unwrap_or(0));
         }
     }
     let days = days_from_civil(y, m, d);
-    (days * 86_400 + h * 3600 + mi * 60 + sec - offset_min * 60) * 1000
+    days.saturating_mul(86_400)
+        .saturating_add(h.saturating_mul(3600))
+        .saturating_add(mi.saturating_mul(60))
+        .saturating_add(sec)
+        .saturating_sub(offset_min.saturating_mul(60))
+        .saturating_mul(1000)
 }
 
 /// Hinnant civil 历法换算（精确）。
@@ -1080,4 +1092,18 @@ pub fn export_desktop(
     ));
 
     Ok(backup::write_zip_deflated(&files))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::parse_rfc3339_ms;
+
+    #[test]
+    fn rfc3339_multibyte_input_does_not_panic() {
+        // 导入包时间戳含多字节字符：旧字节切片 s[0..10] 在字符边界 panic 闪退。
+        let _ = parse_rfc3339_ms("2026-12-2一T10:00:00Z");
+        let _ = parse_rfc3339_ms("絮语絮语絮语絮语絮语絮语");
+        assert_eq!(parse_rfc3339_ms("1970-01-01T00:00:00Z"), 0);
+        assert_eq!(parse_rfc3339_ms("1970-01-01T08:00:00+08:00"), 0);
+    }
 }

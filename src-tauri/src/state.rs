@@ -2,26 +2,57 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::AtomicBool;
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use tauri::async_runtime::JoinHandle;
 use xuyu_engine::db::Database;
 use xuyu_engine::engine::chat_engine::ChatEngine;
 use xuyu_engine::time::now_ms;
 
+
+/// 锁中毒恢复：持锁线程 panic 后 Mutex 中毒，旧代码 expect/map_err 会让之后
+/// 每次点按钮都 panic/报错（偶发闪退后连环闪退）。数据本身（SQLite 连接/任务表）
+/// 在中毒后仍可用，恢复 guard 继续服务；panic 本身由 panic hook 落日志定位。
+pub fn lock_recover<'a, T>(m: &'a Mutex<T>) -> MutexGuard<'a, T> {
+    m.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// panic 日志目录（init_state 时注入；hook 在此之前触发则只走默认输出）。
+static PANIC_LOG_DIR: OnceLock<PathBuf> = OnceLock::new();
+
+/// 安装 panic hook：把 panic 位置/信息脱敏后追加到 logs/app.log（与业务日志同文件，
+/// 前端 log_tail 可直接读到），再链回默认 hook。轻量：无新依赖、单次追加写。
+pub fn install_panic_hook() {
+    let default_hook = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        if let Some(dir) = PANIC_LOG_DIR.get() {
+            let loc = info
+                .location()
+                .map(|l| format!("{}:{}:{}", l.file(), l.line(), l.column()))
+                .unwrap_or_else(|| "unknown".to_string());
+            let msg = if let Some(s) = info.payload().downcast_ref::<&str>() {
+                s.to_string()
+            } else if let Some(s) = info.payload().downcast_ref::<String>() {
+                s.clone()
+            } else {
+                "non-string panic payload".to_string()
+            };
+            let thread = std::thread::current()
+                .name()
+                .unwrap_or("unnamed")
+                .to_string();
+            let _ = append_log(dir, "PANIC", &format!("thread={thread} at {loc}: {msg}"));
+        }
+        default_hook(info);
+    }));
+}
+
 /// 一条正在进行的生成任务（Rust 持有请求；切后台/切页不丢结果）。
 pub struct ChatJob {
     /// 引擎调用任务（可中止；中止后由外层任务落库已生成内容并标记 stopped）。
     pub inner: JoinHandle<()>,
     pub cancelled: Arc<AtomicBool>,
-    pub partial: Arc<Mutex<String>>,
-}
-
-impl ChatJob {
-    pub fn is_cancelled(&self) -> bool {
-        self.cancelled.load(Ordering::SeqCst)
-    }
 }
 
 /// 应用全局状态：数据目录、数据库句柄（Mutex 串行化写入）、聊天引擎与日志目录。
@@ -108,7 +139,7 @@ pub fn sanitize_log_message(message: &str) -> String {
             i += run;
             continue;
         }
-        let ch = rest.chars().next().unwrap();
+        let Some(ch) = rest.chars().next() else { break };
         out.push(ch);
         i += ch.len_utf8();
     }
@@ -201,6 +232,7 @@ pub fn init_state(data_dir: &Path) -> Result<AppState, String> {
     let db_path = data_dir.join("xuyu.db");
     let snapshot_dir = data_dir.join("snapshots");
     let log_dir = data_dir.join("logs");
+    let _ = PANIC_LOG_DIR.set(log_dir.clone());
 
     // M5 修复轮 P1-24：数据库损坏启动自愈——旧实现 open/migrate 失败即启动死（白屏）；
     // 现备份损坏文件（保留证据）后新建空库，recovery_note 供 UI 明示需从备份恢复。
@@ -230,7 +262,7 @@ pub fn init_state(data_dir: &Path) -> Result<AppState, String> {
 
     // P02 D7A：首次启动预置 1 位可删示例朋友（删除后不复活、升级不重复预置）。
     {
-        let db_guard = state.db.lock().expect("db mutex poisoned");
+        let db_guard = lock_recover(&state.db);
         let _ = xuyu_engine::db::social_ops::seed_example_friend_if_needed(db_guard.conn());
     }
 
@@ -318,7 +350,6 @@ mod tests {
         assert!(rotated <= MAX_LOG_ROTATED as usize, "轮转文件超过上限：{rotated}");
     }
 
-    #[test]
     /// M5 修复轮 P1-24：坏库启动自愈——旧实现 open 失败即启动死；现备份坏库+新建空库+明示。
     #[test]
     fn init_state_recovers_from_corrupt_db_and_keeps_evidence() {
@@ -350,6 +381,7 @@ mod tests {
         assert!(!ver.is_empty());
     }
 
+    #[test]
     fn init_state_creates_db_and_logs_never_contain_plaintext_key() {
         let dir = tempfile::tempdir().unwrap();
         let data_dir = dir.path().join("appdata");

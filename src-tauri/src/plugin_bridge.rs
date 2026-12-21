@@ -20,7 +20,7 @@ pub fn plugin_install(state: State<'_, AppState>, b64: String) -> Result<PluginM
         .map_err(|e| format!("插件包解码失败: {e}"))?;
     let root = root_of(&state);
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
-    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let db = crate::state::lock_recover(&state.db);
     xuyu_engine::plugin::install(db.conn(), &root, &bytes).map_err(|e| e.to_string())
 }
 
@@ -37,19 +37,19 @@ pub fn plugin_inspect(b64: String) -> Result<PluginManifest, String> {
 #[tauri::command]
 pub fn plugin_uninstall(state: State<'_, AppState>, id: String) -> Result<(), String> {
     let root = root_of(&state);
-    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let db = crate::state::lock_recover(&state.db);
     xuyu_engine::plugin::uninstall(db.conn(), &root, &id).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub fn plugin_list(state: State<'_, AppState>) -> Result<Vec<InstalledPlugin>, String> {
-    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let db = crate::state::lock_recover(&state.db);
     xuyu_engine::plugin::list_installed(db.conn(), &root_of(&state)).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub fn plugin_set_enabled(state: State<'_, AppState>, id: String, enabled: bool) -> Result<(), String> {
-    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let db = crate::state::lock_recover(&state.db);
     xuyu_engine::plugin::set_enabled(db.conn(), &id, enabled).map_err(|e| e.to_string())
 }
 
@@ -108,7 +108,7 @@ pub fn message_send_emoji(
     if !data_url.starts_with("data:image/") {
         return Err("表情内容必须是图片 data URL".to_string());
     }
-    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let db = crate::state::lock_recover(&state.db);
     let conn = db.conn();
     let conv = xuyu_engine::db::chat_ops::ensure_conversation(conn, &friend_id).map_err(|e| e.to_string())?;
     let id = xuyu_engine::time::new_id();

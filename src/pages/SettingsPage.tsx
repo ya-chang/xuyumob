@@ -5,7 +5,7 @@ import { Sheet } from "../components/Sheet";
 import { useEffect, useState } from "react";
 import type { ReactElement } from "react";
 import { FoldSection } from "../components/FoldSection";
-import { Icon } from "../components/Icon";
+import { Icon, type IconName } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
 import { SETTING_KEYS, api, appApi, playNotifySound } from "../lib/api";
 import { goBack, navigate, type TabKey } from "../lib/router";
@@ -89,7 +89,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
             ["/about", "info", "关于与检查更新", "版本、隐私与手动更新"],
           ].map(([path, icon, title, meta]) => (
             <button key={path} type="button" className="provider-row" onClick={() => navigate(path)}>
-              <Icon name={icon as never} size={20} />
+              <Icon name={icon as IconName} size={20} />
               <span className="provider-row__text">
                 <span className="provider-row__name">{title}</span>
                 <span className="provider-row__meta">{meta}</span>
@@ -105,7 +105,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
         <FoldSection title="聊天细节" testId="p14-fold-chat">
         <div className="detail-actions detail-actions--switches">
           <label className="switch-row" data-testid="p14-show-thinking">
-            <span>显示思考过程（默认开、折叠一行；关闭只隐藏展示）</span>
+            <span>显示思考过程<small>默认开、折叠一行；关闭只隐藏展示</small></span>
             <input
               type="checkbox"
               checked={toggle(SETTING_KEYS.showThinking, true)}
@@ -113,23 +113,15 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
             />
           </label>
           <label className="switch-row" data-testid="p14-show-usage">
-            <span>气泡下 Token 显示（每轮入 / 出 / 合计；默认关，服务商未返回时不显示）</span>
+            <span>气泡下 Token 显示<small>每轮入 / 出 / 合计；默认关，服务商未返回时不显示</small></span>
             <input
               type="checkbox"
               checked={toggle(SETTING_KEYS.showTokenUsage, false)}
               onChange={(e) => set(SETTING_KEYS.showTokenUsage, e.target.checked ? "1" : "0")}
             />
           </label>
-          <label className="switch-row" data-testid="p14-show-ctxbar">
-            <span>上下文占用条（输入框上方，默认关）</span>
-            <input
-              type="checkbox"
-              checked={toggle(SETTING_KEYS.showContextBar, false)}
-              onChange={(e) => set(SETTING_KEYS.showContextBar, e.target.checked ? "1" : "0")}
-            />
-          </label>
           <label className="switch-row" data-testid="p14-enter-send">
-            <span>回车发送（关闭则回车换行）</span>
+            <span>回车发送<small>关闭则回车换行</small></span>
             <input
               type="checkbox"
               checked={toggle(SETTING_KEYS.enterSend, true)}
@@ -137,7 +129,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
             />
           </label>
           <label className="switch-row" data-testid="p14-humanizer">
-            <span>人味改写（默认关闭，不改动回复正文）</span>
+            <span>人味改写<small>默认关闭；开启后对回复做口语化改写</small></span>
             <input
               type="checkbox"
               checked={toggle(SETTING_KEYS.humanizer, false)}
@@ -173,7 +165,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
         <FoldSection title="通知" testId="p14-fold-notify">
         <div className="detail-actions detail-actions--switches">
           <label className="switch-row" data-testid="p14-notify">
-            <span>新消息提示音（App 内播放；系统通知栏推送受系统权限约束）</span>
+            <span>新消息提示<small>App 内播放提示音；系统通知栏推送受系统权限约束</small></span>
             <input
               type="checkbox"
               checked={toggle(SETTING_KEYS.notifyEnabled, true)}
@@ -269,7 +261,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
           <span className="form-label">{Number(values[SETTING_KEYS.ttsRate] || 1) * 100}%</span>
         </label>
         <p className="placeholder-note" data-testid="p14-tts-note">
-          音色跟随系统 TTS 设置；暂不支持语音输入。
+          音色跟随系统 TTS 设置；语音输入在聊天页麦克风按钮。
         </p>
 
         </FoldSection>
@@ -277,7 +269,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
         <FoldSection title="应用锁" testId="p14-fold-lock">
         <div className="detail-actions detail-actions--switches">
           <label className="switch-row" data-testid="p14-lock">
-            <span>应用锁（使用系统指纹 / PIN 验证，不自设密码）</span>
+            <span>应用锁<small>使用系统指纹 / PIN 验证，不自设密码</small></span>
             <input
               type="checkbox"
               checked={toggle(SETTING_KEYS.lockEnabled, false)}
@@ -306,35 +298,6 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
               </button>
             ))}
           </div>
-        </div>
-
-        </FoldSection>
-
-        <FoldSection title="语言" testId="p14-fold-language">
-        <div className="form-field">
-          <span className="form-label">界面语言</span>
-          <div className="segmented" data-testid="p14-language">
-            {(
-              [
-                ["system", "跟随系统"],
-                ["zh-CN", "简体中文"],
-              ] as const
-            ).map(([v, label]) => (
-              <button
-                key={v}
-                type="button"
-                className={`segmented__item ${(values[SETTING_KEYS.language] || "system") === v ? "is-active" : ""}`}
-                aria-pressed={(values[SETTING_KEYS.language] || "system") === v}
-                disabled
-                title="未生效：当前仅简体中文"
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-          <p className="placeholder-note" data-testid="p14-language-note">
-            未生效：当前界面仅提供简体中文，语言切换暂不可调；新增语言后此项才会启用。
-          </p>
         </div>
 
         </FoldSection>

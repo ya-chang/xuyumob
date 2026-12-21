@@ -886,7 +886,6 @@ fn desktop_export_tolerates_null_columns() {
 
 #[test]
 fn backup_import_rejects_corrupt_table_json() {
-    use std::io::Write as _;
     fn hex_lower(bytes: &[u8]) -> String {
         bytes.iter().map(|b| format!("{b:02x}")).collect()
     }

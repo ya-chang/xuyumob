@@ -34,7 +34,7 @@ pub struct DbStatus {
 /// 应用版本与数据版本信息（关于页 / 诊断用）。
 #[tauri::command]
 pub fn app_info(state: State<'_, AppState>) -> Result<AppInfo, String> {
-    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let db = crate::state::lock_recover(&state.db);
     let schema_version = db.schema_version().map_err(|e| e.to_string())?;
     let data_format_version = db
         .get_meta("data_format_version")
@@ -130,7 +130,7 @@ pub fn theme_bg_load(
 /// 数据库地基自检：表数量、FTS 是否就绪、日志模式与文件大小（不返回任何业务数据）。
 #[tauri::command]
 pub fn db_status(state: State<'_, AppState>) -> Result<DbStatus, String> {
-    let db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
+    let db = crate::state::lock_recover(&state.db);
     let conn = db.conn();
     let schema_version = db.schema_version().map_err(|e| e.to_string())?;
     let table_count: i64 = conn

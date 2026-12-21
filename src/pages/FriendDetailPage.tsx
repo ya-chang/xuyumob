@@ -3,7 +3,7 @@ import { Sheet } from "../components/Sheet";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { Icon } from "../components/Icon";
 import { hideBrokenImg } from "../lib/img-fallback";
-import { clampNumStr } from "../lib/num";
+import { clampNumStr, formatTokens } from "../lib/num";
 import { PageHeader } from "../components/ShellParts";
 import { presetById } from "../data/providerPresets";
 import {
@@ -275,7 +275,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
       await api.friendSetGroup(friendId, next);
       setView((v) => (v ? { ...v, full: { ...v.full, groupName: next } } : v));
       setGroupOpen(false);
-      setToast(next ? `已移到分组「${next}」` : "已移到「我的朋友」");
+      setToast(next ? `已移到分组「${next}」` : "已移到「未分组」");
     } catch (e) {
       setToast(`分组保存失败：${String(e)}`);
     }
@@ -468,7 +468,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                 <span className="relation-cell__label">记忆</span>
               </div>
               <div className="relation-cell">
-                <span className="relation-cell__num">{stats?.totalTokens ?? 0}</span>
+                <span className="relation-cell__num">{formatTokens(stats?.totalTokens ?? 0)}</span>
                 <span className="relation-cell__label">累计 Token</span>
               </div>
             </div>
@@ -567,7 +567,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
             <div className="detail-actions detail-actions--switches">
               <button type="button" className="switch-row switch-row--link" data-testid="p06-group-row" onClick={openGroup}>
                 <span>分组</span>
-                <span className="row-value">{view.full.groupName?.trim() || "我的朋友"}</span>
+                <span className="row-value">{view.full.groupName?.trim() || "未分组"}</span>
                 <Icon name="chevron-right" size={18} className="entry-row__chevron" />
               </button>
               <label className="switch-row" data-testid="p06-schedule-row">
@@ -655,7 +655,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                 <Icon name="check" size={16} />
                 <span>
                   已绑定模型：{providerName(binding.providerId)} / {binding.model ?? "未选模型"}
-                  {binding.contextWindow != null ? `（上下文 ${binding.contextWindow}）` : ""}
+                  {binding.contextWindow != null ? `（上下文 ${formatTokens(binding.contextWindow)}）` : ""}
                 </span>
                 <button type="button" className="ghost-button ghost-button--sm" onClick={() => void openBinding()} data-testid="p06-rebind">
                   更换
@@ -827,7 +827,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
 
       {groupOpen ? (
         <Sheet onClose={() => setGroupOpen(false)} testId="p06-group-sheet" title={<>分组</>}>
-          <p className="hint-line">一位朋友只在一个分组；切换或新建后通讯录立即同步。留空为「我的朋友」。</p>
+          <p className="hint-line">一位朋友只在一个分组；切换或新建后通讯录立即同步。留空为未分组。</p>
           <div className="group-chip-row" role="group" aria-label="选择分组">
             {groupOptions.map((g) => (
               <button
@@ -848,12 +848,12 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
               aria-pressed={groupDraft === ""}
               onClick={() => setGroupDraft("")}
             >
-              我的朋友
+              未分组
             </button>
           </div>
           <input
             className="text-input"
-            placeholder="分组名（留空为「我的朋友」）"
+            placeholder="分组名（留空为未分组）"
             aria-label="分组名"
             data-testid="p06-group-input"
             maxLength={20}

@@ -15,6 +15,7 @@ import {
   type LorebookInput,
 } from "../lib/api";
 import { compressDataUrl } from "../lib/image";
+import { formatTokens } from "../lib/num";
 import { goBack, navigate, replaceRoute, type TabKey } from "../lib/router";
 import { takeFriendPageTab } from "../lib/nav-hint";
 import { emptyFriendDraft } from "./FriendEditPage";
@@ -238,7 +239,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
             </div>
             <p data-testid="p08-preview-summary">人设摘要：{personaSummary || "（无）"}</p>
             <p data-testid="p08-preview-tokens">
-              粗略估算约 {roughTokens(personaText)} Token（粗略估算，不计量不落库）
+              粗略估算约 {formatTokens(roughTokens(personaText))} Token（粗略估算，不计量不落库）
               {roughTokens(personaText) > 600 ? <span className="form-error"> 偏长，导入后建议拆到世界书</span> : null}
             </p>
             <div data-testid="p08-preview-worldbook">
