@@ -9,6 +9,8 @@ const mocks = vi.hoisted(() => ({
   providerList: vi.fn(),
   friendDelete: vi.fn(),
   conversationSetFlags: vi.fn(),
+  friendSetGroup: vi.fn(),
+  friendList: vi.fn(),
 }));
 
 vi.mock("../lib/api", async (importOriginal) => {
@@ -52,6 +54,9 @@ const FULL = {
 
 beforeEach(() => {
   vi.clearAllMocks();
+  localStorage.clear();
+  mocks.friendSetGroup.mockResolvedValue(1);
+  mocks.friendList.mockResolvedValue([]);
   mocks.friendGet.mockResolvedValue({ full: FULL, lorebook: [], modelBinding: null });
   mocks.providerList.mockResolvedValue([]);
 });
@@ -75,5 +80,48 @@ describe("P06 ··· 菜单（M3 审计①回归）", () => {
       const dialog = document.querySelector(".sheet-mask .sheet");
       expect(dialog?.textContent ?? "").toContain("清空");
     });
+  });
+});
+
+describe("P06 定版：备注优先 / 状态点 / 作息总开关 / 记忆 / 导出数据", () => {
+  it("标题显示备注、网名小字、无可见状态文字", async () => {
+    mocks.friendGet.mockResolvedValue({
+      full: { ...FULL, remark: "蔓蔓", groupName: "家人" },
+      lorebook: [],
+      modelBinding: null,
+    });
+    render(<FriendDetailPage parentTab="contacts" friendId="f1" />);
+    await screen.findByTestId("p06-profile");
+    expect(screen.getByTestId("p06-name").textContent).toContain("蔓蔓");
+    expect(screen.getByTestId("p06-net-name").textContent).toContain("网名 · 小雨");
+    expect(document.body.textContent).not.toContain("清醒");
+    expect(["在线", "休息中"]).toContain(screen.getByTestId("p06-status").getAttribute("aria-label"));
+    expect(screen.getByTestId("p06-group-row").textContent).toContain("家人");
+  });
+
+  it("关作息收起休息时回复子设置；记忆抽屉写明 600 口径；导出数据可选范围", async () => {
+    render(<FriendDetailPage parentTab="contacts" friendId="f1" />);
+    await screen.findByTestId("p06-profile");
+    expect(screen.getByTestId("p06-rest-reply-row")).toBeTruthy();
+    await userEvent.click(screen.getByTestId("p06-schedule-toggle"));
+    expect(screen.queryByTestId("p06-rest-reply-row")).toBeNull();
+    expect(screen.getByTestId("p06-status").getAttribute("aria-label")).toBe("在线");
+
+    await userEvent.click(screen.getByTestId("p06-memory-row"));
+    expect((await screen.findByTestId("p06-memory-cap")).textContent).toContain("600 Token（只算记忆三层");
+    expect(screen.getByTestId("p06-memory-empty")).toBeTruthy();
+  });
+
+  it("分组可改并落接口；导出范围说明不含 API Key", async () => {
+    render(<FriendDetailPage parentTab="contacts" friendId="f1" />);
+    await screen.findByTestId("p06-profile");
+    await userEvent.click(screen.getByTestId("p06-group-row"));
+    await userEvent.type(await screen.findByTestId("p06-group-input"), "家人");
+    await userEvent.click(screen.getByTestId("p06-group-save"));
+    await waitFor(() => expect(mocks.friendSetGroup).toHaveBeenCalledWith("f1", "家人"));
+
+    await userEvent.click(screen.getByTestId("p06-export-data-row"));
+    expect((await screen.findByTestId("p06-export-scope-note")).textContent).toContain("绝不包含 API Key");
+    expect(screen.getByTestId("p06-export-scope-chat")).toBeTruthy();
   });
 });

@@ -14,7 +14,9 @@ import {
 } from "../lib/api";
 import { navigate, useNav, type TabKey } from "../lib/router";
 import { navHint } from "../lib/nav-hint";
-import { isAwake } from "../lib/presence";
+import { isResting } from "../lib/presence";
+import { displayName } from "../lib/display";
+import { PluginSlot } from "../components/PluginSlot";
 
 // ---------------------------------------------------------------------------
 // 共用小组件
@@ -372,8 +374,8 @@ function MessagesTab() {
                           data-testid={`search-friend-${h.friendId}`}
                           onClick={() => navigate(`/chat/${h.friendId}`)}
                         >
-                          <Avatar src={h.avatar} name={h.friendName} size={36} />
-                          <span className="search-hit__name">{h.friendName}</span>
+                          <Avatar src={h.avatar} name={displayName(friends.find((f) => f.id === h.friendId) ?? { name: h.friendName })} size={36} />
+                          <span className="search-hit__name">{displayName(friends.find((f) => f.id === h.friendId) ?? { name: h.friendName })}</span>
                         </button>
                       ))}
                     </>
@@ -397,9 +399,9 @@ function MessagesTab() {
                             });
                           }}
                         >
-                          <Avatar src={h.avatar} name={h.friendName} size={36} />
+                          <Avatar src={h.avatar} name={displayName(friends.find((f) => f.id === h.friendId) ?? { name: h.friendName })} size={36} />
                           <span className="search-hit__text">
-                            <span className="search-hit__name">{h.friendName}</span>
+                            <span className="search-hit__name">{displayName(friends.find((f) => f.id === h.friendId) ?? { name: h.friendName })}</span>
                             <span className="search-hit__snippet">{h.snippet}</span>
                             <span className="search-hit__time" data-testid={`search-message-time-${h.messageId}`}>
                               {fmtFull(h.createdAt)}
@@ -419,7 +421,7 @@ function MessagesTab() {
             {conversations.length > 0 ? (
               <div className="conversation-list" data-testid="conversation-list">
                 {conversations.slice(0, convLimit).map((c) => {
-                  const awake = isAwake({ wakeStart: c.wakeStart, wakeEnd: c.wakeEnd });
+                  const resting = isResting(c.friendId, { wakeStart: c.wakeStart, wakeEnd: c.wakeEnd });
                   return (
                     <SwipeRow
                       testId={`conversation-${c.friendId}`}
@@ -458,20 +460,20 @@ function MessagesTab() {
                       }}
                     >
                       <span className="conversation-row__avatarwrap">
-                        <Avatar src={c.avatar} name={c.name} />
+                        <Avatar src={c.avatar} name={displayName(c)} />
+                        {/* 状态只用绿/灰点（定版）：关作息恒绿；无可见状态文字，无障碍名保留 */}
                         <span
-                          className={`status-dot ${awake ? "status-dot--ok" : ""}`}
+                          className={`status-dot ${resting ? "" : "status-dot--ok"}`}
                           data-testid={`conv-status-${c.friendId}`}
-                        >
-                          {/* UI 重做轮 M6U-B：状态点带文本（读屏可读） */}
-                          <span className="sr-only">{awake ? "清醒" : "休息"}</span>
-                        </span>
+                          role="img"
+                          aria-label={resting ? "休息中" : "在线"}
+                        />
                       </span>
                       <span className="conversation-row__text">
                         <span className="conversation-row__top">
                           <span className="conversation-row__name">
                             {c.pinned ? <Icon name="pin" size={12} /> : null}
-                            {c.remark || c.name}
+                            {displayName(c)}
                           </span>
                           <span className="conversation-row__time">{fmtWhen(c.lastMessageAt)}</span>
                         </span>
@@ -556,7 +558,7 @@ function MessagesTab() {
       ) : null}
 
       {actionFor ? (
-        <Sheet onClose={() => setActionFor(null)} testId="conversation-action-sheet" title={<>{actionFor.name}</>}>
+        <Sheet onClose={() => setActionFor(null)} testId="conversation-action-sheet" title={<>{displayName(actionFor)}</>}>
             <div className="leave-actions">
               <button
                 type="button"
@@ -617,7 +619,7 @@ function MessagesTab() {
       ) : null}
 
       {confirmDelete ? (
-        <Sheet onClose={() => setConfirmDelete(null)} testId="conversation-delete-dialog" closeOnMask={false} title={<>删除与「{confirmDelete.name}」的会话？</>}>
+        <Sheet onClose={() => setConfirmDelete(null)} testId="conversation-delete-dialog" closeOnMask={false} title={<>删除与「{displayName(confirmDelete)}」的会话？</>}>
             <p className="form-error">只删除聊天记录，朋友与记忆保留。</p>
             <div className="form-actions">
               <button type="button" className="ghost-button" onClick={() => setConfirmDelete(null)}>
@@ -730,7 +732,7 @@ function ContactsTab() {
       map.set(g, list);
     }
     const entries = [...map.entries()].map(([g, list]) => {
-      list.sort((a, b) => a.name.localeCompare(b.name, "zh-Hans-CN"));
+      list.sort((a, b) => displayName(a).localeCompare(displayName(b), "zh-Hans-CN"));
       return [g, list] as const;
     });
     entries.sort((a, b) => {
@@ -743,7 +745,7 @@ function ContactsTab() {
 
   const letters = useMemo(() => {
     const set = new Set<string>();
-    for (const f of filtered) set.add(indexLetterOf(f.name));
+    for (const f of filtered) set.add(indexLetterOf(displayName(f)));
     return ["↑", ...[...set].sort(), "#"].filter((v, i, arr) => arr.indexOf(v) === i);
   }, [filtered]);
 
@@ -864,12 +866,12 @@ function ContactsTab() {
               {collapsed.has(group)
                 ? null
                 : list.map((f) => {
-                const awake = isAwake({ wakeStart: f.wakeStart, wakeEnd: f.wakeEnd });
+                const resting = isResting(f.id, { wakeStart: f.wakeStart, wakeEnd: f.wakeEnd });
                 return (
                   <div key={f.id}>
                     <div
                       ref={(el) => {
-                        if (el) anchors.current.set(indexLetterOf(f.name), el);
+                        if (el) anchors.current.set(indexLetterOf(displayName(f)), el);
                       }}
                     />
                     <div
@@ -890,17 +892,17 @@ function ContactsTab() {
                         setActionFor(f);
                       }}
                     >
+                      {/* 状态只用绿/灰点（定版）：关作息恒绿；无可见状态文字 */}
                       <span
-                        className={`status-dot ${awake ? "status-dot--ok" : ""}`}
+                        className={`status-dot ${resting ? "" : "status-dot--ok"}`}
                         data-testid={`contacts-status-${f.id}`}
+                        role="img"
+                        aria-label={resting ? "休息中" : "在线"}
                       />
-                      <Avatar src={f.avatar} name={f.name} />
+                      <Avatar src={f.avatar} name={displayName(f)} />
                       <span className="friend-row__text">
-                        <span className="friend-row__name">{f.name}</span>
-                        <span className="friend-row__meta">
-                          {awake ? "清醒" : "休息"}
-                          {f.modelBound ? "" : " · 未绑模型"}
-                        </span>
+                        <span className="friend-row__name">{displayName(f)}</span>
+                        {f.modelBound ? null : <span className="friend-row__meta">未绑模型</span>}
                         {f.signature ? (
                           <span className="friend-row__signature" data-testid={`contacts-sign-${f.id}`}>
                             {f.signature}
@@ -948,7 +950,7 @@ function ContactsTab() {
       ) : null}
 
       {actionFor ? (
-        <Sheet onClose={() => setActionFor(null)} testId="contacts-action-sheet" title={<>{actionFor.name}</>}>
+        <Sheet onClose={() => setActionFor(null)} testId="contacts-action-sheet" title={<>{displayName(actionFor)}</>}>
             <div className="leave-actions">
               <button
                 type="button"
@@ -1027,7 +1029,7 @@ function ContactsTab() {
       ) : null}
 
       {confirmDelete ? (
-        <Sheet onClose={() => setConfirmDelete(null)} testId="contacts-delete-dialog" closeOnMask={false} title={<>删除朋友「{confirmDelete.name}」？</>}>
+        <Sheet onClose={() => setConfirmDelete(null)} testId="contacts-delete-dialog" closeOnMask={false} title={<>删除朋友「{displayName(confirmDelete)}」？</>}>
             <p className="form-error">
               他的人设、记忆与全部聊天记录都会删除，不可恢复。这与「删除会话」不同：删会话只清聊天记录。
             </p>
@@ -1057,7 +1059,7 @@ function ContactsTab() {
         </Sheet>
       ) : null}
       {moveFor ? (
-        <Sheet onClose={() => setMoveFor(null)} testId="contacts-move-group-sheet" title={<>移动「{moveFor.name}」到分组</>}>
+        <Sheet onClose={() => setMoveFor(null)} testId="contacts-move-group-sheet" title={<>移动「{displayName(moveFor)}」到分组</>}>
             <div className="group-chip-row">
               {groups.map(([g]) => (
                 <button
@@ -1125,6 +1127,8 @@ function MomentsTab() {
   const [toast, setToast] = useState<string | null>(null);
   // H2A：封面 + 我的头像名字顶部
   const [me, setMe] = useState<MeProfile | null>(null);
+  // 动态作者显示名：MomentRow 只有 authorName（网名），按 authorFriendId 映射备注
+  const [authorMap, setAuthorMap] = useState<Map<string, FriendListItem>>(new Map());
 
   const reload = () =>
     socialApi
@@ -1139,6 +1143,7 @@ function MomentsTab() {
     if (active) {
       void reload();
       void socialApi.meProfileGet().then(setMe).catch(() => undefined);
+      void api.friendList().then((list) => setAuthorMap(new Map(list.map((f) => [f.id, f])))).catch(() => undefined);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [active]);
@@ -1210,9 +1215,9 @@ function MomentsTab() {
                 }}
               >
                 <div className="moment-card__head">
-                  <Avatar src={m.authorAvatar} name={m.authorName} size={38} />
+                  <Avatar src={m.authorAvatar} name={m.authorFriendId ? displayName(authorMap.get(m.authorFriendId) ?? { name: m.authorName }) : m.authorName} size={38} />
                   <div className="moment-card__who">
-                    <span className="moment-card__name">{m.authorName}</span>
+                    <span className="moment-card__name">{m.authorFriendId ? displayName(authorMap.get(m.authorFriendId) ?? { name: m.authorName }) : m.authorName}</span>
                     <span className="moment-card__time">{fmtWhen(m.createdAt)}</span>
                   </div>
                   {/* UI 重做轮 M6U-B：长按菜单的点按替代入口（触控 ≥44dp，键盘可达） */}
@@ -1445,6 +1450,9 @@ function MeTab() {
             </button>
           ))}
         </div>
+
+        {/* 插件宿主：我的页入口槽（仅启用插件时呈现，见 PluginSlot） */}
+        <PluginSlot id="mine.entries" />
 
         <p className="version-line" data-testid="version-line">
           絮语 Xuyu 安卓移动端 · 版本 {__APP_VERSION__}

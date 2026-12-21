@@ -1,6 +1,7 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatPage } from "./ChatPage";
+import { navigate } from "../lib/router";
 
 const chatApiMock = vi.hoisted(() => ({
   init: vi.fn(),
@@ -69,6 +70,7 @@ function baseInit(overrides: Record<string, unknown> = {}) {
   return {
     friendId: "f1",
     name: "小雨",
+    remark: null,
     avatar: null,
     wakeStart: "23:00",
     wakeEnd: "07:00",
@@ -92,6 +94,7 @@ function baseInit(overrides: Record<string, unknown> = {}) {
 
 describe("ChatPage", () => {
   beforeEach(() => {
+    localStorage.clear(); // 作息/拍一拍后缀等前端状态 per friend，测试间隔离
     chatApiMock.init.mockResolvedValue(baseInit());
     chatApiMock.messages.mockResolvedValue([]);
     chatApiMock.send.mockResolvedValue(undefined);
@@ -206,5 +209,151 @@ describe("M3 审计④⑥ 回归", () => {
     fireEvent.scroll(scroller);
     // nearBottom=false：流结束/新消息到达不强制拉回——此处断言滚动未被自动触发
     expect(scrollSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe("定版：顶栏状态点 / 拍一拍 / 引用 / 作息开关 / 插件宿主", () => {
+  beforeEach(() => {
+    localStorage.clear();
+    chatApiMock.init.mockResolvedValue(baseInit());
+    chatApiMock.messages.mockResolvedValue([]);
+    chatApiMock.send.mockResolvedValue(undefined);
+  });
+
+  afterEach(() => {
+    cleanup();
+    vi.clearAllMocks();
+  });
+
+  const row = (over: Record<string, unknown>) => ({
+    id: "m1",
+    friendId: "f1",
+    conversationId: "c1",
+    role: "assistant",
+    content: "你好",
+    contentType: "text",
+    status: "done",
+    replyGroupId: null,
+    usageInput: null,
+    usageOutput: null,
+    usageTotal: null,
+    usageSource: null,
+    model: null,
+    meta: null,
+    createdAt: 1,
+    rowId: 1,
+    ...over,
+  });
+
+  it("顶栏只显示备注优先的显示名+状态点：无头像/状态文字/模型名，关作息恒绿点", async () => {
+    localStorage.setItem("xuyu.presence.scheduleOn.f1", "0");
+    chatApiMock.init.mockResolvedValue(
+      baseInit({ remark: "苏老师", wakeStart: "00:00", wakeEnd: "00:00" }),
+    );
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    const topbar = await screen.findByTestId("chat-topbar-friend");
+    expect(topbar.textContent).toContain("苏老师");
+    expect(topbar.textContent).not.toContain("小雨");
+    expect(topbar.textContent).not.toContain("清醒");
+    expect(topbar.textContent).not.toContain("休息");
+    expect(topbar.textContent).not.toContain("mock-model");
+    expect(topbar.querySelector("img")).toBeNull();
+    // 关作息：即使时段外也恒绿点
+    expect(screen.getByTestId("chat-status-dot").className).toContain("status-dot--ok");
+    fireEvent.click(topbar);
+    expect(navigate).toHaveBeenCalledWith("/friend/f1");
+  });
+
+  it("双击气泡旁头像拍一拍（显示名+后缀），单击头像 280ms 后进详情", async () => {
+    chatApiMock.messages.mockResolvedValue([row({ id: "a1", content: "在吗" })]);
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    const avatar = await screen.findByTestId("msg-avatar-a1");
+    fireEvent.click(avatar);
+    fireEvent.click(avatar); // 双击：取消跳转，触发拍一拍
+    await waitFor(() => expect(screen.getByText("你拍了拍小雨的肩膀")).toBeTruthy());
+    expect(navigate).not.toHaveBeenCalled();
+    fireEvent.click(avatar); // 单击：280ms 守卫后进详情
+    await waitFor(() => expect(navigate).toHaveBeenCalledWith("/friend/f1"), { timeout: 1500 });
+  });
+
+  it("气泡内引用块显示引用名与原文可点；原消息缺失变墓碑不可点", async () => {
+    chatApiMock.messages.mockResolvedValue([
+      row({ id: "a1", content: "一起去海边看日出", createdAt: 1, rowId: 1 }),
+      row({
+        id: "u1",
+        role: "user",
+        content: "好啊",
+        createdAt: 2,
+        rowId: 2,
+        meta: JSON.stringify({ quote: "一起去海边看日出" }),
+      }),
+      row({
+        id: "u2",
+        role: "user",
+        content: "那条呢",
+        createdAt: 3,
+        rowId: 3,
+        meta: JSON.stringify({ quote: "已被删掉的话" }),
+      }),
+    ]);
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    const quoteBlock = await screen.findByTestId("msg-quote-u1");
+    expect(quoteBlock.tagName).toBe("BUTTON");
+    expect(quoteBlock.textContent).toContain("小雨");
+    expect(quoteBlock.textContent).toContain("一起去海边看日出");
+    fireEvent.click(quoteBlock); // 跳原消息并高亮（jsdom 无滚动实现，不断言滚动）
+    await waitFor(() =>
+      expect(screen.getByTestId("msg-a1").className).toContain("msg-anchored"),
+    );
+    const tombstone = screen.getByTestId("msg-quote-u2");
+    expect(tombstone.textContent).toContain("原消息已删除");
+    expect(tombstone.tagName).not.toBe("BUTTON");
+  });
+
+  it("作息开+休息中+不回：发送被前端拦截；关作息后子设置收起且可发送", async () => {
+    // wakeStart=wakeEnd → 恒不在清醒时段内（休息中）
+    chatApiMock.init.mockResolvedValue(baseInit({ wakeStart: "00:00", wakeEnd: "00:00" }));
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    await screen.findByTestId("chat-input");
+    expect(screen.getByTestId("chat-status-dot").className).not.toContain("status-dot--ok");
+    // 聊天设置里选「不回，等在线」
+    fireEvent.click(screen.getByTestId("chat-more"));
+    fireEvent.click(await screen.findByTestId("chat-menu-settings"));
+    fireEvent.click(await screen.findByTestId("chat-rest-mode-offline"));
+    fireEvent.click(screen.getByText("关闭"));
+    fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "在吗" } });
+    fireEvent.click(screen.getByTestId("chat-send"));
+    await waitFor(() =>
+      expect(screen.getByTestId("chat-toast").textContent).toContain("未发送"),
+    );
+    expect(chatApiMock.send).not.toHaveBeenCalled();
+    // 关作息总开关：子设置收起、恒绿点、恢复发送
+    fireEvent.click(screen.getByTestId("chat-more"));
+    fireEvent.click(await screen.findByTestId("chat-menu-settings"));
+    fireEvent.click(await screen.findByTestId("chat-schedule-toggle"));
+    await waitFor(() => expect(screen.queryByTestId("chat-rest-modes")).toBeNull());
+    fireEvent.click(screen.getByText("关闭"));
+    expect(screen.getByTestId("chat-status-dot").className).toContain("status-dot--ok");
+    fireEvent.click(screen.getByTestId("chat-send"));
+    await waitFor(() => expect(chatApiMock.send).toHaveBeenCalledWith("f1", "在吗", undefined));
+  });
+
+  it("插件宿主四挂点就位：chat.attach/chat.emoji/message.actions/chat.settings", async () => {
+    chatApiMock.messages.mockResolvedValue([row({ id: "a1", content: "在吗" })]);
+    const { container } = render(<ChatPage parentTab="messages" friendId="f1" />);
+    await screen.findByTestId("chat-input");
+    expect(container.querySelector('[data-plugin-slot="chat.attach"]')).toBeTruthy();
+    expect(container.querySelector('[data-plugin-slot="chat.emoji"]')).toBeTruthy();
+    fireEvent.click(screen.getByTestId("msg-menu-a1"));
+    await screen.findByTestId("msg-action-quote");
+    expect(container.querySelector('[data-plugin-slot="message.actions"]')).toBeTruthy();
+    fireEvent.click(screen.getByText("取消"));
+    fireEvent.click(screen.getByTestId("chat-more"));
+    fireEvent.click(await screen.findByTestId("chat-menu-settings"));
+    await screen.findByTestId("chat-schedule-toggle");
+    expect(container.querySelector('[data-plugin-slot="chat.settings"]')).toBeTruthy();
+    // 拍一拍后缀可在聊天设置改（前端状态）
+    fireEvent.change(screen.getByTestId("chat-pat-suffix"), { target: { value: "的头" } });
+    expect(localStorage.getItem("xuyu.chat.patSuffix.f1")).toBe("的头");
   });
 });

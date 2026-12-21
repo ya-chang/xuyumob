@@ -1,5 +1,6 @@
 import { useEffect, useState } from "react";
 import { Icon, type IconName } from "./Icon";
+import { PluginSlot } from "./PluginSlot";
 import { socialApi } from "../lib/api";
 import { navigate, TABS, type TabKey } from "../lib/router";
 
@@ -84,6 +85,7 @@ export function TabBar({ active }: { active: TabKey }) {
           </a>
         );
       })}
+      <PluginSlot id="tabbar" />
     </nav>
   );
 }

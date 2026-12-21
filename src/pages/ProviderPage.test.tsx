@@ -184,3 +184,18 @@ describe("P12 模型服务页", () => {
     expect(keys).toContain("chat.summary_mode");
   });
 });
+
+describe("P12 预算推荐值", () => {
+  it("恢复推荐值真实改值", async () => {
+    render(<ProviderPage parentTab="me" />);
+    await screen.findByTestId("p12-empty");
+    await userEvent.click(screen.getByTestId("p12-budget-fold").querySelector("button") as HTMLElement);
+    const input = screen.getByTestId("p12-budget-max-output") as HTMLInputElement;
+    await userEvent.clear(input);
+    await userEvent.type(input, "4096");
+    expect(input.value).toBe("4096");
+    await userEvent.click(screen.getByTestId("p12-budget-reset-rec"));
+    expect((screen.getByTestId("p12-budget-max-output") as HTMLInputElement).value).toBe("1024");
+    expect(screen.getByTestId("p12-budget").textContent).toContain("推荐");
+  });
+});

@@ -14,6 +14,7 @@ import {
   hasOwnChatBg,
   loadTheme,
   resetTheme,
+  sanitizeCustomCss,
   saveTheme,
   setChatBgFor,
   type ThemeConfig,
@@ -30,6 +31,7 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
   const [seg, setSeg] = useState<"style" | "bg" | "bubble">("style");
   // M8 双层扩展：自定义 CSS 文本域状态（气泡分段页内编辑）
   const [customCss, setCustomCss] = useState("");
+  const [customCssError, setCustomCssError] = useState<string | null>(null);
   useEffect(() => {
     void api.settingGet("theme.customCss").then((css) => setCustomCss(css ?? "")).catch(() => undefined);
   }, []);
@@ -320,10 +322,13 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
             className="text-input"
             rows={5}
             aria-label="自定义 CSS"
-            placeholder={":root { --accent: #2f6fed; }"}
+            placeholder={":root { --accent: #476b9c; }"}
             data-testid="p10-custom-css-input"
             value={customCss}
-            onChange={(e) => setCustomCss(e.target.value)}
+            onChange={(e) => {
+              setCustomCss(e.target.value);
+              setCustomCssError(null);
+            }}
           />
           <div className="form-actions">
             <button
@@ -332,6 +337,7 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
               data-testid="p10-custom-css-clear"
               onClick={async () => {
                 setCustomCss("");
+                setCustomCssError(null);
                 applyCustomCss(null);
                 await api.settingSet(CUSTOM_CSS_SETTING_KEY, "").catch(() => undefined);
               }}
@@ -343,14 +349,26 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
               className="primary-button"
               data-testid="p10-custom-css-save"
               onClick={async () => {
-                applyCustomCss(customCss);
-                await api.settingSet(CUSTOM_CSS_SETTING_KEY, customCss.trim()).catch(() => undefined);
+                // 保存前净化校验：非法 CSS 不保存、不注入，显示错误文案
+                const checked = sanitizeCustomCss(customCss);
+                if (!checked.ok) {
+                  setCustomCssError(checked.error ?? "自定义 CSS 校验未通过，已拒绝保存。");
+                  return;
+                }
+                setCustomCssError(null);
+                applyCustomCss(checked.css);
+                await api.settingSet(CUSTOM_CSS_SETTING_KEY, checked.css.trim()).catch(() => undefined);
               }}
             >
               保存并应用
             </button>
           </div>
-          <p className="token-card__hint">只作用于展示层；禁止 fixed 全屏遮罩劫持输入（安全界限见「我的 · 设计规格」页）。</p>
+          {customCssError ? (
+            <p className="form-error" role="alert" data-testid="p10-custom-css-error">
+              {customCssError}
+            </p>
+          ) : null}
+          <p className="token-card__hint">只作用于展示层；禁止 @import 与 url() 外链/data: 内嵌，上限 32768 字符（安全界限见「我的 · 设计规格」页）。</p>
         </div>
           </>
         ) : null}

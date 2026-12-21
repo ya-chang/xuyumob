@@ -8,6 +8,7 @@ import { PageHeader } from "../components/ShellParts";
 import { presetById } from "../data/providerPresets";
 import {
   api,
+  chatApi,
   socialApi,
   type FriendView,
   type ModelBinding,
@@ -17,7 +18,22 @@ import {
 } from "../lib/api";
 import { goBack, navigate, type TabKey } from "../lib/router";
 import { navHint } from "../lib/nav-hint";
-import { isAwake } from "../lib/presence";
+import {
+  isResting,
+  isScheduleOn,
+  restReplyMode,
+  setRestReplyMode,
+  setScheduleOn,
+  type RestReplyMode,
+} from "../lib/presence";
+import { displayName } from "../lib/display";
+import { PluginSlot } from "../components/PluginSlot";
+
+const REST_REPLY_OPTIONS: Array<[RestReplyMode, string, string]> = [
+  ["normal", "正常回复", "休息时段也照常回复"],
+  ["sleepy", "困倦简短", "回复变短、带一点睡意"],
+  ["offline", "不回复", "消息先留着，在线后再回，不消耗 Token"],
+];
 
 type LoadState = "loading" | "ready" | "error";
 
@@ -54,6 +70,16 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
   const [toast, setToast] = useState<string | null>(null);
   const [personaFull, setPersonaFull] = useState(false);
   const [flags, setFlags] = useState<{ pinned: boolean; muted: boolean }>({ pinned: false, muted: false });
+  // 作息总开关 + 休息时回复子设置（presence 前端状态，详情即时生效）
+  const [scheduleOn, setScheduleOnState] = useState(() => isScheduleOn(friendId));
+  const [restMode, setRestModeState] = useState<RestReplyMode>(() => restReplyMode(friendId));
+  const [groupOpen, setGroupOpen] = useState(false);
+  const [groupDraft, setGroupDraft] = useState("");
+  const [groupOptions, setGroupOptions] = useState<string[]>([]);
+  const [memoryOpen, setMemoryOpen] = useState(false);
+  const [exportOpen, setExportOpen] = useState(false);
+  const [exportScope, setExportScope] = useState({ profile: true, lorebook: true, chat: true, moments: true, stats: true });
+  const [exporting, setExporting] = useState(false);
 
   // 人设简介摘要（M2-B）：结构化取背景/性格，自由文本取全文。
   const personaSummary = useMemo(() => {
@@ -154,6 +180,108 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
 
   const providerName = (id: string) => providers.find((p) => p.id === id)?.name ?? id;
 
+  const openGroup = () => {
+    setGroupDraft(view?.full.groupName ?? "");
+    setGroupOpen(true);
+    // 现有分组供点选（读取失败只保留手填，不阻塞）
+    if (typeof api.friendList === "function") {
+      void api
+        .friendList()
+        .then((list) =>
+          setGroupOptions(Array.from(new Set(list.map((f) => f.groupName?.trim()).filter((g): g is string => Boolean(g))))),
+        )
+        .catch(() => undefined);
+    }
+  };
+
+  const saveGroup = async () => {
+    const next = groupDraft.trim() || null;
+    try {
+      await api.friendSetGroup(friendId, next);
+      setView((v) => (v ? { ...v, full: { ...v.full, groupName: next } } : v));
+      setGroupOpen(false);
+      setToast(next ? `已移到分组「${next}」` : "已移到「我的朋友」");
+    } catch (e) {
+      setToast(`分组保存失败：${String(e)}`);
+    }
+  };
+
+  /** 每角色导出数据（区别于导出角色卡）：前端生成 JSON，只含这位朋友，绝不含 API Key。 */
+  const doExportData = async () => {
+    if (!view || exporting) return;
+    setExporting(true);
+    try {
+      const f = view.full;
+      const payload: Record<string, unknown> = {
+        kind: "xuyu-friend-data",
+        version: 1,
+        exportedAt: new Date().toISOString(),
+        note: "只含这位朋友的数据；不含 API Key、不含其他朋友数据。",
+      };
+      if (exportScope.profile) {
+        payload.profile = {
+          id: f.id,
+          name: f.name,
+          remark: f.remark,
+          signature: f.signature,
+          gender: f.gender,
+          age: f.age,
+          birthday: f.birthday,
+          region: f.region,
+          tags: f.tags,
+          groupName: f.groupName,
+          persona: f.persona,
+          schedule: f.schedule,
+          scheduleOn,
+          restReplyMode: restMode,
+          createdAt: f.createdAt,
+          updatedAt: f.updatedAt,
+        };
+      }
+      if (exportScope.lorebook) payload.lorebook = view.lorebook;
+      if (exportScope.chat) {
+        // 本地可见聊天记录（最近 1000 条，接口分页口径）
+        payload.chatMessages = await chatApi.messages(friendId, 1000).catch(() => []);
+      }
+      if (exportScope.moments) {
+        payload.moments = await socialApi.momentList(friendId, 200).catch(() => []);
+      }
+      if (exportScope.stats) {
+        payload.relationStats = stats ?? (await socialApi.relationStats(friendId).catch(() => null));
+      }
+      const json = JSON.stringify(payload, null, 2);
+      const fileName = `xuyu-friend-${displayName(f) || f.id}.json`;
+      const blob = new Blob([json], { type: "application/json" });
+      const file = new File([blob], fileName, { type: "application/json" });
+      const nav = navigator as Navigator & {
+        canShare?: (d: { files: File[] }) => boolean;
+        share?: (d: { files: File[]; title?: string }) => Promise<void>;
+      };
+      if (nav.canShare?.({ files: [file] }) && nav.share) {
+        await nav.share({ files: [file], title: "絮语朋友数据" });
+        setToast("已调起系统分享（JSON，不含 API Key）");
+      } else if (typeof URL.createObjectURL === "function") {
+        const url = URL.createObjectURL(blob);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = fileName;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setToast("已导出 JSON（不含 API Key）");
+      } else if (navigator.clipboard) {
+        await navigator.clipboard.writeText(json);
+        setToast("已复制导出 JSON 到剪贴板（不含 API Key）");
+      } else {
+        setToast("当前环境不支持分享/下载/复制");
+      }
+      setExportOpen(false);
+    } catch (e) {
+      setToast(`导出失败：${String(e)}`);
+    } finally {
+      setExporting(false);
+    }
+  };
+
   return (
     <section className="secondary-page" data-testid="secondary-P06" data-page-id="P06">
       <PageHeader
@@ -195,22 +323,39 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
               )}
               <div className="detail-cover__body">
                 {view.full.avatarPath ? (
-                  <img src={view.full.avatarPath} alt={view.full.name} className="detail-cover__avatar" onError={hideBrokenImg} />
+                  <img src={view.full.avatarPath} alt={displayName(view.full)} className="detail-cover__avatar" onError={hideBrokenImg} />
                 ) : (
                   <span className="detail-cover__avatar detail-cover__avatar--placeholder" aria-hidden="true">
-                    {view.full.name.slice(0, 1)}
+                    {displayName(view.full).slice(0, 1)}
                   </span>
                 )}
-                <h2 className="detail-cover__name" data-testid="p06-name">{view.full.name}</h2>
-                {/* E1A 头部作息状态（M3 审计⑫）：清醒/休息由人设作息推导，非真人在线 */}
-                <p className="detail-cover__status" data-testid="p06-status">
+                <h2 className="detail-cover__name" data-testid="p06-name">
+                  {displayName(view.full)}
+                  {/* 状态只用绿/灰点（定版）：关作息恒绿；无可见状态文字 */}
                   <span
                     className={`status-dot ${
-                      isAwake({ wakeStart: view.full.schedule.start, wakeEnd: view.full.schedule.end }) ? "status-dot--ok" : ""
+                      isResting(friendId, {
+                        wakeStart: view.full.schedule?.start ?? "08:00",
+                        wakeEnd: view.full.schedule?.end ?? "22:00",
+                      })
+                        ? ""
+                        : "status-dot--ok"
                     }`}
+                    data-testid="p06-status"
+                    role="img"
+                    aria-label={
+                      isResting(friendId, {
+                        wakeStart: view.full.schedule?.start ?? "08:00",
+                        wakeEnd: view.full.schedule?.end ?? "22:00",
+                      })
+                        ? "休息中"
+                        : "在线"
+                    }
                   />
-                  {isAwake({ wakeStart: view.full.schedule.start, wakeEnd: view.full.schedule.end }) ? "清醒" : "休息"}
-                </p>
+                </h2>
+                {view.full.remark?.trim() && view.full.remark.trim() !== view.full.name ? (
+                  <p className="detail-cover__sign" data-testid="p06-net-name">网名 · {view.full.name}</p>
+                ) : null}
                 <p className="detail-cover__sign" data-testid="p06-signature">
                   {view.full.signature || "（还没有签名）"}
                 </p>
@@ -333,6 +478,88 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
               </button>
             </div>
 
+            {/* 分组 / 作息 / 记忆 / 导出数据（定版） */}
+            <div className="detail-actions detail-actions--switches">
+              <button type="button" className="switch-row switch-row--link" data-testid="p06-group-row" onClick={openGroup}>
+                <span>分组</span>
+                <span>{view.full.groupName?.trim() || "我的朋友"}</span>
+                <Icon name="chevron-right" size={18} className="entry-row__chevron" />
+              </button>
+              <label className="switch-row" data-testid="p06-schedule-row">
+                <span>
+                  作息
+                  <small>
+                    {scheduleOn
+                      ? `开启：${view.full.schedule?.start ?? "08:00"}–${view.full.schedule?.end ?? "22:00"} 在线，其余时段灰点`
+                      : "关闭：没有作息，随时都能聊，恒绿点"}
+                  </small>
+                </span>
+                <input
+                  type="checkbox"
+                  checked={scheduleOn}
+                  data-testid="p06-schedule-toggle"
+                  onChange={(e) => {
+                    setScheduleOn(friendId, e.target.checked);
+                    setScheduleOnState(e.target.checked);
+                  }}
+                />
+              </label>
+              {scheduleOn ? (
+                <div className="switch-row" data-testid="p06-rest-reply-row">
+                  <span>休息时回复</span>
+                  <div className="segmented segmented--sub" role="group" aria-label="休息时回复">
+                    {REST_REPLY_OPTIONS.map(([mode, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        className={`segmented__item ${restMode === mode ? "segmented__item--active" : ""}`}
+                        data-testid={`p06-rest-reply-${mode}`}
+                        onClick={() => {
+                          setRestReplyMode(friendId, mode);
+                          setRestModeState(mode);
+                        }}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              ) : null}
+              {scheduleOn ? (
+                <p className="hint-line" data-testid="p06-rest-reply-hint">
+                  {REST_REPLY_OPTIONS.find(([m]) => m === restMode)?.[2]}
+                </p>
+              ) : null}
+              <button
+                type="button"
+                className="switch-row switch-row--link"
+                data-testid="p06-memory-row"
+                onClick={() => {
+                  setMemoryOpen(true);
+                  socialApi.relationStats(friendId).then(setStats).catch(() => undefined);
+                }}
+              >
+                <span>记忆</span>
+                <span>{stats?.memoryCount ?? 0} 条</span>
+                <Icon name="chevron-right" size={18} className="entry-row__chevron" />
+              </button>
+              <button
+                type="button"
+                className="switch-row switch-row--link"
+                data-testid="p06-export-data-row"
+                onClick={() => setExportOpen(true)}
+              >
+                <span>
+                  导出数据
+                  <small>只导出这位朋友，可选范围；不含 API Key（与导出角色卡不同）</small>
+                </span>
+                <Icon name="chevron-right" size={18} className="entry-row__chevron" />
+              </button>
+            </div>
+
+            {/* 插件宿主：朋友详情槽 */}
+            <PluginSlot id="friend.detail" />
+
             {/* 专属模型（M2-B） */}
             {binding ? (
               <div className="notice-card" data-testid="p06-bound">
@@ -387,7 +614,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
 
       {/* ··· 菜单（M2-B）：编辑人设 / 清空会话 / 删除朋友（UI 重做轮：条件渲染，去掉 display 开关） */}
       {menuOpen ? (
-        <Sheet onClose={() => setMenuOpen(false)} title={<>{view?.full.name}</>}>
+        <Sheet onClose={() => setMenuOpen(false)} title={<>{view ? displayName(view.full) : ""}</>}>
           <div className="leave-actions">
             <button
               type="button"
@@ -398,6 +625,17 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
               }}
             >
               编辑人设
+            </button>
+            <button
+              type="button"
+              className="ghost-button"
+              data-testid="p06-menu-export-data"
+              onClick={() => {
+                setMenuOpen(false);
+                setExportOpen(true);
+              }}
+            >
+              导出数据
             </button>
             <button
               type="button"
@@ -429,7 +667,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
       ) : null}
 
       {confirmAction ? (
-        <Sheet onClose={() => setConfirmAction(null)} closeOnMask={false} title={<>{confirmAction === "clear" ? "清空与他的会话？" : `删除朋友「${view?.full.name}」？`}</>}>
+        <Sheet onClose={() => setConfirmAction(null)} closeOnMask={false} title={<>{confirmAction === "clear" ? "清空与他的会话？" : `删除朋友「${view ? displayName(view.full) : ""}」？`}</>}>
             <p className="form-error">
               {confirmAction === "clear"
                 ? "只删除聊天记录，朋友与记忆保留。"
@@ -470,6 +708,113 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
         <div className="toast" role="status" data-testid="p06-toast">
           {toast}
         </div>
+      ) : null}
+
+      {groupOpen ? (
+        <Sheet onClose={() => setGroupOpen(false)} testId="p06-group-sheet" title={<>分组</>}>
+          {groupOptions.length > 0 ? (
+            <div className="group-chip-row">
+              {groupOptions.map((g) => (
+                <button
+                  key={g}
+                  type="button"
+                  className={`friend-chip ${groupDraft === g ? "friend-chip--active" : ""}`}
+                  data-testid={`p06-group-chip-${g}`}
+                  onClick={() => setGroupDraft(g)}
+                >
+                  {g}
+                </button>
+              ))}
+              <button
+                type="button"
+                className={`friend-chip ${groupDraft === "" ? "friend-chip--active" : ""}`}
+                data-testid="p06-group-chip-default"
+                onClick={() => setGroupDraft("")}
+              >
+                我的朋友
+              </button>
+            </div>
+          ) : null}
+          <input
+            className="text-input"
+            placeholder="分组名（留空为「我的朋友」）"
+            aria-label="分组名"
+            data-testid="p06-group-input"
+            value={groupDraft}
+            onChange={(e) => setGroupDraft(e.target.value)}
+          />
+          <div className="form-actions">
+            <button type="button" className="ghost-button" onClick={() => setGroupOpen(false)}>
+              取消
+            </button>
+            <button type="button" className="primary-button" data-testid="p06-group-save" onClick={() => void saveGroup()}>
+              保存分组
+            </button>
+          </div>
+        </Sheet>
+      ) : null}
+
+      {memoryOpen ? (
+        <Sheet onClose={() => setMemoryOpen(false)} testId="p06-memory-sheet" tall title={<>记忆</>}>
+          <p className="hint-line" data-testid="p06-memory-cap">
+            每轮注入上限 600 Token（只算记忆三层：核心锚点 / 活跃上下文 / 临时状态）。
+            人设、世界书、已启用提示词包、最近对话与摘要不占这 600，另行计入上下文。
+            超限时先裁临时状态，核心锚点最后裁。
+          </p>
+          {(stats?.memoryCount ?? 0) > 0 ? (
+            <div data-testid="p06-memory-count">
+              <p>已有 {stats?.memoryCount} 条记忆，聊天时按三层衰减自动注入。</p>
+              <p className="hint-line">当前版本只显示条数，逐条明细暂不可查看。</p>
+            </div>
+          ) : (
+            <div className="state-card" data-testid="p06-memory-empty">
+              <p>还没有记忆</p>
+              <p className="state-card__hint">聊得多了，重要的事会被记下来，之后每轮自动带上（上限见上）。</p>
+            </div>
+          )}
+        </Sheet>
+      ) : null}
+
+      {exportOpen ? (
+        <Sheet onClose={() => setExportOpen(false)} testId="p06-export-data-sheet" tall closeOnMask={false} title={<>导出数据</>}>
+          <p className="hint-line" data-testid="p06-export-scope-note">
+            只导出这位朋友的数据，生成一个 JSON 文件在本机分享/保存。
+            绝不包含 API Key，也不包含其他朋友的数据。这与「导出角色卡」不同：
+            角色卡只带人设与世界书，这里可连聊天、动态一起带走。
+          </p>
+          {(
+            [
+              ["profile", "资料与人设（网名/备注/分组/作息/人设）"],
+              ["lorebook", "世界书"],
+              ["chat", "聊天记录（最近 1000 条）"],
+              ["moments", "她的动态（最近 200 条）"],
+              ["stats", "关系统计（相识天数/消息/记忆条数/Token）"],
+            ] as const
+          ).map(([key, label]) => (
+            <label className="switch-row" key={key} data-testid={`p06-export-scope-${key}`}>
+              <span>{label}</span>
+              <input
+                type="checkbox"
+                checked={exportScope[key]}
+                onChange={(e) => setExportScope((sc) => ({ ...sc, [key]: e.target.checked }))}
+              />
+            </label>
+          ))}
+          <div className="form-actions">
+            <button type="button" className="ghost-button" onClick={() => setExportOpen(false)}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="primary-button"
+              data-testid="p06-export-data-confirm"
+              disabled={exporting || !Object.values(exportScope).some(Boolean)}
+              onClick={() => void doExportData()}
+            >
+              {exporting ? "导出中…" : "导出 JSON"}
+            </button>
+          </div>
+        </Sheet>
       ) : null}
 
       {bindingOpen ? (

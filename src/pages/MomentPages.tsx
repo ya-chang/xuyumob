@@ -8,6 +8,21 @@ import { compressImage } from "../lib/image";
 import { goBack, navigate, useNav } from "../lib/router";
 import { Avatar } from "./TabPages";
 import { hideBrokenImg } from "../lib/img-fallback";
+import { displayName } from "../lib/display";
+import { PluginSlot } from "../components/PluginSlot";
+
+/** 动态作者显示名：MomentRow 只有 authorName（网名），按 authorFriendId 映射备注。 */
+function authorDisplay(m: MomentRow, map: Map<string, FriendListItem>): string {
+  return m.authorFriendId ? displayName(map.get(m.authorFriendId) ?? { name: m.authorName }) : m.authorName;
+}
+
+function useAuthorMap(): Map<string, FriendListItem> {
+  const [map, setMap] = useState<Map<string, FriendListItem>>(new Map());
+  useEffect(() => {
+    void api.friendList().then((list) => setMap(new Map(list.map((f) => [f.id, f])))).catch(() => undefined);
+  }, []);
+  return map;
+}
 
 const DRAFT_KEY = "xuyu.moment.draft";
 
@@ -171,7 +186,7 @@ export function MomentPublishPage(): ReactElement {
               data-testid={`moment-identity-${f.id}`}
               onClick={() => setDraft((d) => ({ ...d, authorFriendId: f.id }))}
             >
-              {f.name}
+              {displayName(f)}
             </button>
           ))}
         </div>
@@ -258,6 +273,9 @@ export function MomentPublishPage(): ReactElement {
           }}
         />
 
+        {/* 插件宿主：动态发布区槽 */}
+        <PluginSlot id="moments.compose" />
+
         <label className="moment-location">
           <Icon name="map-pin" size={16} />
           <input
@@ -328,6 +346,7 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
   const [preview, setPreview] = useState<number | null>(null);
   const touchX = useRef<number | null>(null);
   const [toast, setToast] = useState<string | null>(null);
+  const authorMap = useAuthorMap();
 
   useEffect(() => {
     void socialApi.momentGet(momentId).then(setMoment).catch(() => undefined);
@@ -340,9 +359,9 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
         {moment ? (
           <article className="moment-card moment-card--detail" data-testid="moment-detail-card">
             <div className="moment-card__head">
-              <Avatar src={moment.authorAvatar} name={moment.authorName} size={40} />
+              <Avatar src={moment.authorAvatar} name={authorDisplay(moment, authorMap)} size={40} />
               <div className="moment-card__who">
-                <span className="moment-card__name">{moment.authorName}</span>
+                <span className="moment-card__name">{authorDisplay(moment, authorMap)}</span>
                 <span className="moment-card__time">
                   {new Date(moment.createdAt).toLocaleString("zh-CN")}
                 </span>
@@ -502,6 +521,7 @@ export function MomentListPage({ author }: { parentTab?: string; author: string 
   const { route } = useNav();
   const [rows, setRows] = useState<MomentRow[]>([]);
   const [loaded, setLoaded] = useState(false);
+  const authorMap = useAuthorMap();
 
   useEffect(() => {
     const key = author || "me";
@@ -517,7 +537,7 @@ export function MomentListPage({ author }: { parentTab?: string; author: string 
   return (
     <section className="secondary-page" data-testid="moment-list-page">
       <PageHeader
-        title={author && author !== "me" ? "她的动态" : "我的动态"}
+        title={author && author !== "me" ? `${authorMap.get(author) ? displayName(authorMap.get(author)!) : "她"}的动态` : "我的动态"}
         onBack={() => goBack("me")}
         testId="moment-list-header"
       />
@@ -532,9 +552,9 @@ export function MomentListPage({ author }: { parentTab?: string; author: string 
             {rows.map((m) => (
               <article key={m.id} className="moment-card" onClick={() => navigate(`/moment/${m.id}`)}>
                 <div className="moment-card__head">
-                  <Avatar src={m.authorAvatar} name={m.authorName} size={38} />
+                  <Avatar src={m.authorAvatar} name={authorDisplay(m, authorMap)} size={38} />
                   <div className="moment-card__who">
-                    <span className="moment-card__name">{m.authorName}</span>
+                    <span className="moment-card__name">{authorDisplay(m, authorMap)}</span>
                     <span className="moment-card__time">
                       {new Date(m.createdAt).toLocaleDateString("zh-CN")}
                     </span>

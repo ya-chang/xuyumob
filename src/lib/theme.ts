@@ -16,7 +16,7 @@ export interface ThemeConfig {
 }
 
 export const ACCENT_PRESETS = [
-  "#2f6fed", // 絮语蓝（默认）
+  "#476b9c", // Demo 蓝灰（默认）
   "#e5484d", // 珊瑚红
   "#e8833a", // 暖橙
   "#3aa675", // 森绿
@@ -28,7 +28,7 @@ export const ACCENT_PRESETS = [
 
 export const DEFAULT_THEME: ThemeConfig = {
   dark: "system",
-  accent: "#2f6fed",
+  accent: "#476b9c",
   smooth: 50,
   fontScale: 100,
   chatBg: null,
@@ -48,7 +48,10 @@ function readJson<T>(key: string, fallback: T): T {
 }
 
 export function loadTheme(): ThemeConfig {
-  return readJson<ThemeConfig>(KEY, DEFAULT_THEME);
+  const cfg = readJson<ThemeConfig>(KEY, DEFAULT_THEME);
+  // 旧默认强调色迁移到 Demo 蓝灰（用户手选其它预设不受影响）
+  if (cfg.accent === "#2f6fed") cfg.accent = DEFAULT_THEME.accent;
+  return cfg;
 }
 
 export function saveTheme(cfg: ThemeConfig): void {
@@ -65,17 +68,18 @@ export function saveTheme(cfg: ThemeConfig): void {
 
 function hexToRgba(hex: string, alpha: number): string {
   const m = /^#?([0-9a-f]{6})$/i.exec(hex.trim());
-  if (!m) return `rgba(47, 111, 237, ${alpha})`;
+  if (!m) return `rgba(71, 107, 156, ${alpha})`;
   const n = parseInt(m[1], 16);
   return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
 }
 
+// 与 tokens.css 字号阶梯同源：11/13/15/17（--font-title 为展示字号 20）
 const BASE_FONTS: Record<string, number> = {
   "--font-xs": 11,
   "--font-sm": 13,
   "--font-md": 15,
   "--font-lg": 17,
-  "--font-title": 22,
+  "--font-title": 20,
 };
 
 /** M4 审计④：记录主题包实际写入过的变量，停用/更换时先 removeProperty 旧值，防叠加残留。 */
@@ -137,8 +141,18 @@ function isDarkNow(cfg: ThemeConfig): boolean {
 export function applyTheme(cfg: ThemeConfig): void {
   const root = document.documentElement;
   root.dataset.theme = cfg.dark;
-  root.style.setProperty("--color-accent", cfg.accent);
-  root.style.setProperty("--color-accent-soft", hexToRgba(cfg.accent, 0.12));
+  // 默认强调色不写内联变量：让 tokens.css 的亮/暗 --accent（#476b9c / #86a8cc）生效；
+  // 用户手选预设时同时写 --accent 与 --color-accent 别名，两套消费方同源。
+  if (cfg.accent === DEFAULT_THEME.accent) {
+    for (const k of ["--accent", "--accent-soft", "--color-accent", "--color-accent-soft"]) {
+      root.style.removeProperty(k);
+    }
+  } else {
+    root.style.setProperty("--accent", cfg.accent);
+    root.style.setProperty("--accent-soft", hexToRgba(cfg.accent, 0.12));
+    root.style.setProperty("--color-accent", cfg.accent);
+    root.style.setProperty("--color-accent-soft", hexToRgba(cfg.accent, 0.12));
+  }
 
   // P11 主题包变量叠加（五段白名单已校验；后应用覆盖用户手调，停用即移除）
   // M4 审计④：先清上一次主题包写入的变量，防旧包变量残留叠加。
@@ -153,11 +167,12 @@ export function applyTheme(cfg: ThemeConfig): void {
 
   // 圆滑程度：smooth=0 直角倾向，50 为默认，100 最圆滑；全局圆角变量同比缩放。
   const f = 0.35 + (cfg.smooth / 100) * 1.3;
-  root.style.setProperty("--radius-xs", `${Math.round(6 * f)}px`);
-  root.style.setProperty("--radius-sm", `${Math.round(10 * f)}px`);
-  root.style.setProperty("--radius-md", `${Math.round(14 * f)}px`);
-  root.style.setProperty("--radius-lg", `${Math.round(20 * f)}px`);
-  root.style.setProperty("--radius-smooth", `${Math.round(14 * f)}px`);
+  // 基准圆角对齐 Demo 8/12/16/24（smooth=50 时 f=1，与 tokens.css 一致）
+  root.style.setProperty("--radius-xs", `${Math.round(8 * f)}px`);
+  root.style.setProperty("--radius-sm", `${Math.round(12 * f)}px`);
+  root.style.setProperty("--radius-md", `${Math.round(16 * f)}px`);
+  root.style.setProperty("--radius-lg", `${Math.round(24 * f)}px`);
+  root.style.setProperty("--radius-smooth", `${Math.round(16 * f)}px`);
   root.style.setProperty("--radius-tabbar", `${Math.round(Math.min(24, 14 * f))}px`);
 
   // 字号：在系统字体缩放之上按百分比叠加（应用内相对缩放）。
@@ -191,14 +206,22 @@ export function applyTheme(cfg: ThemeConfig): void {
 /* —— M8 双层扩展（06 Demo 插件扩展位规格栏）——
  * 层叠优先级（自低到高）：原版 tokens < 主题包 cssVars < 用户手调（同 cssVars 层，applyTheme 覆盖写）
  * < 按朋友聊天背景 < 自定义 CSS（最高层，独立 style 元素，可一键恢复）。
- * 插件 UI 挂点注册表：Demo 12 slot 中前端存在真实宿主的 5 个先落点，其余 7 个留 M9（诚实标注）。
+ * 插件 UI 挂点注册表：Demo 定版 12 slot 全量登记；宿主落点见
+ * src/components/PluginSlot.tsx（无插件时 hidden，不占视觉）。
  */
 export const PLUGIN_SLOT_IDS = [
-  "topbar-actions",
-  "chat-ctxbar-extra",
-  "chat-composer-tools",
-  "chat-emoji-tabs",
-  "me-entry-grid",
+  "chat.attach",
+  "chat.emoji",
+  "message.actions",
+  "chat.settings",
+  "friend.detail",
+  "moments.compose",
+  "mine.entries",
+  "settings.plugins",
+  "tabbar",
+  "topbar",
+  "theme.market",
+  "promptpack.market",
 ] as const;
 
 export type PluginSlotId = (typeof PLUGIN_SLOT_IDS)[number];
@@ -206,19 +229,77 @@ export type PluginSlotId = (typeof PLUGIN_SLOT_IDS)[number];
 const CUSTOM_CSS_STYLE_ID = "xuyu-custom-css";
 export const CUSTOM_CSS_SETTING_KEY = "theme.customCss";
 
-/** 应用自定义 CSS 层（最高优先级；来自 P10 外观页文本域，经后端 settingGet 传入）。 */
+/** 自定义 CSS 上限（字符数）。 */
+export const CUSTOM_CSS_MAX_CHARS = 32768;
+
+/**
+ * 自定义 CSS 净化（注入前校验，拒绝即整段不注入）：
+ * - 上限 32768 字符；
+ * - 拒绝 @import、url( 外链（http/https// 开头与 data: 均拒）、
+ *   expression(、javascript:、-moz-binding、</style。
+ * 检测先剥 CSS 注释并去空白/引号做归一化，防注释与空白绕过；
+ * 返回的 css 为原文（校验通过时不改写用户样式）。
+ */
+export function sanitizeCustomCss(css: string): { ok: boolean; css: string; error?: string } {
+  if (css.length > CUSTOM_CSS_MAX_CHARS) {
+    return { ok: false, css: "", error: `自定义 CSS 超过上限 ${CUSTOM_CSS_MAX_CHARS} 字符（当前 ${css.length}），请精简后重试。` };
+  }
+  const probe = css
+    .replace(/\/\*[\s\S]*?\*\//g, "")
+    // 解 CSS 转义（\75rl 等）防绕过关键字检测
+    .replace(/\\([0-9a-fA-F]{1,6})\s?/g, (_, hex: string) =>
+      String.fromCodePoint(parseInt(hex, 16)),
+    )
+    .replace(/[\s"']/g, "")
+    .toLowerCase();
+  const banned: Array<[string, string]> = [
+    ["@import", "@import"],
+    ["url(http", "url() 外链"],
+    ["url(https", "url() 外链"],
+    ["url(//", "url() 外链"],
+    ["url(data:", "url() data: 内嵌"],
+    ["expression(", "expression()"],
+    ["javascript:", "javascript:"],
+    ["-moz-binding", "-moz-binding"],
+    ["</style", "</style"],
+  ];
+  for (const [needle, label] of banned) {
+    if (probe.includes(needle)) {
+      return { ok: false, css: "", error: `自定义 CSS 包含不允许的内容：${label}，已拒绝保存。` };
+    }
+  }
+  return { ok: true, css };
+}
+
+/** 应用自定义 CSS 层（最高优先级；来自 P10 外观页文本域，经后端 settingGet 传入）。
+ *  先净化：校验拒绝时不注入且保留旧层（异常回滚），仅 console.warn。 */
 export function applyCustomCss(css: string | null | undefined): void {
   let el = document.getElementById(CUSTOM_CSS_STYLE_ID) as HTMLStyleElement | null;
   if (!css || !css.trim()) {
     el?.remove();
     return;
   }
-  if (!el) {
-    el = document.createElement("style");
-    el.id = CUSTOM_CSS_STYLE_ID;
-    document.head.appendChild(el);
+  const checked = sanitizeCustomCss(css);
+  if (!checked.ok) {
+    console.warn("[theme] 自定义 CSS 校验未通过，保留旧层不注入：", checked.error);
+    return;
   }
-  el.textContent = css;
+  const prev = el?.textContent ?? null;
+  try {
+    if (!el) {
+      el = document.createElement("style");
+      el.id = CUSTOM_CSS_STYLE_ID;
+      document.head.appendChild(el);
+    }
+    el.textContent = checked.css;
+  } catch (err) {
+    // 异常回滚：恢复旧层内容（无旧层则移除新元素）
+    console.warn("[theme] 自定义 CSS 注入异常，已回滚旧层：", err);
+    if (el) {
+      if (prev === null) el.remove();
+      else el.textContent = prev;
+    }
+  }
 }
 
 /** 一键恢复：清自定义 CSS 层（主题包/手调层由 resetTheme 负责）。 */

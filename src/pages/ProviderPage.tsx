@@ -17,6 +17,7 @@ import {
 } from "../lib/api";
 import { goBack, navigate, type TabKey } from "../lib/router";
 import { clampNumStr } from "../lib/num";
+import { displayName } from "../lib/display";
 
 type LoadState = "loading" | "ready" | "error";
 
@@ -317,7 +318,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
           <div className="notice-card notice-card--warn" data-testid="p12-unbound-hint">
             <Icon name="user" size={16} />
             <span>
-              还有 {unbound.length} 位朋友未绑定模型：{unbound.map((f) => f.name).join("、")}
+              还有 {unbound.length} 位朋友未绑定模型：{unbound.map((f) => displayName(f)).join("、")}
             </span>
             <button type="button" className="ghost-button ghost-button--sm" onClick={() => navigate("/contacts")} data-testid="p12-unbound-go">
               去绑定
@@ -383,8 +384,9 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
           <FoldSection title="Token 预算与摘要" testId="p12-budget-fold">
           <section className="budget-card" data-testid="p12-budget">
             <h2 className="section-title">Token 预算</h2>
+            <p className="hint-line">不懂就别动，推荐值就是稳妥值；调乱了点下面「恢复推荐值」，再保存。</p>
             <label className="field">
-              <span className="field__label">单轮回复上限（Token）</span>
+              <span className="field__label">单轮回复上限（Token，推荐 {DEFAULT_BUDGET.maxOutputTokens}）</span>
               <input
                 className="field__input"
                 type="number"
@@ -399,9 +401,10 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
                 }}
                 data-testid="p12-budget-max-output"
               />
+              <span className="hint-line">一条回复最多写多长，这是上限不是目标。调小更省 Token 但可能截断长话；调大能写长篇、每轮更贵。推荐 512–1024。</span>
             </label>
             <label className="field">
-              <span className="field__label">每日用量提醒阈值（Token）</span>
+              <span className="field__label">每日用量提醒阈值（Token，推荐 {DEFAULT_BUDGET.dailyWarnTokens}）</span>
               <input
                 className="field__input"
                 type="number"
@@ -416,9 +419,10 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
                 }}
                 data-testid="p12-budget-daily-warn"
               />
+              <span className="hint-line">一天累计用量超过这个数就提醒你（只提醒，不停聊）。怕花超就调小，嫌烦就调大。</span>
             </label>
             <label className="field">
-              <span className="field__label">上下文自动压缩阈值（%）</span>
+              <span className="field__label">上下文自动压缩阈值（%，推荐 {DEFAULT_BUDGET.compressPct}%）</span>
               <input
                 className="field__input"
                 type="number"
@@ -433,7 +437,16 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
                 }}
                 data-testid="p12-budget-compress"
               />
+              <span className="hint-line">上下文占用到这个比例就把旧对话压成摘要。调小：更早压缩、更省 Token，但细节丢得早；调大：记得更全，接近上限时更贵。</span>
             </label>
+            <button
+              type="button"
+              className="ghost-button"
+              data-testid="p12-budget-reset-rec"
+              onClick={() => setBudget({ ...DEFAULT_BUDGET })}
+            >
+              恢复推荐值（上限 {DEFAULT_BUDGET.maxOutputTokens} / 每日提醒 {DEFAULT_BUDGET.dailyWarnTokens} / 压缩 {DEFAULT_BUDGET.compressPct}%）
+            </button>
 
             <h2 className="section-title">摘要方式（滚动摘要）</h2>
             <label className="radio-row" data-testid="p12-summary-local">
@@ -666,7 +679,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
               </p>
             ) : deleteTargets && deleteTargets.length > 0 ? (
               <p className="form-error" data-testid="p12-delete-affected">
-                以下 {deleteTargets.length} 位朋友正在使用它，删除后需要重新绑定：{deleteTargets.map((f) => f.name).join("、")}
+                以下 {deleteTargets.length} 位朋友正在使用它，删除后需要重新绑定：{deleteTargets.map((f) => displayName(f)).join("、")}
               </p>
             ) : deleteTargets ? (
               <p data-testid="p12-delete-safe">当前没有朋友在使用它。</p>

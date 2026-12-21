@@ -13,6 +13,7 @@ import {
 import { goBack, type TabKey } from "../lib/router";
 import { applyTheme, loadTheme, saveTheme } from "../lib/theme";
 import { hideBrokenImg } from "../lib/img-fallback";
+import { PluginSlot } from "../components/PluginSlot";
 
 /** 官方市场 registry 三源降级（强制 https）：官网主源 → CDN 备源 → GitHub Release 备源。 */
 const REGISTRY_SOURCES = [
@@ -378,6 +379,10 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
             </button>
           ))}
         </div>
+
+        {/* 插件宿主：主题市场 / 提示词包市场槽（按当前分类呈现，全部页两者都放） */}
+        {tab === "theme" || tab === "all" ? <PluginSlot id="theme.market" /> : null}
+        {tab === "prompt" || tab === "all" ? <PluginSlot id="promptpack.market" /> : null}
 
         {marketError ? (
           <div className="notice-card notice-card--warn" data-testid="p11-market-error">

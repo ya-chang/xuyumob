@@ -13,7 +13,7 @@
   background: var(--bg);
 }
 
-/* —— 顶栏：56px 玻璃、返回 + 朋友（头像/名/状态/模型）+ 更多 —— */
+/* —— 顶栏：56px 玻璃、返回 + 显示名/状态点 + 更多（无头像/状态文字/模型名）—— */
 .chat-topbar {
   height: var(--topbar-h);
   padding: 0 var(--page-pad);
@@ -40,36 +40,6 @@
   text-align: left;
 }
 
-.chat-topbar__avatar {
-  width: 36px;
-  height: 36px;
-  border-radius: 30%;
-  object-fit: cover;
-  flex-shrink: 0;
-  background: var(--surface-3);
-}
-
-.chat-topbar__avatar--placeholder {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  background: var(--accent-soft);
-  color: var(--accent);
-}
-
-.chat-topbar__text {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.chat-topbar__namerow {
-  display: flex;
-  align-items: center;
-  gap: var(--space-2);
-  min-width: 0;
-}
-
 .chat-topbar__name {
   font-size: var(--font-md);
   font-weight: 600;
@@ -79,28 +49,14 @@
   white-space: nowrap;
 }
 
-.chat-topbar__status {
-  display: inline-flex;
-  align-items: center;
-  gap: var(--space-1);
-  font-size: var(--font-2xs);
-  color: var(--text-3);
-  flex-shrink: 0;
-}
-
-.chat-topbar__status .status-dot {
+/* 状态点紧贴名字：绿=在线（关作息恒绿），灰=休息中；只用点不用文字 */
+.chat-topbar__dot {
   position: static;
-  width: 6px;
-  height: 6px;
+  width: 8px;
+  height: 8px;
   border: none;
-}
-
-.chat-topbar__model {
-  font-size: var(--font-xs);
-  color: var(--text-3);
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  box-sizing: border-box;
+  flex-shrink: 0;
 }
 
 /* —— 上下文条：常驻输入框上方，一行明示 朋友 · 模型 · Token · 占比（Demo 规格栏）—— */
@@ -240,13 +196,24 @@
   flex-direction: row-reverse;
 }
 
+/* 气泡旁头像是按钮：单击进详情、双击拍一拍（280ms 守卫在 ChatPage） */
+.msg-avatar-btn {
+  border: none;
+  background: transparent;
+  padding: 0;
+  flex-shrink: 0;
+  margin-top: 2px;
+  cursor: pointer;
+  -webkit-tap-highlight-color: transparent;
+}
+
 .msg-avatar {
   width: 32px;
   height: 32px;
   border-radius: 30%;
   object-fit: cover;
   flex-shrink: 0;
-  margin-top: 2px;
+  display: block;
   background: var(--surface-3);
 }
 
@@ -304,6 +271,50 @@
   max-height: 120px;
   border-radius: var(--radius-sm);
   display: block;
+}
+
+/* 气泡内引用块：作者名 + 原文（最多两行），点按跳原消息并高亮 */
+.msg-quote {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  max-width: 100%;
+  margin-bottom: var(--space-1);
+  padding: var(--space-2) var(--space-3);
+  background: var(--surface-2);
+  border: none;
+  border-left: 3px solid var(--accent);
+  border-radius: var(--radius-sm);
+  text-align: left;
+  cursor: pointer;
+}
+
+.msg-quote__author {
+  font-size: var(--font-2xs);
+  font-weight: 600;
+  color: var(--accent);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.msg-quote__text {
+  font-size: var(--font-xs);
+  color: var(--text-2);
+  overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* 墓碑态：原消息已删除，不可点 */
+.msg-quote--tombstone {
+  border-left-color: var(--text-4);
+  color: var(--text-3);
+  font-size: var(--font-xs);
+  font-style: italic;
+  cursor: default;
 }
 
 .msg-line {
@@ -473,9 +484,9 @@
   100% { opacity: 1; }
 }
 
-/* 引用跳转/搜索锚点高亮（Demo：黄晕渐隐） */
+/* 引用跳转/搜索锚点高亮闪烁（Demo：约 1.6s 黄晕渐隐） */
 .msg-anchored {
-  animation: msg-flash 2.4s var(--ease);
+  animation: msg-flash 1.6s var(--ease);
 }
 
 @keyframes msg-flash {
@@ -865,6 +876,55 @@
   gap: var(--space-3);
   min-height: var(--touch-min);
   padding: var(--space-2) 0;
+}
+
+/* 聊天设置：作息总开关 / 休息时回复子设置 / 拍一拍后缀 */
+.chat-setting__lab {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
+}
+
+.chat-setting__sub {
+  display: block;
+  font-size: var(--font-2xs);
+  color: var(--text-3);
+  font-weight: 400;
+}
+
+.chat-rest-modes {
+  border: none;
+  margin: 0;
+  padding: 0 0 var(--space-2) var(--space-4);
+  display: flex;
+  flex-direction: column;
+}
+
+.chat-rest-modes legend {
+  padding: var(--space-1) 0;
+}
+
+.chat-rest-modes__row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--touch-min);
+  cursor: pointer;
+}
+
+.chat-pat-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-3);
+  min-height: var(--touch-min);
+  padding: var(--space-2) 0;
+}
+
+.chat-pat-row__input {
+  width: 120px;
+  flex-shrink: 0;
 }
 
 /* —— 自适应：412 档气泡上限放宽 —— */

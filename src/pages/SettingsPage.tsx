@@ -9,6 +9,7 @@ import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
 import { SETTING_KEYS, api, appApi, playNotifySound } from "../lib/api";
 import { goBack, navigate, type TabKey } from "../lib/router";
+import { PluginSlot } from "../components/PluginSlot";
 
 function fmtToggle(v: string | null, def: boolean): boolean {
   if (v == null) return def;
@@ -95,6 +96,9 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
             </button>
           ))}
         </div>
+
+        {/* 插件宿主：设置页插件槽（仅启用插件时呈现） */}
+        <PluginSlot id="settings.plugins" />
 
         <FoldSection title="聊天细节" testId="p14-fold-chat">
         <div className="detail-actions detail-actions--switches">

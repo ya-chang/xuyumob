@@ -220,3 +220,36 @@ describe("P07 标签/关键词输入（M5 修复轮 P1-32：逗号不被吞）",
     });
   });
 });
+
+describe("P07 定版：网名/备注、作息总开关、采样拉条", () => {
+  it("字段改名网名/备注（显示名）；关作息收起时段与休息时回复", async () => {
+    localStorage.clear();
+    render(<FriendEditPage parentTab="contacts" friendId="new" />);
+    await screen.findByTestId("p07-name");
+    expect(document.body.textContent).toContain("网名（必填）");
+    expect(document.body.textContent).toContain("备注（显示名）");
+    expect(document.body.textContent).toContain("备注优先");
+    expect(screen.getByTestId("p07-wake-start")).toBeTruthy();
+    expect(screen.getByTestId("p07-rest-reply")).toBeTruthy();
+    await userEvent.click(screen.getByTestId("p07-schedule-toggle"));
+    expect(screen.queryByTestId("p07-wake-start")).toBeNull();
+    expect(screen.queryByTestId("p07-rest-reply")).toBeNull();
+    expect(screen.getByTestId("p07-schedule-off-hint").textContent).toContain("恒为绿点");
+  });
+
+  it("采样拉条有说明与推荐值，恢复推荐真实改值", async () => {
+    render(<FriendEditPage parentTab="contacts" friendId="new" />);
+    await screen.findByTestId("p07-name");
+    await userEvent.click(screen.getByTestId("p07-tab-advanced"));
+    await userEvent.click(screen.getByTestId("p07-fold-params"));
+    const temp = (await screen.findByTestId("p07-sampling-temperature")) as HTMLInputElement;
+    expect(temp.type).toBe("range");
+    expect(screen.getByTestId("p07-slider-temperature").textContent).toContain("推荐");
+    fireEvent.change(temp, { target: { value: "1.5" } });
+    expect((screen.getByTestId("p07-sampling-temperature") as HTMLInputElement).value).toBe("1.5");
+    await userEvent.click(screen.getByTestId("p07-sampling-reset-temperature"));
+    expect((screen.getByTestId("p07-sampling-temperature") as HTMLInputElement).value).toBe("0.8");
+    await userEvent.click(screen.getByTestId("p07-params-reset-all"));
+    expect((screen.getByTestId("p07-max-reply") as HTMLInputElement).value).toBe("1024");
+  });
+});

@@ -24,6 +24,43 @@ import {
 } from "../lib/router";
 import { takePendingDraft } from "../lib/pendingDraft";
 import { clampNumStr } from "../lib/num";
+import {
+  isScheduleOn,
+  restReplyMode,
+  setRestReplyMode,
+  setScheduleOn,
+  type RestReplyMode,
+} from "../lib/presence";
+
+const REST_REPLY_OPTIONS: Array<[RestReplyMode, string, string]> = [
+  ["normal", "正常回复", "休息时段也照常回复"],
+  ["sleepy", "困倦简短", "回复变短、带一点睡意，像被吵醒但愿意陪你聊"],
+  ["offline", "不回复", "休息时段发的消息先留着，对方在线后再回复，不消耗 Token"],
+];
+
+/** 采样拉条定义（定版 Demo）：通俗说明 + 推荐值；携带对话轮数无后端字段，不做假设置。 */
+const SAMPLING_SLIDERS = [
+  {
+    key: "temperature", label: "温度 Temperature", min: 0, max: 2, step: 0.1, rec: 0.8,
+    ends: ["← 稳定", "发散 →"],
+    help: "控制「胡思乱想」的程度。调小：更稳、更贴人设；调大：更活泼有惊喜，太高会跑题。推荐 0.7–0.9，日常聊天 0.8。",
+  },
+  {
+    key: "topP", label: "Top P（选词范围）", min: 0, max: 1, step: 0.05, rec: 0.9,
+    ends: ["← 保守", "丰富 →"],
+    help: "每句话从多大的词库里选词。调小只用最稳妥的说法，调大说法更丰富。推荐 0.9。它和温度作用相近，二选一调，别两个一起拉满。",
+  },
+  {
+    key: "presencePenalty", label: "存在惩罚 Presence", min: -2, max: 2, step: 0.1, rec: 0.3,
+    ends: ["← 爱聊旧话题", "爱换新话题 →"],
+    help: "防「车轱辘话」（话题层面）。调大更愿意聊新话题；调小或负数会一再提起聊过的事。推荐 0–0.5。",
+  },
+  {
+    key: "frequencyPenalty", label: "频率惩罚 Frequency", min: -2, max: 2, step: 0.1, rec: 0.2,
+    ends: ["← 允许复读", "不复读 →"],
+    help: "防「复读机」（用词层面）。调大越不重复同一个词和口头禅，太高说话会别扭。推荐 0–0.5；和存在惩罚别同时拉高。",
+  },
+] as const;
 
 type EditTab = "basic" | "persona" | "advanced";
 
@@ -121,10 +158,15 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
     text.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
   const [dup, setDup] = useState<{ id: string; name: string } | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState({ worldbook: false, opening: false, params: false });
+  // 作息总开关 + 休息时回复：编辑段本地态，保存后才写 presence（定版语义）
+  const [scheduleOn, setScheduleOnState] = useState(() => (isNew ? true : isScheduleOn(friendId)));
+  const [restMode, setRestModeState] = useState<RestReplyMode>(() =>
+    isNew ? "normal" : restReplyMode(friendId),
+  );
   const avatarInput = useRef<HTMLInputElement>(null);
   const coverInput = useRef<HTMLInputElement>(null);
 
-  const snapshot = JSON.stringify([draft, lorebook]);
+  const snapshot = JSON.stringify([draft, lorebook, scheduleOn, restMode]);
   const dirty = loaded && snapshot !== baseline;
 
   useEffect(() => {
@@ -136,7 +178,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
         if (!alive) return;
         setDraft(d);
         setLorebook([]);
-        setBaseline(JSON.stringify([d, []]));
+        setBaseline(JSON.stringify([d, [], true, "normal"]));
         setLoaded(true);
         return;
       }
@@ -166,7 +208,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
         };
         setDraft(d);
         setLorebook(view.lorebook);
-        setBaseline(JSON.stringify([d, view.lorebook]));
+        setBaseline(JSON.stringify([d, view.lorebook, isScheduleOn(friendId), restReplyMode(friendId)]));
         setLoaded(true);
       } catch {
         if (alive) setLoadError(true);
@@ -260,7 +302,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
     setSaveError(null);
     const name = draft.name.trim();
     if (!name) {
-      setSaveError("请填写名字");
+      setSaveError("请填写网名");
       return null;
     }
     setSaving(true);
@@ -284,7 +326,10 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
         kwText[i] !== undefined ? { ...x, keywords: parseTags(kwText[i]) } : x,
       );
       const saved = await api.friendSaveFull(target, loreMerged);
-      setBaseline(JSON.stringify([target, lorebook]));
+      // 作息总开关/休息时回复保存后生效（含新建朋友拿到 id 后落 presence）
+      setScheduleOn(saved.full.id, scheduleOn);
+      setRestReplyMode(saved.full.id, restMode);
+      setBaseline(JSON.stringify([target, lorebook, scheduleOn, restMode]));
       setDraft(target);
       return saved.full.id;
     } catch (e) {
@@ -324,6 +369,8 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
           : { ...draft, id: null, name: `${dup.name}(副本)`, tags: tagsText !== null ? parseTags(tagsText) : draft.tags };
       // 审计⑪：原子落库。
       const saved = await api.friendSaveFull(target, lore);
+      setScheduleOn(saved.full.id, scheduleOn);
+      setRestReplyMode(saved.full.id, restMode);
       setDup(null);
       setLeaveGuard(null);
       if (keptLorebook) {
@@ -462,12 +509,14 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
               />
             </div>
             <label className="field">
-              <span className="field__label">名字（必填）</span>
+              <span className="field__label">网名（必填）</span>
               <input className="field__input" value={draft.name} maxLength={40} onChange={(e) => setDraft({ ...draft, name: e.target.value })} data-testid="p07-name" />
+              <span className="hint-line">朋友自己的名字；详情里会以小字显示。</span>
             </label>
             <label className="field">
-              <span className="field__label">备注</span>
+              <span className="field__label">备注（显示名）</span>
               <input className="field__input" value={draft.remark ?? ""} onChange={(e) => setDraft({ ...draft, remark: e.target.value })} data-testid="p07-remark" />
+              <span className="hint-line">备注优先：填了备注，消息列表、通讯录、详情、动态都显示备注；留空显示网名。搜索网名和备注都能找到。</span>
             </label>
             <label className="field">
               <span className="field__label">签名</span>
@@ -493,24 +542,66 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
               <input className="field__input" value={draft.groupName ?? ""} onChange={(e) => setDraft({ ...draft, groupName: e.target.value })} data-testid="p07-group" />
             </label>
             <div className="field">
-              <span className="field__label">作息（清醒时段，驱动清醒/休息状态）</span>
-              <div className="field__row">
+              <label className="switch-row" data-testid="p07-schedule-row">
+                <span>
+                  作息
+                  <small>{scheduleOn ? "开启：按起床 / 睡觉时间走，休息时段灰点" : "关闭：没有作息，随时都能聊，恒绿点"}</small>
+                </span>
                 <input
-                  className="field__input"
-                  type="time"
-                  value={draft.schedule.start}
-                  onChange={(e) => setDraft({ ...draft, schedule: { ...draft.schedule, start: e.target.value } })}
-                  data-testid="p07-wake-start"
+                  type="checkbox"
+                  checked={scheduleOn}
+                  data-testid="p07-schedule-toggle"
+                  onChange={(e) => setScheduleOnState(e.target.checked)}
                 />
-                <span>至</span>
-                <input
-                  className="field__input"
-                  type="time"
-                  value={draft.schedule.end}
-                  onChange={(e) => setDraft({ ...draft, schedule: { ...draft.schedule, end: e.target.value } })}
-                  data-testid="p07-wake-end"
-                />
-              </div>
+              </label>
+              {scheduleOn ? (
+                <>
+                  <div className="field__row">
+                    <label className="field">
+                      <span className="field__label">起床时间</span>
+                      <input
+                        className="field__input"
+                        type="time"
+                        value={draft.schedule.start}
+                        onChange={(e) => setDraft({ ...draft, schedule: { ...draft.schedule, start: e.target.value } })}
+                        data-testid="p07-wake-start"
+                      />
+                    </label>
+                    <label className="field">
+                      <span className="field__label">睡觉时间</span>
+                      <input
+                        className="field__input"
+                        type="time"
+                        value={draft.schedule.end}
+                        onChange={(e) => setDraft({ ...draft, schedule: { ...draft.schedule, end: e.target.value } })}
+                        data-testid="p07-wake-end"
+                      />
+                    </label>
+                  </div>
+                  <span className="field__label">休息时回复（作息的子设置）</span>
+                  <div className="segmented segmented--sub" role="group" aria-label="休息时回复" data-testid="p07-rest-reply">
+                    {REST_REPLY_OPTIONS.map(([mode, label]) => (
+                      <button
+                        key={mode}
+                        type="button"
+                        className={`segmented__item ${restMode === mode ? "segmented__item--active" : ""}`}
+                        data-testid={`p07-rest-reply-${mode}`}
+                        onClick={() => setRestModeState(mode)}
+                      >
+                        {label}
+                      </button>
+                    ))}
+                  </div>
+                  <span className="hint-line" data-testid="p07-rest-reply-hint">
+                    {REST_REPLY_OPTIONS.find(([m]) => m === restMode)?.[2]}
+                  </span>
+                </>
+              ) : (
+                <span className="hint-line" data-testid="p07-schedule-off-hint">
+                  已关闭作息：这位朋友没有作息，随时随地都能聊，状态点恒为绿点，永不进入休息。
+                  起床 / 睡觉时间与休息时回复设置保留，重新开启作息后恢复。保存后生效。
+                </span>
+              )}
             </div>
             <div className="field__row">
               <label className="field">
@@ -765,47 +856,87 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
             </button>
             {advancedOpen.params ? (
               <div data-testid="p07-params">
-                {([
-                  ["temperature", "温度 temperature", 0, 2, 0.1],
-                  ["topP", "核采样 top_p", 0, 1, 0.05],
-                  ["presencePenalty", "存在惩罚", -2, 2, 0.1],
-                  ["frequencyPenalty", "频率惩罚", -2, 2, 0.1],
-                ] as const).map(([key, label, min, max, step]) => (
-                  <label className="field" key={key}>
-                    <span className="field__label">{label}（留空用默认）</span>
-                    <input
-                      className="field__input"
-                      type="number"
-                      min={min}
-                      max={max}
-                      step={step}
-                      value={draft.persona.sampling?.[key] ?? ""}
-                      onChange={(e) => setSampling({ [key]: e.target.value === "" ? null : Number(e.target.value) } as Partial<SamplingInput>)}
-                      onBlur={(e) => {
-                        const v = clampNumStr(e.target.value, min, max);
-                        if (v !== e.target.value) setSampling({ [key]: v === "" ? null : Number(v) } as Partial<SamplingInput>);
-                      }}
-                      data-testid={`p07-sampling-${key}`}
-                    />
-                  </label>
-                ))}
-                <label className="field">
-                  <span className="field__label">回复长度上限（Token，留空用全局单轮上限）</span>
+                <p className="hint-line">
+                  这些拉条只影响这位朋友怎么说话、每轮花多少 Token。不懂就别动，推荐值就是稳妥值；调乱了点「恢复推荐值」。
+                  未单独设置时按推荐值显示，拖动后才单独保存。
+                </p>
+                {SAMPLING_SLIDERS.map(({ key, label, min, max, step, rec, ends, help }) => {
+                  const value = draft.persona.sampling?.[key] ?? rec;
+                  return (
+                    <div className="field" key={key} data-testid={`p07-slider-${key}`}>
+                      <span className="field__label">
+                        {label}：{value}
+                        {value === rec ? "（推荐）" : `（推荐 ${rec}）`}
+                      </span>
+                      <input
+                        className="field__input"
+                        type="range"
+                        min={min}
+                        max={max}
+                        step={step}
+                        value={value}
+                        aria-label={label}
+                        onChange={(e) => setSampling({ [key]: Number(e.target.value) } as Partial<SamplingInput>)}
+                        data-testid={`p07-sampling-${key}`}
+                      />
+                      <span className="hint-line">{ends[0]}　{ends[1]}</span>
+                      <span className="hint-line">{help}</span>
+                      <button
+                        type="button"
+                        className="ghost-button ghost-button--sm"
+                        data-testid={`p07-sampling-reset-${key}`}
+                        onClick={() => setSampling({ [key]: rec } as Partial<SamplingInput>)}
+                      >
+                        恢复推荐值 {rec}
+                      </button>
+                    </div>
+                  );
+                })}
+                <div className="field" data-testid="p07-slider-maxReplyTokens">
+                  <span className="field__label">
+                    单轮最大输出 Token：{draft.persona.sampling?.maxReplyTokens ?? 1024}
+                    {(draft.persona.sampling?.maxReplyTokens ?? 1024) === 1024 ? "（推荐）" : "（推荐 1024）"}
+                  </span>
                   <input
                     className="field__input"
-                    type="number"
-                    inputMode="numeric"
-                    min={1}
-                    max={100000}
-                    value={draft.persona.sampling?.maxReplyTokens ?? ""}
-                    onChange={(e) => setSampling({ maxReplyTokens: e.target.value === "" ? null : Number(e.target.value) })}
-                    onBlur={(e) => {
-                      const v = clampNumStr(e.target.value, 1, 100000);
-                      if (v !== e.target.value) setSampling({ maxReplyTokens: v === "" ? null : Number(v) });
-                    }}
+                    type="range"
+                    min={128}
+                    max={4096}
+                    step={128}
+                    value={draft.persona.sampling?.maxReplyTokens ?? 1024}
+                    aria-label="单轮最大输出 Token"
+                    onChange={(e) => setSampling({ maxReplyTokens: Number(e.target.value) })}
                     data-testid="p07-max-reply"
                   />
-                </label>
+                  <span className="hint-line">← 短而省　能长篇 · 更贵 →</span>
+                  <span className="hint-line">
+                    一条回复最多能写多长，这是上限、不是目标。调小更短更省 Token，但长话可能被截断；调大能写长篇，每轮也更贵。推荐 512–1024。
+                  </span>
+                  <button
+                    type="button"
+                    className="ghost-button ghost-button--sm"
+                    data-testid="p07-sampling-reset-maxReplyTokens"
+                    onClick={() => setSampling({ maxReplyTokens: 1024 })}
+                  >
+                    恢复推荐值 1024
+                  </button>
+                </div>
+                <button
+                  type="button"
+                  className="ghost-button"
+                  data-testid="p07-params-reset-all"
+                  onClick={() =>
+                    setSampling({
+                      temperature: 0.8,
+                      topP: 0.9,
+                      presencePenalty: 0.3,
+                      frequencyPenalty: 0.2,
+                      maxReplyTokens: 1024,
+                    })
+                  }
+                >
+                  全部恢复推荐值
+                </button>
               </div>
             ) : null}
           </div>
@@ -844,7 +975,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
       ) : null}
 
       {dup ? (
-        <Sheet onClose={() => void resolveDup("cancel")} testId="p07-dup-dialog" closeOnMask={false} title={<>已有同名朋友「{dup.name}」</>}>
+        <Sheet onClose={() => void resolveDup("cancel")} testId="p07-dup-dialog" closeOnMask={false} title={<>已有同网名朋友「{dup.name}」</>}>
             <div className="leave-actions">
               <button type="button" className="primary-button" onClick={() => void resolveDup("replace")} data-testid="p07-dup-replace">
                 覆盖（用当前内容替换他）
