@@ -29,4 +29,4 @@ jobs:
           echo "XUYU_KEYSTORE_PROPERTIES=$RUNNER_TEMP/keystore.properties" >> $GITHUB_ENV
       - run: bash scripts/ci-build.sh
       - uses: actions/upload-artifact@v4
-        with: { name: xuyu-arm64-apk, path: dist
+        with: { name: xuyu-arm64-apk, path: dist/xuyu-arm64.apk }
