@@ -1,4 +1,5 @@
 import { Sheet } from "../components/Sheet";
+import { Icon } from "../components/Icon";
 import { useEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { PageHeader } from "../components/ShellParts";
@@ -213,6 +214,7 @@ export function MeEditPage(): ReactElement {
                   }
                 }}
               >
+                <Icon name="save" size={20} />
                 保存并退出
               </button>
               <button
@@ -225,6 +227,7 @@ export function MeEditPage(): ReactElement {
                   forceLeave(intent);
                 }}
               >
+                <Icon name="trash-2" size={20} />
                 不保存退出
               </button>
               <button
@@ -233,6 +236,7 @@ export function MeEditPage(): ReactElement {
                 data-testid="me-edit-leave-stay"
                 onClick={() => setConfirmLeave(null)}
               >
+                <Icon name="pencil" size={20} />
                 继续编辑
               </button>
             </div>

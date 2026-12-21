@@ -185,6 +185,10 @@ pub struct ChatEngine {
     pub memory: Arc<Memory>,
     pub emotion: Arc<Emotion>,
     recent_replies: Mutex<HashMap<String, Vec<String>>>,
+    /// 本轮真实记忆注入量（估算 token，按朋友）：build_system_prompt 组装时
+    /// 按实际注入的相关记忆（去重后）+ 摘要逐条计，壳层生成结束后取走落库。
+    /// 旧实现壳层在 prepare 时读回上轮落库值再写回（循环自证，永不更新）。
+    last_inject_tokens: Mutex<HashMap<String, usize>>,
 }
 
 impl ChatEngine {
@@ -193,7 +197,17 @@ impl ChatEngine {
             memory,
             emotion,
             recent_replies: Mutex::new(HashMap::new()),
+            last_inject_tokens: Mutex::new(HashMap::new()),
         }
+    }
+
+    /// 取走某朋友最近一轮的真实记忆注入量（取后清除，防下一轮未组 prompt 时
+    /// 把旧值冒充本轮）。本轮未组 system prompt（模板/跳过回复等）返回 None。
+    pub fn take_last_inject_tokens(&self, friend_id: &str) -> Option<usize> {
+        self.last_inject_tokens
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(friend_id))
     }
 }
 
@@ -449,6 +463,18 @@ impl ChatEngine {
         // 与消息本体注入形成同句双注入——去重（与本条正文完全相同的记忆不注入）。
         let context = self.memory.get_context(&params.content);
         let relevant = Self::dedupe_relevant(&context.relevant_memories, params.content.trim());
+        // 本轮真实注入量：实际进 prompt 的相关记忆（去重后）+ 摘要逐条估算，
+        // 与 fit_budget 的 600 上限同口径；recent_messages 不经记忆块注入
+        // （历史走消息数组），不计。壳层生成结束后 take 落库。
+        let injected_tokens: usize = relevant.iter().map(|item| est_tokens(item)).sum::<usize>()
+            + context
+                .summaries
+                .iter()
+                .map(|item| est_tokens(item))
+                .sum::<usize>();
+        if let Ok(mut map) = self.last_inject_tokens.lock() {
+            map.insert(params.friend_id.clone(), injected_tokens);
+        }
         if !relevant.is_empty() {
             parts.push(format!(
                 "\n## 相关记忆\n{}",
@@ -967,6 +993,30 @@ mod tests {
             prompt.contains("相关记忆") || prompt.contains("最近话题"),
             "召回词应命中记忆层注入"
         );
+    }
+
+    #[test]
+    fn last_inject_tokens_records_actual_injection_and_clears_on_take() {
+        // 无记忆时本轮注入量为真实 0（不是读回旧值）。
+        let engine = engine();
+        let params = base_params();
+        let _ = engine.build_system_prompt(&params, "", "neutral");
+        assert_eq!(engine.take_last_inject_tokens("f1"), Some(0));
+        // take 后清除：未再组 prompt 时不得把旧值冒充本轮。
+        assert_eq!(engine.take_last_inject_tokens("f1"), None);
+
+        // 有召回命中时注入量随实际注入内容 >0 且 ≤600 上限口径。
+        engine.memory.set_character("f1");
+        engine.memory.add_message("user", "我们约定去海边看日出，还要带上相机和野餐垫");
+        let mut params = base_params();
+        params.content = "还记得去海边的约定吗".to_string();
+        let prompt = engine.build_system_prompt(&params, "", "neutral");
+        assert!(prompt.contains("相关记忆") || prompt.contains("最近话题"));
+        let injected = engine
+            .take_last_inject_tokens("f1")
+            .expect("组 prompt 后应记录本轮注入量");
+        assert!(injected > 0, "有记忆注入时注入量应 >0，实际 {injected}");
+        assert!(injected <= 600, "注入量不得突破 600 口径，实际 {injected}");
     }
 
     #[test]

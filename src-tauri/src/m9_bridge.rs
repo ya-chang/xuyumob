@@ -32,17 +32,27 @@ pub fn memory_stats(state: State<'_, AppState>, friend_id: String) -> Result<m9_
 
 #[tauri::command]
 pub fn memory_anchor_add(state: State<'_, AppState>, friend_id: String, content: String) -> Result<String, String> {
-    with_db(&state, |conn| m9_ops::add_anchor(conn, &friend_id, &content))
+    let id = with_db(&state, |conn| m9_ops::add_anchor(conn, &friend_id, &content))?;
+    // 锚点直写库后失效引擎缓存：否则缓存会话不含新锚点，下轮整会话保存
+    // 会把它当「消失条目」物理删除（memory_store 另有合并保护双保险），
+    // 且新锚点在缓存失效前也不会被注入。
+    state.engine.memory.invalidate_session(&friend_id);
+    Ok(id)
 }
 
 #[tauri::command]
 pub fn memory_anchor_delete(state: State<'_, AppState>, friend_id: String, id: String) -> Result<bool, String> {
-    with_db(&state, |conn| m9_ops::delete_anchor(conn, &friend_id, &id))
+    let deleted = with_db(&state, |conn| m9_ops::delete_anchor(conn, &friend_id, &id))?;
+    // 同上：删锚点后缓存会话仍含旧锚点会继续注入，失效后下轮重载。
+    state.engine.memory.invalidate_session(&friend_id);
+    Ok(deleted)
 }
 
 #[tauri::command]
 pub fn memory_anchor_clear(state: State<'_, AppState>, friend_id: String) -> Result<usize, String> {
-    with_db(&state, |conn| m9_ops::clear_anchors(conn, &friend_id))
+    let cleared = with_db(&state, |conn| m9_ops::clear_anchors(conn, &friend_id))?;
+    state.engine.memory.invalidate_session(&friend_id);
+    Ok(cleared)
 }
 
 #[tauri::command]

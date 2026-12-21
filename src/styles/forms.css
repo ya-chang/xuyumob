@@ -990,8 +990,8 @@ button.switch-row--link {
 .form-field {
   display: flex;
   flex-direction: column;
-  gap: 6px;
-  margin: 0 0 var(--sp-4);
+  gap: 4px;
+  margin: 0 0 var(--sp-3);
 }
 .field__label,
 .form-label {
@@ -999,15 +999,17 @@ button.switch-row--link {
   font-size: var(--fs-sub);
   font-weight: var(--fw-normal);
   color: var(--ink-2);
-  line-height: var(--lh-body);
+  line-height: 1.4;
 }
 .field__input,
 .text-input,
 .select-input,
 textarea.text-input {
   width: 100%;
-  min-height: 48px;
-  padding: 10px var(--sp-3);
+  /* 定版 Demo 单行输入恒 48：定高而非 min-height+上下 padding，
+     免得行高/系统字体缩放把框撑高（真机新建朋友基础段输入框过高） */
+  height: 48px;
+  padding: 0 var(--sp-3);
   border: 1px solid transparent;
   border-radius: var(--r-md);
   background: var(--surface-2);
@@ -1025,8 +1027,16 @@ textarea.text-input {
   outline: none;
 }
 .field__input--area {
+  height: auto;
   min-height: 72px;
   padding: var(--sp-3);
+  line-height: 1.6;
+  resize: vertical;
+}
+textarea.text-input {
+  height: auto;
+  min-height: 72px;
+  padding: 10px var(--sp-3);
   line-height: 1.6;
   resize: vertical;
 }
@@ -1574,3 +1584,17 @@ input[type="range"].field__input {
   width: 36px; height: 36px; border-radius: 10px; background: var(--surface-2);
   color: var(--ink-2); display: grid; place-items: center; flex: none;
 }
+/* 无图标的菜单项不画空图标块（真机：未保存抽屉三项左侧空灰块）：
+   去 ::before、文字左对齐贴边、分隔线通栏。带图标项走上面的行布局。 */
+.sheet .leave-actions > button:not(:has(> .icon, > svg, > .chat-menu-item__ic)),
+.sheet__item:not(:has(> .icon, > svg, > .chat-menu-item__ic)) {
+  padding-left: 0;
+  background-image: linear-gradient(to right, transparent 0, var(--line) 0);
+}
+.sheet .leave-actions > button:not(:has(> .icon, > svg, > .chat-menu-item__ic))::before,
+.sheet__item:not(:has(> .icon, > svg, > .chat-menu-item__ic))::before { content: none; }
+.sheet .leave-actions > button:last-child:not(:has(> .icon, > svg, > .chat-menu-item__ic)),
+.sheet__item:last-child:not(:has(> .icon, > svg, > .chat-menu-item__ic)) { background-image: none; }
+/* 危险项图标块底色（带图标时 .icon 自带 surface-2，危险项改 danger-soft） */
+.sheet .leave-actions > button.danger-button > .icon { background: var(--danger-soft); color: var(--danger); }
+.sheet .leave-actions > button.primary-button > .icon { color: var(--accent); }

@@ -5,8 +5,11 @@
 //! 定版语义（06 Demo）：作息是总开关——关闭 = 这位朋友没有作息，恒绿点、
 //! 随时都能聊、永不进入休息；开启 = 按起床/睡觉时段走，休息时段灰点，
 //! 并按子设置「休息时回复」决定回不回、怎么回。
-//! 总开关与子设置目前是前端状态（localStorage per friend），不动后端接口、
-//! 不入库、不进备份；后端落库后把读写换成接口即可，调用方签名不变。
+//! 总开关与子设置以后端 schedule JSON 为准（M9② enabled/restReply，随
+//! friend_save 落库、进备份）：编辑页/详情页/聊天页读写后端。localStorage
+//! 仅作两件事：①列表页（接口无 enabled 字段）状态点的即时镜像，写后端时
+//! 同步写镜像；②存量迁移——旧版只写 localStorage 的值在首次读到时优先于
+//! 后端缺省并回写后端，之后双源收敛。
 
 export interface WakeSchedule {
   /** "HH:mm" 清醒开始 */
@@ -73,6 +76,27 @@ export function setRestReplyMode(friendId: string, mode: RestReplyMode): void {
 /** 当前是否休息中：作息开启且不在清醒时段内。关作息恒为 false（恒绿点）。 */
 export function isResting(friendId: string, schedule: WakeSchedule, now: Date = new Date()): boolean {
   return isScheduleOn(friendId) && !isAwake(schedule, now);
+}
+
+/** 后端口径的休息判定（enabled 来自 schedule JSON / chat_init，不读 localStorage）。 */
+export function isRestingEnabled(enabled: boolean, schedule: WakeSchedule, now: Date = new Date()): boolean {
+  return enabled && !isAwake(schedule, now);
+}
+
+/** 存量迁移读：localStorage 里显式写过才返回（null = 从未写过，用后端值）。 */
+export function scheduleOnOverride(friendId: string): boolean | null {
+  const v = storageGet(SCHEDULE_ON_PREFIX + friendId);
+  return v === "0" ? false : v === "1" ? true : null;
+}
+
+export function restReplyOverride(friendId: string): RestReplyMode | null {
+  const v = storageGet(REST_REPLY_PREFIX + friendId);
+  return v === "normal" || v === "sleepy" || v === "offline" ? v : null;
+}
+
+/** 后端 restReply 字符串归一（非法/缺省 = normal）。 */
+export function normalizeRestReply(v: string | null | undefined): RestReplyMode {
+  return v === "sleepy" || v === "offline" ? v : "normal";
 }
 
 /** 作息文案（兼容保留；页面状态只用绿/灰点，不再展示文字）。 */

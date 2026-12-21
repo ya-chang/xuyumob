@@ -19,9 +19,10 @@ import { m9Api, type FriendPackEstimateView, type FriendPackSectionsInput } from
 import { goBack, navigate, type TabKey } from "../lib/router";
 import { navHint } from "../lib/nav-hint";
 import {
-  isResting,
-  isScheduleOn,
-  restReplyMode,
+  isRestingEnabled,
+  normalizeRestReply,
+  restReplyOverride,
+  scheduleOnOverride,
   setRestReplyMode,
   setScheduleOn,
   type RestReplyMode,
@@ -70,9 +71,10 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
   const [toast, setToast] = useState<string | null>(null);
   const [personaFull, setPersonaFull] = useState(false);
   const [flags, setFlags] = useState<{ pinned: boolean; muted: boolean }>({ pinned: false, muted: false });
-  // 作息总开关 + 休息时回复子设置（presence 前端状态，详情即时生效）
-  const [scheduleOn, setScheduleOnState] = useState(() => isScheduleOn(friendId));
-  const [restMode, setRestModeState] = useState<RestReplyMode>(() => restReplyMode(friendId));
+  // 作息总开关 + 休息时回复子设置：后端 schedule 为准，详情切换即写后端；
+  // 初值用存量 localStorage 显式值即时呈现，加载后以后端校准并迁移存量。
+  const [scheduleOn, setScheduleOnState] = useState(() => scheduleOnOverride(friendId) ?? true);
+  const [restMode, setRestModeState] = useState<RestReplyMode>(() => restReplyOverride(friendId) ?? "normal");
   const [groupOpen, setGroupOpen] = useState(false);
   const [groupDraft, setGroupDraft] = useState("");
   const [groupOptions, setGroupOptions] = useState<string[]>([]);
@@ -116,6 +118,39 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
       : p.text;
   }, [view]);
 
+  // 作息写后端（schedule JSON 随 friend_save 落库、进备份；localStorage 同步镜像）
+  const persistSchedule = useCallback(
+    async (base: FriendView, patch: { enabled?: boolean; restReply?: string }) => {
+      const f = base.full;
+      try {
+        const saved = await api.friendSave({
+          id: f.id,
+          name: f.name,
+          remark: f.remark,
+          avatar: f.avatarPath,
+          cover: f.coverPath,
+          signature: f.signature,
+          gender: f.gender,
+          age: f.age,
+          birthday: f.birthday,
+          region: f.region,
+          tags: f.tags,
+          groupName: f.groupName,
+          persona: f.persona,
+          schedule: {
+            ...f.schedule,
+            enabled: patch.enabled ?? f.schedule.enabled ?? true,
+            restReply: patch.restReply ?? f.schedule.restReply ?? "normal",
+          },
+        });
+        setView((cur) => (cur ? { ...cur, full: saved.full } : cur));
+      } catch {
+        setToast("作息设置保存失败，请重试");
+      }
+    },
+    [],
+  );
+
   const reload = useCallback(async () => {
     setState("loading");
     try {
@@ -123,6 +158,20 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
       if (!v) {
         setState("error");
         return;
+      }
+      // 作息以后端为准；存量 localStorage 显式值不一致时迁移回写后端
+      {
+        const backendOn = v.full.schedule.enabled ?? true;
+        const backendRest = normalizeRestReply(v.full.schedule.restReply);
+        const on = scheduleOnOverride(friendId) ?? backendOn;
+        const rest = restReplyOverride(friendId) ?? backendRest;
+        setScheduleOnState(on);
+        setRestModeState(rest);
+        setScheduleOn(friendId, on);
+        setRestReplyMode(friendId, rest);
+        if (on !== backendOn || rest !== backendRest) {
+          void persistSchedule(v, { enabled: on, restReply: rest });
+        }
       }
       setView(v);
       setBinding(v.modelBinding);
@@ -138,7 +187,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
     } catch {
       setState("error");
     }
-  }, [friendId]);
+  }, [friendId, persistSchedule]);
 
   useEffect(() => {
     void reload();
@@ -367,7 +416,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                   {/* 状态只用绿/灰点（定版）：关作息恒绿；无可见状态文字 */}
                   <span
                     className={`status-dot ${
-                      isResting(friendId, {
+                      isRestingEnabled(scheduleOn, {
                         wakeStart: view.full.schedule?.start ?? "08:00",
                         wakeEnd: view.full.schedule?.end ?? "22:00",
                       })
@@ -377,7 +426,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                     data-testid="p06-status"
                     role="img"
                     aria-label={
-                      isResting(friendId, {
+                      isRestingEnabled(scheduleOn, {
                         wakeStart: view.full.schedule?.start ?? "08:00",
                         wakeEnd: view.full.schedule?.end ?? "22:00",
                       })
@@ -538,6 +587,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                   onChange={(e) => {
                     setScheduleOn(friendId, e.target.checked);
                     setScheduleOnState(e.target.checked);
+                    if (view) void persistSchedule(view, { enabled: e.target.checked });
                   }}
                 />
               </label>
@@ -555,6 +605,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                         onClick={() => {
                           setRestReplyMode(friendId, mode);
                           setRestModeState(mode);
+                          if (view) void persistSchedule(view, { restReply: mode });
                         }}
                       >
                         {label}

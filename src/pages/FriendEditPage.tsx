@@ -25,8 +25,9 @@ import {
 import { takePendingDraft } from "../lib/pendingDraft";
 import { clampNumStr } from "../lib/num";
 import {
-  isScheduleOn,
-  restReplyMode,
+  normalizeRestReply,
+  restReplyOverride,
+  scheduleOnOverride,
   setRestReplyMode,
   setScheduleOn,
   type RestReplyMode,
@@ -133,10 +134,14 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
     text.split(/[,，]/).map((s) => s.trim()).filter(Boolean);
   const [dup, setDup] = useState<{ id: string; name: string } | null>(null);
   const [advancedOpen, setAdvancedOpen] = useState({ worldbook: false, opening: false, params: false });
-  // 作息总开关 + 休息时回复：编辑段本地态，保存后才写 presence（定版语义）
-  const [scheduleOn, setScheduleOnState] = useState(() => (isNew ? true : isScheduleOn(friendId)));
+  // 作息总开关 + 休息时回复：编辑段本地态，保存时随 schedule JSON 写后端
+  // （M9② enabled/restReply，进备份）；初值先用存量 localStorage 显式值/缺省，
+  // 加载完成后以后端 schedule 为准（存量显式值优先，保存时回写后端收敛）。
+  const [scheduleOn, setScheduleOnState] = useState(() =>
+    isNew ? true : (scheduleOnOverride(friendId) ?? true),
+  );
   const [restMode, setRestModeState] = useState<RestReplyMode>(() =>
-    isNew ? "normal" : restReplyMode(friendId),
+    isNew ? "normal" : (restReplyOverride(friendId) ?? "normal"),
   );
   const [groupOptions, setGroupOptions] = useState<string[]>([]);
   const avatarInput = useRef<HTMLInputElement>(null);
@@ -152,9 +157,14 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
         const pending = takePendingDraft();
         const d = pending ?? emptyFriendDraft();
         if (!alive) return;
+        // 新建作息初值来自草稿 schedule（导入/模板可带），保存走后端
+        const on = d.schedule.enabled ?? true;
+        const rest = normalizeRestReply(d.schedule.restReply);
+        setScheduleOnState(on);
+        setRestModeState(rest);
         setDraft(d);
         setLorebook([]);
-        setBaseline(JSON.stringify([d, [], true, "normal", null, {}]));
+        setBaseline(JSON.stringify([d, [], on, rest, null, {}]));
         setLoaded(true);
         return;
       }
@@ -182,9 +192,15 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
           persona: f.persona,
           schedule: f.schedule,
         };
+        // 作息读后端 schedule；存量 localStorage 显式值（旧版假设置）优先展示，
+        // 保存时回写后端完成迁移，之后以后端为准。
+        const on = scheduleOnOverride(friendId) ?? f.schedule.enabled ?? true;
+        const rest = restReplyOverride(friendId) ?? normalizeRestReply(f.schedule.restReply);
+        setScheduleOnState(on);
+        setRestModeState(rest);
         setDraft(d);
         setLorebook(view.lorebook);
-        setBaseline(JSON.stringify([d, view.lorebook, isScheduleOn(friendId), restReplyMode(friendId), null, {}]));
+        setBaseline(JSON.stringify([d, view.lorebook, on, rest, null, {}]));
         setLoaded(true);
       } catch {
         if (alive) setLoadError(true);
@@ -317,6 +333,8 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
         groupName: draft.groupName?.trim() || null,
         // 标签输入未失焦时以文本为准（P1-32：逗号不被吞）
         tags: tagsText !== null ? parseTags(tagsText) : draft.tags,
+        // 作息总开关/休息时回复随 schedule 写后端（新建同样走这里落库）
+        schedule: { ...draft.schedule, enabled: scheduleOn, restReply: restMode },
       };
       if (isNew) {
         const dupId = await api.friendNameExists(name);
@@ -329,7 +347,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
       // 世界书关键词未失焦的输入同样以文本为准（M5 修复轮 P1-32）
       const loreMerged = loreMergedEarly;
       const saved = await api.friendSaveFull(target, loreMerged);
-      // 作息总开关/休息时回复保存后生效（含新建朋友拿到 id 后落 presence）
+      // 作息已随 target.schedule 写后端；localStorage 仅同步镜像供列表状态点
       setScheduleOn(saved.full.id, scheduleOn);
       setRestReplyMode(saved.full.id, restMode);
       setLorebook(loreMerged);
@@ -371,8 +389,8 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
       }
       const target: FriendInput =
         mode === "replace"
-          ? { ...draft, id: dup.id, name: dup.name, tags: tagsText !== null ? parseTags(tagsText) : draft.tags }
-          : { ...draft, id: null, name: `${dup.name}(副本)`, tags: tagsText !== null ? parseTags(tagsText) : draft.tags };
+          ? { ...draft, id: dup.id, name: dup.name, tags: tagsText !== null ? parseTags(tagsText) : draft.tags, schedule: { ...draft.schedule, enabled: scheduleOn, restReply: restMode } }
+          : { ...draft, id: null, name: `${dup.name}(副本)`, tags: tagsText !== null ? parseTags(tagsText) : draft.tags, schedule: { ...draft.schedule, enabled: scheduleOn, restReply: restMode } };
       // 审计⑪：原子落库。
       const saved = await api.friendSaveFull(target, lore);
       setScheduleOn(saved.full.id, scheduleOn);
@@ -1057,6 +1075,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
             <p className="hint-line">离开前要保存对这位朋友的修改吗？</p>
             <div className="leave-actions">
               <button type="button" className="primary-button" onClick={() => void saveAndExit(leaveDialog)} data-testid="p07-leave-save">
+                <Icon name="save" size={20} />
                 保存并退出
               </button>
               <button
@@ -1069,9 +1088,11 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                 }}
                 data-testid="p07-leave-discard"
               >
+                <Icon name="trash-2" size={20} />
                 不保存退出
               </button>
               <button type="button" className="ghost-button" onClick={() => setLeaveDialog(null)} data-testid="p07-leave-stay">
+                <Icon name="pencil" size={20} />
                 继续编辑
               </button>
             </div>

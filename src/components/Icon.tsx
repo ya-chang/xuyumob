@@ -31,6 +31,9 @@ import hardDrive from "../assets/icons/hard-drive.svg?raw";
 import rotateCcw from "../assets/icons/rotate-ccw.svg?raw";
 import check from "../assets/icons/check.svg?raw";
 import heart from "../assets/icons/heart.svg?raw";
+import save from "../assets/icons/save.svg?raw";
+import pencil from "../assets/icons/pencil.svg?raw";
+import trash2 from "../assets/icons/trash-2.svg?raw";
 
 /** 图标全部来自用户上传的 lucide 图标包（ISC），构建期内联，不发起网络请求。 */
 const ICONS: Record<string, string> = {
@@ -65,6 +68,9 @@ const ICONS: Record<string, string> = {
   "rotate-ccw": rotateCcw,
   check,
   heart,
+  save,
+  pencil,
+  "trash-2": trash2,
 };
 
 export type IconName = keyof typeof ICONS;

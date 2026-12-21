@@ -162,13 +162,15 @@ impl SqliteMemoryStore {
         db.with_transaction(|tx| {
             // M5 修复轮 P1-17：增量同步——旧实现每轮 DELETE 全表重插全部条目（写放大，
             // 长聊记忆越大越慢）。按内容匹配：仅插入新增、删除消失、元数据变化才 UPDATE。
+            // 元组末两项：category / 是否已软删——锚点合并保护用（见下方删除循环）。
             let mut existing_mem: std::collections::HashMap<
                 String,
-                (String, f64, f64, i64, i64, i64, i64),
+                (String, f64, f64, i64, i64, i64, i64, String, bool),
             > = std::collections::HashMap::new();
             {
                 let mut stmt = tx.prepare(
-                    "SELECT id, content, weight, importance, last_turn, use_count, last_used, layer
+                    "SELECT id, content, weight, importance, last_turn, use_count, last_used, layer,
+                            category, deleted_at
                      FROM memories WHERE friend_id = ?1",
                 )?;
                 let rows = stmt.query_map(params![friend_id], |row| {
@@ -181,18 +183,24 @@ impl SqliteMemoryStore {
                         row.get::<_, i64>(5)?,
                         row.get::<_, i64>(6)?,
                         row.get::<_, i64>(7)?,
+                        row.get::<_, String>(8)?,
+                        row.get::<_, Option<i64>>(9)?.is_some(),
                     ))
                 })?;
                 for row in rows {
-                    let (id, content, w, imp, lr, k, lu, tau) = row?;
-                    existing_mem.insert(content, (id, w, imp, lr, k, lu, tau));
+                    let (id, content, w, imp, lr, k, lu, tau, cat, deleted) = row?;
+                    existing_mem.insert(content, (id, w, imp, lr, k, lu, tau, cat, deleted));
                 }
             }
             let keep_mem: std::collections::HashSet<String> =
                 sess.mem.iter().map(|e| e.c.clone()).collect();
             for entry in &sess.mem {
                 match existing_mem.get(&entry.c) {
-                    Some((id, w, imp, lr, k, lu, tau)) => {
+                    // 锚点行元数据归 m9_ops 管理：引擎会话里的同内容条目不得
+                    // 把锚点降层/改权重（category='anchor' 且未软删时跳过 UPDATE）。
+                    Some((_, _, _, _, _, _, _, cat, deleted))
+                        if cat == "anchor" && !deleted => {}
+                    Some((id, w, imp, lr, k, lu, tau, _, _)) => {
                         let changed = *w != entry.w
                             || *imp != entry.imp as f64
                             || *lr != entry.lr
@@ -240,10 +248,18 @@ impl SqliteMemoryStore {
                     }
                 }
             }
-            for (content, (id, ..)) in &existing_mem {
-                if !keep_mem.contains(content) {
-                    tx.execute("DELETE FROM memories WHERE id = ?1", params![id])?;
+            for (content, (id, _, _, _, _, _, _, cat, deleted)) in &existing_mem {
+                if keep_mem.contains(content) {
+                    continue;
                 }
+                // 锚点缓存吞没修复：锚点由 m9_ops 直写库，引擎缓存会话可能
+                // 尚未包含它——「会话里没有」不等于「应删除」，未软删的锚点
+                // 行不得被整会话快照保存物理删除（桥层另做缓存失效双保险）。
+                // 已软删的锚点不在会话中时照常物理清理。
+                if cat == "anchor" && !deleted {
+                    continue;
+                }
+                tx.execute("DELETE FROM memories WHERE id = ?1", params![id])?;
             }
 
             // M5 修复轮 P1-17：摘要同样增量同步（旧每轮 DELETE 全表重插）。
@@ -369,4 +385,87 @@ impl MemoryStore for SqliteMemoryStore {
 /// UUID v4（复用 uuid 依赖）。
 fn uuid_v4() -> String {
     uuid::Uuid::new_v4().to_string()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::db::m9_ops;
+
+    fn setup() -> (tempfile::TempDir, Arc<Mutex<Database>>, SqliteMemoryStore) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = Database::open_in_memory().unwrap();
+        db.migrate(dir.path()).unwrap();
+        let now = now_ms();
+        db.conn()
+            .execute(
+                "INSERT INTO friends (id, name, persona, schedule, tags, created_at, updated_at)
+                 VALUES ('f1', '小明', '{}', '{}', '[]', ?1, ?1)",
+                params![now],
+            )
+            .unwrap();
+        let db = Arc::new(Mutex::new(db));
+        let store = SqliteMemoryStore::new(db.clone());
+        (dir, db, store)
+    }
+
+    fn anchor_rows(db: &Arc<Mutex<Database>>) -> Vec<(String, i64)> {
+        let db = db.lock().unwrap();
+        let mut stmt = db
+            .conn()
+            .prepare(
+                "SELECT content, layer FROM memories
+                 WHERE friend_id = 'f1' AND category = 'anchor' AND deleted_at IS NULL",
+            )
+            .unwrap();
+        stmt.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .unwrap()
+    }
+
+    /// 锚点缓存吞没回归：会话已缓存（不含锚点）时锚点直写库，
+    /// 下轮整会话保存不得把锚点物理删除；重载后锚点进会话且保持 layer 0。
+    #[test]
+    fn anchor_added_directly_to_db_survives_stale_session_save() {
+        let (_dir, db, store) = setup();
+        // 模拟已缓存的引擎会话：只有一条普通记忆，没有锚点。
+        let mut sess = SessionMemory::default();
+        sess.mem.push(Entry::new_memory("关系", "普通记忆条目", 5, 1));
+        store.save_session("f1", &sess);
+
+        // 会话存续期间锚点直写库（m9_ops 路径）。
+        {
+            let db = db.lock().unwrap();
+            m9_ops::add_anchor(db.conn(), "f1", "生日是 3 月 5 日").unwrap();
+        }
+
+        // 下轮保存仍是旧缓存会话（不含锚点）——旧实现在此物理删除锚点。
+        store.save_session("f1", &sess);
+        assert_eq!(
+            anchor_rows(&db),
+            vec![("生日是 3 月 5 日".to_string(), 0)],
+            "直写锚点不得被旧缓存会话保存吞没"
+        );
+
+        // 重载（桥层失效缓存后）锚点进入会话，再保存仍保持 layer 0 不降层。
+        let loaded = store.load_session("f1");
+        assert!(
+            loaded.mem.iter().any(|e| e.c == "生日是 3 月 5 日" && e.tau == 0),
+            "重载后锚点应以核心层进入会话"
+        );
+        store.save_session("f1", &loaded);
+        assert_eq!(anchor_rows(&db), vec![("生日是 3 月 5 日".to_string(), 0)]);
+
+        // 锚点软删后，旧会话保存不得复活它（deleted_at 保留）。
+        {
+            let db = db.lock().unwrap();
+            let id = m9_ops::list_memory_entries(db.conn(), "f1", Some(0)).unwrap()[0]
+                .id
+                .clone();
+            assert!(m9_ops::delete_anchor(db.conn(), "f1", &id).unwrap());
+        }
+        store.save_session("f1", &loaded);
+        assert!(anchor_rows(&db).is_empty(), "已删锚点不得被旧会话复活");
+    }
 }

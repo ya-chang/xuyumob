@@ -288,12 +288,14 @@ fn prompt_pack_block(
 }
 
 /// 错误四类 + 上下文过长（05：失败可重试并按类型提示）。
-/// M9④：记忆注入量估算（口径：三层条目 + 摘要合计，600 上限口径与引擎裁剪一致）。
-/// 读 settings 里发送管线落的 last_inject_tokens，未落过则按条目估算兜底。
+/// M9④：记忆注入量（600 上限口径与引擎裁剪一致）。优先读发送管线落库的
+/// 上一轮真实注入量（引擎组 prompt 时按实际注入的相关记忆+摘要计，生成结束
+/// 后由 start_generation 落库；真实 0 也是有效值，不得回落估算冒充）。
+/// 从未发送过（无落库值）才按当前条目估算兜底预览。
 fn memory_usage_tokens(conn: &rusqlite::Connection, friend_id: &str) -> i64 {
     if let Ok(Some(v)) = get_setting(conn, &format!("memory.last_inject_tokens.{friend_id}")) {
         if let Ok(n) = v.trim().parse::<i64>() {
-            if n > 0 {
+            if n >= 0 {
                 return n.min(600);
             }
         }
@@ -490,8 +492,9 @@ fn prepare(
     // 单朋友顺序以 persona.promptPacks 为准（可改可排序）；注入计入全局注入预算。
     let plugin_root = crate::plugin_bridge::root_of(state);
     let pack_block = prompt_pack_block(conn, &plugin_root, friend_id, &persona.prompt_packs);
-    // M9④：本轮记忆注入量落库（memory.last_inject_tokens.<friend>；600 上限口径不变）。
-    let _ = xuyu_engine::db::m9_ops::record_inject_tokens(conn, friend_id, memory_usage_tokens(conn, friend_id));
+    // M9④ 本轮记忆注入量不在此落库：prepare 时引擎尚未组 prompt，旧实现读回
+    // 上轮落库值再写回（循环自证、永不更新）。真实值由引擎组 prompt 时记录，
+    // start_generation 在生成结束后 take 落库。
 
     // 历史（默认最近 15 条，走消息数组层；不含即将写入的本条；
     // M5 修复轮 P0-3：重试场景排除原用户消息，避免引擎侧重复注入）
@@ -1227,6 +1230,7 @@ fn start_generation(
     );
 
     let db = state.db.clone();
+    let engine2 = state.engine.clone();
     let jobs = state.jobs.clone();
     let app2 = app.clone();
     let friend2 = friend_id.clone();
@@ -1289,6 +1293,21 @@ fn start_generation(
 
         // 引擎已收尾（或被中止）：取结果并落库分条消息。
         let result = result_slot2.lock().expect("result slot").take();
+        // M9④：本轮真实记忆注入量落库——引擎组 prompt 时按实际注入计，
+        // take 后清除防旧值冒充；本轮未组 prompt（模板/跳过/早期中止）记真实 0。
+        {
+            let injected = engine2
+                .take_last_inject_tokens(&friend2)
+                .map(|n| n.min(600) as i64)
+                .unwrap_or(0);
+            if let Ok(db_guard) = db.lock() {
+                let _ = xuyu_engine::db::m9_ops::record_inject_tokens(
+                    db_guard.conn(),
+                    &friend2,
+                    injected,
+                );
+            }
+        }
         let was_cancelled = cancelled2.load(Ordering::SeqCst);
         // M5 修复轮 P0-2：优先落库全部分片（分条回复逐片保留，引擎已按 split_message 切好），
         // 其次对整段累积文本按同口径切分。
@@ -1496,6 +1515,30 @@ fn write_reply_rows(
 
 #[cfg(test)]
 mod tests {
+    /// M9④ 回归：注入量落库值逐轮更新（旧循环自证永不更新）、真实 0 不回落估算。
+    #[test]
+    fn memory_usage_tokens_tracks_recorded_value_including_zero() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = xuyu_engine::db::Database::open_in_memory().unwrap();
+        db.migrate(dir.path()).unwrap();
+        let conn = db.conn();
+        conn.execute(
+            "INSERT INTO friends (id, name, persona, schedule, tags, created_at, updated_at)
+             VALUES ('f1', '小明', '{}', '{}', '[]', 1, 1)",
+            [],
+        )
+        .unwrap();
+        // 有锚点条目时兜底估算 >0；落库后必须以落库真实值为准。
+        xuyu_engine::db::m9_ops::add_anchor(conn, "f1", "生日是三月五日喜欢雨天").unwrap();
+        assert!(super::memory_usage_tokens(conn, "f1") > 0, "未发送过走条目估算兜底");
+        xuyu_engine::db::m9_ops::record_inject_tokens(conn, "f1", 420).unwrap();
+        assert_eq!(super::memory_usage_tokens(conn, "f1"), 420);
+        xuyu_engine::db::m9_ops::record_inject_tokens(conn, "f1", 37).unwrap();
+        assert_eq!(super::memory_usage_tokens(conn, "f1"), 37, "新一轮真实值必须覆盖旧值");
+        xuyu_engine::db::m9_ops::record_inject_tokens(conn, "f1", 0).unwrap();
+        assert_eq!(super::memory_usage_tokens(conn, "f1"), 0, "真实 0 不得回落条目估算");
+    }
+
     // ---- M2 审计②：聊天发送路径复检 base_url（回归）----
     #[test]
     fn prepare_rejects_public_http_base_url() {

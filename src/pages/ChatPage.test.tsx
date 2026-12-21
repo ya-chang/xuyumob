@@ -103,6 +103,9 @@ function baseInit(overrides: Record<string, unknown> = {}) {
     avatar: null,
     wakeStart: "23:00",
     wakeEnd: "07:00",
+    scheduleEnabled: true,
+    restReply: "normal",
+    patSuffix: "",
     bound: true,
     model: "mock-model",
     contextWindow: 128000,
@@ -156,7 +159,7 @@ describe("ChatPage", () => {
     await waitFor(() => expect(screen.getByTestId("chat-input")).toBeTruthy());
     fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "在吗" } });
     fireEvent.click(screen.getByTestId("chat-send"));
-    await waitFor(() => expect(chatApiMock.send).toHaveBeenCalledWith("f1", "在吗", undefined));
+    await waitFor(() => expect(chatApiMock.send).toHaveBeenCalledWith("f1", "在吗", undefined, null, null));
     // 发送后进入生成态 → 停止键
     await waitFor(() => expect(screen.getByTestId("chat-stop")).toBeTruthy());
     fireEvent.click(screen.getByTestId("chat-stop"));
@@ -368,7 +371,7 @@ describe("定版：顶栏状态点 / 拍一拍 / 引用 / 作息开关 / 插件�
     fireEvent.click(screen.getByText("关闭"));
     expect(screen.getByTestId("chat-status-dot").className).toContain("status-dot--ok");
     fireEvent.click(screen.getByTestId("chat-send"));
-    await waitFor(() => expect(chatApiMock.send).toHaveBeenCalledWith("f1", "在吗", undefined));
+    await waitFor(() => expect(chatApiMock.send).toHaveBeenCalledWith("f1", "在吗", undefined, null, null));
   });
 
   it("插件宿主四挂点就位：chat.attach/chat.emoji/message.actions/chat.settings", async () => {

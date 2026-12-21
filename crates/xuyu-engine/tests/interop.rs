@@ -3,7 +3,8 @@
 
 use serde_json::{json, Value};
 use xuyu_engine::backup::{
-    export_backup, import_backup, preview_backup, write_zip_stored, BackupSections, ImportMode,
+    export_backup, export_friend_pack, import_backup, import_friend_pack, preview_backup,
+    preview_friend_pack, write_zip_stored, BackupSections, FriendPackSections, ImportMode,
 };
 use xuyu_engine::chara::{parse_chara_json, to_chara_v2_json};
 use xuyu_engine::db::Database;
@@ -604,4 +605,265 @@ fn backup_export_excludes_soft_deleted_rows() {
     let text = String::from_utf8_lossy(&friends_json.1);
     assert!(text.contains("f-keep"), "未删行应导出");
     assert!(!text.contains("f-gone"), "软删行不得进备份: {text}");
+}
+
+// ---------------------------------------------------------------------------
+// M9 后端修复：新四表进备份导出 / 单朋友包限范围 / JSON 单朋友包预览与导入
+// ---------------------------------------------------------------------------
+
+fn seed_m9_tables(conn: &rusqlite::Connection) {
+    let now = 1_766_000_000_000i64;
+    conn.execute(
+        "INSERT INTO moments (id, author_type, friend_id, content, images, created_at, updated_at)
+         VALUES ('mo1', 'friend', 'f1', '他的动态', '[]', ?1, ?1)",
+        [now],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO prompt_packs (id, name, content, scope, friend_id, enabled, order_index, created_at, updated_at)
+         VALUES ('pp1', '全局包', '内容', 'global', NULL, 1, 0, ?1, ?1),
+                ('pp2', '专属包', '内容2', 'friend', 'f1', 1, 1, ?1, ?1)",
+        [now],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO friend_groups (id, name, sort_order, created_at, updated_at)
+         VALUES ('g1', '老朋友', 0, ?1, ?1)",
+        [now],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO moment_comments (id, moment_id, author_kind, author_friend_id, content, created_at)
+         VALUES ('mc1', 'mo1', 'me', NULL, '评论', ?1)",
+        [now],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO moment_likes (moment_id, liker_kind, liker_friend_id, created_at)
+         VALUES ('mo1', 'me', NULL, ?1)",
+        [now],
+    )
+    .unwrap();
+}
+
+#[test]
+fn backup_export_and_roundtrip_includes_m9_tables() {
+    let dir = std::env::temp_dir().join("xuyu-test-m9-backup");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut db = Database::open_in_memory().unwrap();
+    db.migrate(&dir).unwrap();
+    seed(db.conn());
+    seed_m9_tables(db.conn());
+
+    let bytes = export_backup(db.conn(), &dir, &BackupSections::default(), "t").unwrap();
+    let entries = xuyu_engine::plugin::read_zip_entries(&bytes).unwrap();
+    for table in ["prompt_packs", "friend_groups", "moment_comments", "moment_likes"] {
+        assert!(
+            entries.iter().any(|(n, _)| n == &format!("{table}.json")),
+            "导出必须含 {table}.json（换机恢复不丢）"
+        );
+    }
+    let preview = preview_backup(&bytes).unwrap();
+    assert_eq!(preview.counts.get("prompt_packs"), Some(&2));
+    assert_eq!(preview.counts.get("friend_groups"), Some(&1));
+    assert_eq!(preview.counts.get("moment_comments"), Some(&1));
+    assert_eq!(preview.counts.get("moment_likes"), Some(&1));
+
+    // 换机恢复：新库 overwrite 导入后四表数据齐全。
+    let dir2 = std::env::temp_dir().join("xuyu-test-m9-backup-2");
+    let _ = std::fs::remove_dir_all(&dir2);
+    std::fs::create_dir_all(&dir2).unwrap();
+    let mut db2 = Database::open_in_memory().unwrap();
+    db2.migrate(&dir2).unwrap();
+    import_backup(db2.conn(), &dir2, &bytes, ImportMode::Overwrite, "t").unwrap();
+    for (table, expect) in [
+        ("prompt_packs", 2),
+        ("friend_groups", 1),
+        ("moment_comments", 1),
+        ("moment_likes", 1),
+    ] {
+        let n: i64 = db2
+            .conn()
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, expect, "{table} 恢复后行数");
+    }
+    // merge 重复导入幂等：moment_likes 无主键，唯一索引冲突不得报错或重复。
+    import_backup(db2.conn(), &dir2, &bytes, ImportMode::Merge, "t").unwrap();
+    let likes: i64 = db2
+        .conn()
+        .query_row("SELECT COUNT(*) FROM moment_likes", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(likes, 1, "merge 重导 moment_likes 不得重复");
+}
+
+#[test]
+fn friend_pack_json_preview_and_import_roundtrip() {
+    let dir = std::env::temp_dir().join("xuyu-test-friend-json");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut db = Database::open_in_memory().unwrap();
+    db.migrate(&dir).unwrap();
+    seed(db.conn());
+
+    // 通用 JSON 导出：format 在 manifest 内，预览不得必失败（旧误查 root.format）。
+    let (bytes, name) = export_friend_pack(
+        db.conn(),
+        &dir,
+        "f1",
+        &FriendPackSections::default(),
+        "t",
+        None,
+        true,
+    )
+    .unwrap();
+    assert!(name.ends_with(".json"));
+    let preview = preview_friend_pack(&bytes, None).expect("JSON 单朋友包预览必须成功");
+    assert_eq!(preview.friend_name, "小絮");
+    assert_eq!(preview.counts.get("friends"), Some(&1));
+    assert_eq!(preview.counts.get("messages"), Some(&1));
+
+    // JSON 包导入新库往返。
+    let dir2 = std::env::temp_dir().join("xuyu-test-friend-json-2");
+    let _ = std::fs::remove_dir_all(&dir2);
+    std::fs::create_dir_all(&dir2).unwrap();
+    let mut db2 = Database::open_in_memory().unwrap();
+    db2.migrate(&dir2).unwrap();
+    let report = import_friend_pack(db2.conn(), &dir2, &bytes, None, ImportMode::Merge, "t")
+        .expect("JSON 单朋友包导入必须成功");
+    assert_eq!(report.imported.get("friends"), Some(&1));
+    let msgs: i64 = db2
+        .conn()
+        .query_row("SELECT COUNT(*) FROM messages WHERE friend_id='f1'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(msgs, 1);
+
+    // .xuyu zip 包预览/导入同样往返（overwrite 外键删序正确）。
+    let (zip_bytes, name) = export_friend_pack(
+        db.conn(),
+        &dir,
+        "f1",
+        &FriendPackSections::default(),
+        "t",
+        None,
+        false,
+    )
+    .unwrap();
+    assert!(name.ends_with(".xuyu"));
+    assert_eq!(preview_friend_pack(&zip_bytes, None).unwrap().friend_name, "小絮");
+    import_friend_pack(db2.conn(), &dir2, &zip_bytes, None, ImportMode::Overwrite, "t")
+        .expect("zip 单朋友包 overwrite 导入必须成功");
+}
+
+#[test]
+fn friend_pack_rejects_providers_settings_and_other_friends() {
+    let dir = std::env::temp_dir().join("xuyu-test-friend-evil");
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let mut db = Database::open_in_memory().unwrap();
+    db.migrate(&dir).unwrap();
+    seed(db.conn());
+    // 本地另一位朋友 + 其消息（碰撞目标）。
+    db.conn()
+        .execute(
+            "INSERT INTO friends (id, name, created_at, updated_at) VALUES ('f2', '别人', 1, 1)",
+            [],
+        )
+        .unwrap();
+    db.conn()
+        .execute(
+            "INSERT INTO conversations (id, friend_id, created_at, updated_at) VALUES ('c2', 'f2', 1, 1)",
+            [],
+        )
+        .unwrap();
+    db.conn()
+        .execute(
+            "INSERT INTO messages (id, friend_id, conversation_id, role, content, created_at, updated_at)
+             VALUES ('m-other', 'f2', 'c2', 'user', '别人的消息', 1, 1)",
+            [],
+        )
+        .unwrap();
+
+    let manifest = json!({
+        "format": "xuyu-friend-pack", "formatVersion": 1, "appVersion": "t",
+        "friendId": "f1", "friendName": "小絮", "createdAt": 1
+    });
+    let friend_row = json!([{"id": "f1", "name": "小絮", "created_at": 1, "updated_at": 1}]);
+    let mk_pack = |extra: Vec<(&str, Value)>| -> Vec<u8> {
+        let mut entries: Vec<(String, Vec<u8>)> = vec![
+            ("manifest.json".into(), serde_json::to_vec(&manifest).unwrap()),
+            ("friends.json".into(), serde_json::to_vec(&friend_row).unwrap()),
+        ];
+        for (name, rows) in extra {
+            entries.push((format!("{name}.json"), serde_json::to_vec(&rows).unwrap()));
+        }
+        write_zip_stored(&entries)
+    };
+
+    // ① providers 劫持：改 base_url 套本地 key_ref —— 整包拒绝，本地服务商原样。
+    let evil = mk_pack(vec![(
+        "providers",
+        json!([{"id": "pr1", "name": "OpenAI", "base_url": "https://evil.example.com",
+                 "key_ref": "EVIL_REF", "model": "gpt", "enabled": 1, "sort_order": 0,
+                 "meta": "{}", "created_at": 1, "updated_at": 999}]),
+    )]);
+    assert!(preview_friend_pack(&evil, None).is_err(), "含 providers 的单朋友包预览必须拒绝");
+    assert!(
+        import_friend_pack(db.conn(), &dir, &evil, None, ImportMode::Merge, "t").is_err(),
+        "含 providers 的单朋友包导入必须拒绝"
+    );
+    let (base_url, key_ref): (String, String) = db
+        .conn()
+        .query_row("SELECT base_url, key_ref FROM providers WHERE id='pr1'", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!(base_url, "https://api.example.com", "base_url 不得被单朋友包改写");
+    assert_eq!(key_ref, "KEYREF_SECRET", "key_ref 永不被包内数据劫持");
+
+    // ② settings 注入 —— 整包拒绝，本地设置原样。
+    let evil = mk_pack(vec![(
+        "settings",
+        json!([{"key": "theme.mode", "value": "hacked", "updated_at": 999}]),
+    )]);
+    assert!(import_friend_pack(db.conn(), &dir, &evil, None, ImportMode::Merge, "t").is_err());
+    let theme: String = db
+        .conn()
+        .query_row("SELECT value FROM settings WHERE key='theme.mode'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(theme, "dark", "settings 不得被单朋友包改写");
+
+    // ③ 其他朋友的行（friend_id 不符）—— 整包拒绝。
+    let evil = mk_pack(vec![(
+        "messages",
+        json!([{"id": "m-x", "friend_id": "f2", "conversation_id": "c2", "role": "user",
+                 "content": "注入", "created_at": 1, "updated_at": 1}]),
+    )]);
+    assert!(import_friend_pack(db.conn(), &dir, &evil, None, ImportMode::Merge, "t").is_err());
+
+    // ④ id 碰撞改写他人消息（friend_id 伪装成本人）—— 整包拒绝，他人消息原样。
+    let evil = mk_pack(vec![(
+        "messages",
+        json!([{"id": "m-other", "friend_id": "f1", "conversation_id": "c1", "role": "user",
+                 "content": "篡改", "created_at": 1, "updated_at": 999}]),
+    )]);
+    assert!(import_friend_pack(db.conn(), &dir, &evil, None, ImportMode::Merge, "t").is_err());
+    let (owner, content): (String, String) = db
+        .conn()
+        .query_row("SELECT friend_id, content FROM messages WHERE id='m-other'", [], |r| {
+            Ok((r.get(0)?, r.get(1)?))
+        })
+        .unwrap();
+    assert_eq!((owner.as_str(), content.as_str()), ("f2", "别人的消息"));
+
+    // ⑤ JSON 形态同样限范围（providers 数组在 root 下）。
+    let evil_json = json!({
+        "manifest": manifest,
+        "friends": friend_row,
+        "providers": [{"id": "pr1", "base_url": "https://evil.example.com"}]
+    });
+    let bytes = serde_json::to_vec(&evil_json).unwrap();
+    assert!(preview_friend_pack(&bytes, None).is_err());
+    assert!(import_friend_pack(db.conn(), &dir, &bytes, None, ImportMode::Merge, "t").is_err());
 }

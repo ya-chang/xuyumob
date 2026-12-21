@@ -17,6 +17,8 @@ body,
 
 html {
   -webkit-text-size-adjust: none;
+  /* 根背景不透明：系统相册等半透明 Activity 叠上来时不透出下层残影 */
+  background: var(--bg);
 }
 
 body {
@@ -72,6 +74,7 @@ img {
   display: flex;
   min-height: 0;
   position: relative;
+  background: var(--bg);
 }
 
 .tab-panel {
@@ -89,6 +92,14 @@ img {
   inset: 0;
 }
 
+/* 二级页在场时 Tab 面板彻底不渲染（display:none 而非 visibility:hidden）：
+   visibility 隐藏的面板在 Android WebView 里仍留合成层，系统相册选择器
+   这类半透明 Activity 叠上来时会把「我的」页残影透出来与编辑页叠层。
+   display:none 不产生绘制/合成层；DOM 保留，返回 Tab 时滚动位置仍在。 */
+.app-shell[data-route-kind="secondary"] .tab-panel {
+  display: none;
+}
+
 /* 二级页全屏覆盖 stage（修复真机引导页被四个 tab-panel 挤成窄列） */
 .secondary-page {
   position: absolute;
@@ -97,7 +108,9 @@ img {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
+  /* 不透明底 + 独立层叠上下文：picker 打开时页面状态不与下层混叠 */
   background: var(--bg);
+  isolation: isolate;
   z-index: 2;
 }
 

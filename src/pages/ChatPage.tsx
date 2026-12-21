@@ -25,9 +25,10 @@ import { chatBgCssAsync, onChatBgChanged } from "../lib/theme";
 import { displayName } from "../lib/display";
 import { PluginSlot } from "../components/PluginSlot";
 import {
-  isResting,
-  isScheduleOn,
-  restReplyMode,
+  isRestingEnabled,
+  normalizeRestReply,
+  restReplyOverride,
+  scheduleOnOverride,
   setRestReplyMode,
   setScheduleOn,
   type RestReplyMode,
@@ -160,8 +161,8 @@ export function splitRevealDelay(pace: ChatPrefs["splitPace"]): number {
   return pace === "fast" ? 120 : pace === "slow" ? 600 : 300;
 }
 
-/** 气泡内引用块数据。后端 meta 目前只落 quote 文本（无 id/作者/删除标记），
- *  id/role/deleted 为前端乐观气泡与未来后端字段的兼容位；缺失时按文本匹配原消息。 */
+/** 气泡内引用块数据。后端 meta.quote 带 id/作者（M9③ 发送时传入），
+ *  原消息删除后后端补 quoteDeleted；旧消息缺 id 时按文本匹配原消息。 */
 interface BubbleQuote {
   text: string;
   id: string | null;
@@ -208,7 +209,7 @@ function toBubble(row: ChatMessageRow): Bubble {
   return { row, chunks: [row.content], thinking, quote };
 }
 
-/** 拍一拍后缀（前端状态：localStorage per friend，未入库、不进备份）。 */
+/** 拍一拍后缀即时镜像（后端 schedule.patSuffix 为准，init 校准、失焦落库）。 */
 const PAT_SUFFIX_PREFIX = "xuyu.chat.patSuffix.";
 const DEFAULT_PAT_SUFFIX = "的肩膀";
 
@@ -536,9 +537,10 @@ export function ChatPage({
   const [quoteRole, setQuoteRole] = useState<string | null>(null);
   // M8：拍一拍系统行（Demo 规格栏；本地展示，不入库——后端无 pat 消息类型）
   const [patLines, setPatLines] = useState<string[]>([]);
-  // 作息总开关 / 休息时回复 / 拍一拍后缀：前端状态（localStorage per friend，未入库）
-  const [scheduleOn, setScheduleOnState] = useState<boolean>(() => isScheduleOn(friendId));
-  const [restMode, setRestModeState] = useState<RestReplyMode>(() => restReplyMode(friendId));
+  // 作息总开关 / 休息时回复 / 拍一拍后缀：后端 schedule 为准（chat_init 下发），
+  // 初值用存量 localStorage 显式值即时呈现，init 返回后以后端校准并迁移存量。
+  const [scheduleOn, setScheduleOnState] = useState<boolean>(() => scheduleOnOverride(friendId) ?? true);
+  const [restMode, setRestModeState] = useState<RestReplyMode>(() => restReplyOverride(friendId) ?? "normal");
   const [patSuffix, setPatSuffixState] = useState<string>(() => readPatSuffix(friendId));
   // 状态点随时间走：每分钟刷新一次「现在」，跨时段边界自动变色
   const [now, setNow] = useState(() => new Date());
@@ -658,9 +660,9 @@ export function ChatPage({
     setPacksOpen(false); setSearchOpen(false); setClearConfirm(false);
     if (voiceRef.current) { try { voiceRef.current.abort(); } catch { /* 已停 */ } voiceRef.current = null; }
     setVoiceOn(false); setVoiceInterim("");
-    // 切朋友重读前端状态（作息总开关/休息时回复/拍一拍后缀均 per friend）
-    setScheduleOnState(isScheduleOn(friendId));
-    setRestModeState(restReplyMode(friendId));
+    // 切朋友重读即时值（后端校准在 load 的 init 返回后）
+    setScheduleOnState(scheduleOnOverride(friendId) ?? true);
+    setRestModeState(restReplyOverride(friendId) ?? "normal");
     setPatSuffixState(readPatSuffix(friendId));
     setNow(new Date());
   }, [friendId]);
@@ -800,6 +802,23 @@ export function ChatPage({
     if (seq !== loadSeqRef.current) return;
     setInit(view);
     setShowThinkingOn(view.showThinking);
+    // 作息以后端为准；存量 localStorage 显式值与后端不一致时以存量为准并回写
+    // 后端迁移（旧版编辑页只写 localStorage），之后双源收敛、镜像同步。
+    {
+      const legacyOn = scheduleOnOverride(friendId);
+      const legacyRest = restReplyOverride(friendId);
+      const backendRest = normalizeRestReply(view.restReply);
+      const on = legacyOn ?? view.scheduleEnabled ?? true;
+      const rest = legacyRest ?? backendRest;
+      setScheduleOnState(on);
+      setRestModeState(rest);
+      setScheduleOn(friendId, on);
+      setRestReplyMode(friendId, rest);
+      if (view.patSuffix) setPatSuffixState(view.patSuffix);
+      if (on !== (view.scheduleEnabled ?? true) || rest !== backendRest) {
+        void persistSchedule({ enabled: on, restReply: rest });
+      }
+    }
     const rows = await chatApi.messages(friendId, 100);
     if (seq !== loadSeqRef.current) return;
     setBubbles(rows.map(toBubble));
@@ -820,7 +839,7 @@ export function ChatPage({
     // 进入会话即清零未读（P01）。
     void socialApi.conversationMarkRead(friendId).catch(() => undefined);
     // 未绑定模型（审计①）：发送禁用，但页面正常浏览。
-  }, [friendId]);
+  }, [friendId, persistSchedule]);
 
   const firstLoadRef = useRef(true);
   useEffect(() => { firstLoadRef.current = true; }, [friendId]);
@@ -1112,14 +1131,14 @@ export function ChatPage({
     return true;
   };
 
-  /** 休息中发送的前端语义（不伪造后端行为：后端不知道作息开关/子设置）：
+  /** 休息中发送语义（作息开关/子设置读后端校准后的状态）：
    *  offline = 前端拦截不发送并提示；sleepy/normal = 照常发送（sleepy 仅多一条提示）。
    *  返回 true 表示已拦截。 */
   const restSendBlocked = (): boolean => {
     if (!init) return false;
-    const restingNow = isResting(friendId, { wakeStart: init.wakeStart, wakeEnd: init.wakeEnd });
+    const restingNow = isRestingEnabled(scheduleOn, { wakeStart: init.wakeStart, wakeEnd: init.wakeEnd });
     if (!restingNow) return false;
-    const mode = restReplyMode(friendId);
+    const mode = restMode;
     if (mode === "offline") {
       showToast("对方休息中，消息未发送，等在线后再发");
       return true;
@@ -1174,7 +1193,9 @@ export function ChatPage({
     ]);
     scrollToBottom(true);
     try {
-      await chatApi.send(friendId, text, quoteText ?? undefined);
+      // M9③：引用原消息 id/作者随发送传后端，落 meta.quoteId/quoteRole，
+      // 跳转精确匹配、原消息删除后后端补 quoteDeleted 标记。
+      await chatApi.send(friendId, text, quoteText ?? undefined, quoteTargetId, quoteTargetRole);
       void socialApi.conversationSetDraft(friendId, null, null).catch(() => undefined);
     } catch (e) {
       // M5 修复轮 P1-34：失败回滚乐观气泡（旧：留幻影用户气泡）。
@@ -1445,8 +1466,8 @@ export function ChatPage({
     name: init.name,
     remark: (init as { remark?: string | null }).remark ?? null,
   });
-  // 状态只用点：休息中灰点，其余绿点（关作息恒绿，isResting 恒 false）
-  const resting = isResting(friendId, { wakeStart: init.wakeStart, wakeEnd: init.wakeEnd }, now);
+  // 状态只用点：休息中灰点，其余绿点（关作息恒绿；enabled 读后端校准值）
+  const resting = isRestingEnabled(scheduleOn, { wakeStart: init.wakeStart, wakeEnd: init.wakeEnd }, now);
 
   return (
     <div className="page chat-page" data-testid="page-chat">
@@ -2093,7 +2114,7 @@ export function ChatPage({
               <button type="button" className="ghost-button" data-testid="chat-setting-appearance"
                 onClick={() => { setSettingsOpen(false); navigate("/appearance"); }}>聊天背景与气泡</button>
             </div>
-            {/* 作息总开关（前端状态，未入库）：关=没有作息，恒绿点随时聊；
+            {/* 作息总开关（后端 schedule.enabled）：关=没有作息，恒绿点随时聊；
                 开=按起床/睡觉时段走，时段外灰点，并看「休息时回复」子设置 */}
             <label className="switch-row" data-testid="chat-schedule-row">
               <span className="chat-setting__lab">

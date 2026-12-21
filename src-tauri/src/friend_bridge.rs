@@ -318,6 +318,97 @@ pub fn friend_save_lorebook(
     Ok(list_lorebook(conn, &friend_id).map_err(|e| e.to_string())?)
 }
 
+/// 世界书全量替换（不开事务版）：与 ops::replace_lorebook 同语义（旧条目软删、
+/// 触发索引同步重建），但复用调用方的外层事务。
+/// 真机 bug 根因：ops::replace_lorebook 自带 `BEGIN IMMEDIATE`，在 friend_save_full
+/// 的 with_transaction 内调用即嵌套事务，SQLite 报
+/// "cannot start a transaction within a transaction"，新建/编辑朋友保存必失败。
+/// 独立调用（friend_save_lorebook）仍走 ops 版自带事务；改世界书落库语义时两处同步。
+fn replace_lorebook_in_tx(
+    conn: &rusqlite::Connection,
+    friend_id: &str,
+    entries: &[LorebookEntry],
+    now: i64,
+) -> xuyu_engine::error::Result<()> {
+    conn.execute(
+        "UPDATE lorebook_entries SET deleted_at = ?1, updated_at = ?1
+         WHERE friend_id = ?2 AND deleted_at IS NULL",
+        rusqlite::params![now, friend_id],
+    )?;
+    conn.execute(
+        "DELETE FROM lorebook_triggers WHERE friend_id = ?1",
+        rusqlite::params![friend_id],
+    )?;
+    for e in entries {
+        conn.execute(
+            "INSERT INTO lorebook_entries
+               (id, friend_id, title, keywords, content, is_constant, priority, order_index,
+                enabled, created_at, updated_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+            rusqlite::params![
+                e.id,
+                e.friend_id,
+                e.title,
+                serde_json::to_string(&e.keywords).unwrap_or_else(|_| "[]".into()),
+                e.content,
+                e.is_constant as i64,
+                e.priority,
+                e.order_index,
+                e.enabled as i64,
+                e.created_at,
+                e.updated_at
+            ],
+        )?;
+        for kw in &e.keywords {
+            let kw = kw.trim();
+            if kw.is_empty() {
+                continue;
+            }
+            conn.execute(
+                "INSERT OR IGNORE INTO lorebook_triggers (keyword, entry_id, friend_id)
+                 VALUES (?1, ?2, ?3)",
+                rusqlite::params![kw, e.id, friend_id],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+/// 原子保存核心：朋友（作息/分组随行）+ 世界书同一事务，任一步失败整体回滚。
+/// 从命令中抽出以便单测直达保存链路（State 包装不可构造）。
+fn save_friend_full(
+    db: &mut xuyu_engine::db::Database,
+    input: &FriendInput,
+    entries: &[LorebookInput],
+    now: i64,
+) -> Result<String, String> {
+    db.with_transaction(|tx| {
+        let id = match input.id.as_deref().filter(|s| !s.is_empty()) {
+            Some(existing) => {
+                let mut full = to_full(input, existing.to_string(), now);
+                if let Some(old) = get_friend_full(tx, existing)? {
+                    full.created_at = old.created_at;
+                    full.model_binding = old.model_binding;
+                    full.is_pinned = old.is_pinned;
+                    full.is_muted = old.is_muted;
+                    full.sort_order = old.sort_order;
+                }
+                update_friend_full(tx, &full)?;
+                existing.to_string()
+            }
+            None => {
+                let id = new_id();
+                insert_friend_full(tx, &to_full(input, id.clone(), now))?;
+                id
+            }
+        };
+        let rows = lorebook_rows(&id, entries, now);
+        replace_lorebook_in_tx(tx, &id, &rows, now)?;
+        Ok(id)
+    })
+    .map_err(|e| e.to_string())
+}
+
 /// 原子保存：朋友 + 世界书在同一事务里落库，任一步失败整体回滚（审计⑪：不留半成品）。
 #[tauri::command]
 pub fn friend_save_full(
@@ -337,32 +428,7 @@ pub fn friend_save_full(
     }
     let mut db = state.db.lock().map_err(|_| "数据库状态锁异常".to_string())?;
     let now = now_ms();
-    let id = db
-        .with_transaction(|tx| {
-            let id = match input.id.as_deref().filter(|s| !s.is_empty()) {
-                Some(existing) => {
-                    let mut full = to_full(&input, existing.to_string(), now);
-                    if let Some(old) = get_friend_full(tx, existing)? {
-                        full.created_at = old.created_at;
-                        full.model_binding = old.model_binding;
-                        full.is_pinned = old.is_pinned;
-                        full.is_muted = old.is_muted;
-                        full.sort_order = old.sort_order;
-                    }
-                    update_friend_full(tx, &full)?;
-                    existing.to_string()
-                }
-                None => {
-                    let id = new_id();
-                    insert_friend_full(tx, &to_full(&input, id.clone(), now))?;
-                    id
-                }
-            };
-            let rows = lorebook_rows(&id, &entries, now);
-            replace_lorebook(tx, &id, &rows, now)?;
-            Ok(id)
-        })
-        .map_err(|e| e.to_string())?;
+    let id = save_friend_full(&mut db, &input, &entries, now)?;
     let full = get_friend_full(db.conn(), &id)
         .map_err(|e| e.to_string())?
         .ok_or("朋友保存后读取失败")?;
@@ -610,4 +676,117 @@ pub fn chara_export(state: State<'_, AppState>, friend_id: String) -> Result<Str
             .to_string(),
     };
     Ok(xuyu_engine::chara::to_chara_v2_json(&card))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn test_db() -> (tempfile::TempDir, xuyu_engine::db::Database) {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = xuyu_engine::db::Database::open_in_memory().unwrap();
+        db.migrate(dir.path()).unwrap();
+        (dir, db)
+    }
+
+    fn input(id: Option<String>, name: &str) -> FriendInput {
+        FriendInput {
+            id,
+            name: name.to_string(),
+            remark: Some("小雨备注".to_string()),
+            avatar: None,
+            cover: None,
+            signature: None,
+            gender: None,
+            age: None,
+            birthday: None,
+            region: None,
+            tags: vec!["温柔".to_string()],
+            group_name: Some("挚友".to_string()),
+            persona: PersonaInput::default(),
+            schedule: Some(ScheduleInput {
+                start: "07:30".to_string(),
+                end: "23:00".to_string(),
+                enabled: true,
+                rest_reply: "sleepy".to_string(),
+                pat_suffix: "的肩膀".to_string(),
+            }),
+        }
+    }
+
+    fn lore(id: &str, title: &str) -> LorebookInput {
+        LorebookInput {
+            id: Some(id.to_string()),
+            title: title.to_string(),
+            keywords: vec!["海边".to_string()],
+            content: "约定去海边看日出".to_string(),
+            enabled: true,
+            constant: false,
+        }
+    }
+
+    /// 真机 bug 回归：新建朋友（带作息+分组）+ 世界书同事务保存，
+    /// 旧实现内层 replace_lorebook 自带 BEGIN 撞外层事务必报
+    /// "cannot start a transaction within a transaction"。
+    #[test]
+    fn save_new_friend_with_schedule_group_and_lorebook() {
+        let (_dir, mut db) = test_db();
+        let now = now_ms();
+        let id = save_friend_full(
+            &mut db,
+            &input(None, "小雨"),
+            &[lore("lore-1", "海边约定")],
+            now,
+        )
+        .expect("新建朋友保存不得嵌套事务报错");
+
+        let full = get_friend_full(db.conn(), &id).unwrap().expect("朋友已落库");
+        assert_eq!(full.name, "小雨");
+        assert_eq!(full.group_name.as_deref(), Some("挚友"));
+        let sched: serde_json::Value = serde_json::from_str(&full.schedule).unwrap();
+        assert_eq!(sched["start"], "07:30");
+        assert_eq!(sched["end"], "23:00");
+        assert_eq!(sched["restReply"], "sleepy");
+        let lorebook = list_lorebook(db.conn(), &id).unwrap();
+        assert_eq!(lorebook.len(), 1);
+        assert_eq!(lorebook[0].title, "海边约定");
+        // 触发索引同步重建
+        let triggers: i64 = db
+            .conn()
+            .query_row(
+                "SELECT COUNT(*) FROM lorebook_triggers WHERE friend_id = ?1 AND keyword = '海边'",
+                [&id],
+                |r| r.get(0),
+            )
+            .unwrap();
+        assert_eq!(triggers, 1);
+
+        // 更新路径同链路：改名+换世界书，旧条目软删不残留。
+        let mut upd = input(Some(id.clone()), "小雨改");
+        upd.group_name = Some("家人".to_string());
+        let id2 = save_friend_full(&mut db, &upd, &[lore("lore-2", "新约定")], now + 1)
+            .expect("更新朋友保存不得嵌套事务报错");
+        assert_eq!(id2, id);
+        let full = get_friend_full(db.conn(), &id).unwrap().unwrap();
+        assert_eq!(full.name, "小雨改");
+        assert_eq!(full.group_name.as_deref(), Some("家人"));
+        let lorebook = list_lorebook(db.conn(), &id).unwrap();
+        assert_eq!(lorebook.len(), 1);
+        assert_eq!(lorebook[0].id, "lore-2");
+    }
+
+    /// 原子性不丢：世界书写入失败（条目 id 重复）时朋友行整体回滚，不留半成品。
+    #[test]
+    fn save_friend_full_rolls_back_on_lorebook_failure() {
+        let (_dir, mut db) = test_db();
+        let err = save_friend_full(
+            &mut db,
+            &input(None, "半成品"),
+            &[lore("dup", "一"), lore("dup", "二")],
+            now_ms(),
+        )
+        .expect_err("重复条目 id 必须失败");
+        assert!(!err.contains("transaction within"), "不应再是嵌套事务错误: {err}");
+        assert!(list_friends_full(db.conn()).unwrap().is_empty(), "朋友行须随事务回滚");
+    }
 }

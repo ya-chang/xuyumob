@@ -111,8 +111,19 @@ const TABLES: &[&str] = &[
 ];
 
 /// 分项勾选 → 表集合。providers/settings/moments 行恒随备份（O4B 服务商配置可随）。
+/// M9 新四表同样恒随：prompt_packs/friend_groups 是全局配置（与 settings 同类），
+/// moment_comments/moment_likes 依附 moments 行（moments 恒导出，只勾掉图片不应丢互动），
+/// 否则换机恢复/快照/自动备份会静默丢数据。快照与自动备份走本函数默认全勾，一并覆盖。
 fn tables_for(sections: &BackupSections) -> Vec<&'static str> {
-    let mut out: Vec<&'static str> = vec!["providers", "settings", "moments"];
+    let mut out: Vec<&'static str> = vec![
+        "providers",
+        "settings",
+        "moments",
+        "prompt_packs",
+        "friend_groups",
+        "moment_comments",
+        "moment_likes",
+    ];
     if sections.friends {
         out.extend(["friends", "lorebook_entries", "lorebook_triggers"]);
     }
@@ -1268,47 +1279,48 @@ pub fn export_friend_pack(
     Ok((payload, format!("{base_name}.xuyu")))
 }
 
-/// 预览单朋友包（加密包需密码；失败不触碰现有数据）。
-pub fn preview_friend_pack(
-    blob: &[u8],
-    password: Option<&str>,
-) -> Result<FriendPackPreview, EngineError> {
-    let encrypted = is_encrypted(blob);
-    let bytes = open_pack(blob, password)?;
-    // 通用 JSON 回读
-    if let Ok(root) = serde_json::from_slice::<Value>(&bytes) {
-        if root.get("format").and_then(|v| v.as_str()) == Some(FRIEND_PACK_FORMAT) {
-            let counts: BTreeMap<String, usize> = root
-                .get("manifest")
-                .and_then(|m| m.get("counts"))
-                .and_then(|c| serde_json::from_value(c.clone()).ok())
-                .unwrap_or_default();
-            return Ok(FriendPackPreview {
-                format: FRIEND_PACK_FORMAT.to_string(),
-                friend_name: root
-                    .get("manifest")
-                    .and_then(|m| m.get("friendName"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("未知")
-                    .to_string(),
-                counts,
-                image_files: 0,
-                created_at: root
-                    .get("manifest")
-                    .and_then(|m| m.get("createdAt"))
-                    .and_then(|v| v.as_i64())
-                    .unwrap_or(0),
-                app_version: root
-                    .get("manifest")
-                    .and_then(|m| m.get("appVersion"))
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("未知")
-                    .to_string(),
-                encrypted,
-            });
+/// 解析后的单朋友包（通用 JSON 与 .xuyu zip 统一形态）。
+struct ParsedFriendPack {
+    manifest: Value,
+    tables_rows: Vec<(String, Vec<Value>)>,
+    image_files: Vec<(String, Vec<u8>)>,
+}
+
+/// 统一解析单朋友包。通用 JSON 的 format 在 manifest 内（root.manifest.format），
+/// 旧预览误查 root.format 导致 JSON 包预览必失败；此处与导入共用同一解析，口径一致。
+fn parse_friend_pack(bytes: &[u8]) -> Result<ParsedFriendPack, EngineError> {
+    if let Ok(root) = serde_json::from_slice::<Value>(bytes) {
+        if let Some(obj) = root.as_object() {
+            // manifest 优先；无 manifest 时容忍 format 在 root 的手写包。
+            let manifest = match obj.get("manifest") {
+                Some(m) if m.is_object() => Some(m.clone()),
+                _ if obj.get("format").and_then(|v| v.as_str()) == Some(FRIEND_PACK_FORMAT) => {
+                    Some(root.clone())
+                }
+                _ => None,
+            };
+            if let Some(manifest) = manifest {
+                if manifest.get("format").and_then(|v| v.as_str()) != Some(FRIEND_PACK_FORMAT) {
+                    return Err(err("不是絮语单朋友数据包（format 不匹配）"));
+                }
+                let mut tables_rows = Vec::new();
+                for (key, value) in obj {
+                    if key == "manifest" {
+                        continue;
+                    }
+                    if let Some(rows) = value.as_array() {
+                        tables_rows.push((key.clone(), rows.clone()));
+                    }
+                }
+                return Ok(ParsedFriendPack {
+                    manifest,
+                    tables_rows,
+                    image_files: Vec::new(),
+                });
+            }
         }
     }
-    let entries = crate::plugin::read_zip_entries(&bytes)?;
+    let entries = crate::plugin::read_zip_entries(bytes)?;
     let manifest_raw = entries
         .iter()
         .find(|(n, _)| n == "manifest.json")
@@ -1319,21 +1331,201 @@ pub fn preview_friend_pack(
     if manifest.get("format").and_then(|v| v.as_str()) != Some(FRIEND_PACK_FORMAT) {
         return Err(err("不是絮语单朋友数据包（format 不匹配）"));
     }
-    let counts: BTreeMap<String, usize> = manifest
-        .get("counts")
-        .and_then(|c| serde_json::from_value(c.clone()).ok())
-        .unwrap_or_default();
+    let mut tables_rows = Vec::new();
+    let mut image_files = Vec::new();
+    for (name, data) in &entries {
+        if name == "manifest.json" {
+            continue;
+        }
+        // images/ 优先于 .json 后缀判断，避免图片被误认成表。
+        if let Some(rest) = name.strip_prefix("images/") {
+            image_files.push((rest.to_string(), data.clone()));
+        } else if let Some(table) = name.strip_suffix(".json") {
+            let rows: Vec<Value> = serde_json::from_slice(data)
+                .map_err(|e| err(format!("{table}.json 解析失败，已中止导入: {e}")))?;
+            tables_rows.push((table.to_string(), rows));
+        }
+    }
+    Ok(ParsedFriendPack {
+        manifest,
+        tables_rows,
+        image_files,
+    })
+}
+
+/// 单朋友包范围校验（P0 防劫持）：只允许该朋友相关表/行。
+/// providers/settings/plugins/prompt_packs/friend_groups/moment_comments/moment_likes
+/// 等全局或他人数据一律整包拒绝——恶意 .xuyu 不得改服务商 base_url 套用本地 key_ref、
+/// 不得改全局设置、不得写其他朋友的数据。返回包内唯一 friend_id。
+fn validate_friend_pack_scope(
+    manifest: &Value,
+    tables_rows: &[(String, Vec<Value>)],
+) -> Result<String, EngineError> {
+    let allowed = friend_pack_tables(&FriendPackSections::default());
+    for (table, _) in tables_rows {
+        if !allowed.contains(&table.as_str()) {
+            return Err(err(format!(
+                "单朋友数据包不允许包含 {table} 表（仅限该朋友的人设/聊天/记忆/动态），整包已拒绝、现有数据未改动"
+            )));
+        }
+    }
+    let manifest_fid: Option<String> = match manifest.get("friendId") {
+        None => None,
+        Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+        Some(_) => return Err(err("数据包 manifest.friendId 无效，整包已拒绝")),
+    };
+    let friend_rows: &[Value] = tables_rows
+        .iter()
+        .find(|(t, _)| t == "friends")
+        .map(|(_, rows)| rows.as_slice())
+        .unwrap_or(&[]);
+    if friend_rows.len() > 1 {
+        return Err(err("单朋友数据包包含多位朋友，整包已拒绝、现有数据未改动"));
+    }
+    let friend_id = match friend_rows.first() {
+        Some(row) => {
+            let id = row
+                .get("id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .ok_or_else(|| err("数据包 friends 行缺少 id，整包已拒绝"))?;
+            if let Some(mfid) = &manifest_fid {
+                if mfid != id {
+                    return Err(err(
+                        "数据包 manifest.friendId 与 friends 行不一致，整包已拒绝、现有数据未改动",
+                    ));
+                }
+            }
+            id.to_string()
+        }
+        None => manifest_fid
+            .ok_or_else(|| err("数据包缺少 friendId，无法校验归属，整包已拒绝"))?,
+    };
+    // 逐行归属：非 friends 表每行 friend_id 必须就是该朋友（moments 的 NULL=我 亦拒绝）。
+    for (table, rows) in tables_rows {
+        if table == "friends" {
+            continue;
+        }
+        for row in rows {
+            let obj = row
+                .as_object()
+                .ok_or_else(|| err(format!("{table} 行必须是对象，整包已拒绝")))?;
+            if obj.get("friend_id").and_then(|v| v.as_str()) != Some(friend_id.as_str()) {
+                return Err(err(format!(
+                    "单朋友数据包 {table} 含不属于该朋友的行，整包已拒绝、现有数据未改动"
+                )));
+            }
+            // 带 id 的表要求 id 为非空字符串（防无 id 行绕过碰撞校验）。
+            if table != "memory_raw" && table != "lorebook_triggers" {
+                if obj
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .is_none()
+                {
+                    return Err(err(format!("{table} 行缺少 id，整包已拒绝")));
+                }
+            }
+        }
+    }
+    Ok(friend_id)
+}
+
+/// id 碰撞校验：包内行 id 若已存在于本地且属于其他朋友（或 moments 属于我），
+/// merge 的 ON CONFLICT 覆盖会改写他人数据，必须整包拒绝。引用列同理
+/// （messages/summaries 的 conversation_id、lorebook_triggers 的 entry_id）。
+fn check_friend_pack_collisions(
+    conn: &rusqlite::Connection,
+    friend_id: &str,
+    tables_rows: &[(String, Vec<Value>)],
+) -> Result<(), EngineError> {
+    use rusqlite::OptionalExtension;
+    let owner_of = |table: &str, id: &str| -> Result<Option<Option<String>>, EngineError> {
+        conn.query_row(
+            &format!("SELECT friend_id FROM {table} WHERE id = ?1"),
+            [id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .map_err(|e| err(e.to_string()))
+    };
+    let reject = |table: &str| {
+        err(format!(
+            "单朋友数据包 {table} 行 id 与本地其他朋友的数据冲突，整包已拒绝、现有数据未改动"
+        ))
+    };
+    for (table, rows) in tables_rows {
+        for row in rows {
+            match table.as_str() {
+                "friends" | "memory_raw" => {}
+                "lorebook_triggers" => {
+                    if let Some(entry_id) = row.get("entry_id").and_then(|v| v.as_str()) {
+                        if let Some(owner) = owner_of("lorebook_entries", entry_id)? {
+                            if owner.as_deref() != Some(friend_id) {
+                                return Err(reject(table));
+                            }
+                        }
+                    }
+                }
+                _ => {
+                    if let Some(id) = row.get("id").and_then(|v| v.as_str()) {
+                        if let Some(owner) = owner_of(table, id)? {
+                            if owner.as_deref() != Some(friend_id) {
+                                return Err(reject(table));
+                            }
+                        }
+                    }
+                    if table == "messages" || table == "summaries" {
+                        if let Some(conv_id) =
+                            row.get("conversation_id").and_then(|v| v.as_str())
+                        {
+                            if let Some(owner) = owner_of("conversations", conv_id)? {
+                                if owner.as_deref() != Some(friend_id) {
+                                    return Err(reject(table));
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// 预览单朋友包（加密包需密码；失败不触碰现有数据）。
+/// 构成按实际行数统计并先做范围校验，manifest 自报 counts 不可信、不采用。
+pub fn preview_friend_pack(
+    blob: &[u8],
+    password: Option<&str>,
+) -> Result<FriendPackPreview, EngineError> {
+    let encrypted = is_encrypted(blob);
+    let bytes = open_pack(blob, password)?;
+    let pack = parse_friend_pack(&bytes)?;
+    validate_friend_pack_scope(&pack.manifest, &pack.tables_rows)?;
+    let mut counts = BTreeMap::new();
+    for (table, rows) in &pack.tables_rows {
+        if !rows.is_empty() {
+            counts.insert(table.clone(), rows.len());
+        }
+    }
     Ok(FriendPackPreview {
         format: FRIEND_PACK_FORMAT.to_string(),
-        friend_name: manifest
+        friend_name: pack
+            .manifest
             .get("friendName")
             .and_then(|v| v.as_str())
             .unwrap_or("未知")
             .to_string(),
         counts,
-        image_files: entries.iter().filter(|(n, _)| n.starts_with("images/")).count(),
-        created_at: manifest.get("createdAt").and_then(|v| v.as_i64()).unwrap_or(0),
-        app_version: manifest
+        image_files: pack.image_files.len(),
+        created_at: pack
+            .manifest
+            .get("createdAt")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0),
+        app_version: pack
+            .manifest
             .get("appVersion")
             .and_then(|v| v.as_str())
             .unwrap_or("未知")
@@ -1342,7 +1534,9 @@ pub fn preview_friend_pack(
     })
 }
 
-/// 导入单朋友包（.xuyu zip 或通用 JSON）。merge=同 id 覆盖/新 id 追加；overwrite=先清该朋友旧行。
+/// 导入单朋友包（.xuyu zip 或通用 JSON）。merge=同 id 覆盖/新 id 追加；
+/// overwrite=先清该朋友在包内表中的旧行。范围外表/行整包拒绝（见 validate_friend_pack_scope），
+/// providers/settings 永不被单朋友包触碰，本地 key_ref 不可能被包内数据劫持。
 pub fn import_friend_pack(
     conn: &rusqlite::Connection,
     data_dir: &Path,
@@ -1352,74 +1546,60 @@ pub fn import_friend_pack(
     app_version: &str,
 ) -> Result<ImportReport, EngineError> {
     let bytes = open_pack(blob, password)?;
-    // 统一成 (table, rows) 集合 + 图片文件
-    let mut tables_rows: Vec<(String, Vec<Value>)> = Vec::new();
-    let mut image_files: Vec<(String, Vec<u8>)> = Vec::new();
-    if let Ok(root) = serde_json::from_slice::<Value>(&bytes) {
-        if root.get("manifest").and_then(|m| m.get("format")).and_then(|v| v.as_str())
-            == Some(FRIEND_PACK_FORMAT)
-        {
-            for table in TABLES {
-                if let Some(rows) = root.get(*table).and_then(|v| v.as_array()) {
-                    tables_rows.push((table.to_string(), rows.clone()));
-                }
-            }
-        }
-    }
-    if tables_rows.is_empty() {
-        let entries = crate::plugin::read_zip_entries(&bytes)?;
-        let manifest_raw = entries
-            .iter()
-            .find(|(n, _)| n == "manifest.json")
-            .map(|(_, d)| d.clone())
-            .ok_or_else(|| err("数据包缺少 manifest.json"))?;
-        let manifest: Value = serde_json::from_slice(&manifest_raw)
-            .map_err(|_| err("数据包 manifest.json 格式错误"))?;
-        if manifest.get("format").and_then(|v| v.as_str()) != Some(FRIEND_PACK_FORMAT) {
-            return Err(err("不是絮语单朋友数据包（format 不匹配）"));
-        }
-        for (name, data) in &entries {
-            if let Some(table) = name.strip_suffix(".json") {
-                if name == "manifest.json" {
-                    continue;
-                }
-                let rows: Vec<Value> = serde_json::from_slice(data)
-                    .map_err(|e| err(format!("{table}.json 解析失败，已中止导入: {e}")))?;
-                tables_rows.push((table.to_string(), rows));
-            } else if let Some(rest) = name.strip_prefix("images/") {
-                image_files.push((rest.to_string(), data.clone()));
-            }
-        }
-    }
-    if tables_rows.is_empty() {
+    let mut pack = parse_friend_pack(&bytes)?;
+    if pack.tables_rows.iter().all(|(_, rows)| rows.is_empty()) {
         return Err(err("数据包不含任何可导入数据"));
     }
+    // 先校验范围与碰撞再快照/落库：被拒的包不产生快照、不触碰现有数据。
+    let friend_id = validate_friend_pack_scope(&pack.manifest, &pack.tables_rows)?;
+    check_friend_pack_collisions(conn, &friend_id, &pack.tables_rows)?;
+    // 按外键依赖序导入（friends→世界书→会话→消息/摘要…），与导出表序一致。
+    let order = friend_pack_tables(&FriendPackSections::default());
+    pack.tables_rows.sort_by_key(|(t, _)| {
+        order.iter().position(|x| x == t).unwrap_or(usize::MAX)
+    });
 
     let snapshot = take_snapshot(conn, data_dir, app_version)?;
     let mut imported = BTreeMap::new();
-    let friend_id: Option<String> = tables_rows
-        .iter()
-        .find(|(t, _)| t == "friends")
-        .and_then(|(_, rows)| rows.first())
-        .and_then(|r| r.get("id"))
-        .and_then(|v| v.as_str())
-        .map(|s| s.to_string());
 
     conn.execute("BEGIN IMMEDIATE", []).map_err(|e| err(e.to_string()))?;
     let result = (|| -> Result<(), EngineError> {
         if matches!(mode, ImportMode::Overwrite) {
-            if let Some(fid) = &friend_id {
-                // 只清该朋友的行，不动他人数据
-                for table in ["messages", "conversations", "memories", "summaries", "memory_raw", "lorebook_entries", "lorebook_triggers", "moments"] {
+            // 只清包内出现的表（未选分项的本地数据不动，与全量备份 overwrite 同口径）；
+            // 删序按外键反序：评论/点赞→消息/摘要→会话→记忆→触发→条目→动态。
+            let present = |t: &str| pack.tables_rows.iter().any(|(name, _)| name == t);
+            if present("moments") {
+                for table in ["moment_comments", "moment_likes"] {
+                    conn.execute(
+                        &format!(
+                            "DELETE FROM {table} WHERE moment_id IN \
+                             (SELECT id FROM moments WHERE friend_id = ?1)"
+                        ),
+                        [&friend_id as &dyn rusqlite::ToSql],
+                    )
+                    .map_err(|e| err(e.to_string()))?;
+                }
+            }
+            for table in [
+                "messages",
+                "summaries",
+                "conversations",
+                "memories",
+                "memory_raw",
+                "lorebook_triggers",
+                "lorebook_entries",
+                "moments",
+            ] {
+                if present(table) {
                     conn.execute(
                         &format!("DELETE FROM {table} WHERE friend_id = ?1"),
-                        [fid as &dyn rusqlite::ToSql],
+                        [&friend_id as &dyn rusqlite::ToSql],
                     )
                     .map_err(|e| err(e.to_string()))?;
                 }
             }
         }
-        for (table, rows) in &tables_rows {
+        for (table, rows) in &pack.tables_rows {
             let n = load_rows(conn, table, rows, mode)?;
             if n > 0 {
                 imported.insert(table.clone(), n);
@@ -1438,7 +1618,7 @@ pub fn import_friend_pack(
     }
 
     let mut file_errors: Vec<String> = Vec::new();
-    for (name, data) in &image_files {
+    for (name, data) in &pack.image_files {
         write_entry_file(&data_dir.join("moments"), name, data, &mut file_errors);
     }
     Ok(ImportReport {

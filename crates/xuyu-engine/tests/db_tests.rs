@@ -992,3 +992,94 @@ fn migrate_rejects_newer_schema_version() {
     let msg = format!("{err:?}");
     assert!(msg.contains("数据来自更新版本"), "降级必须明示拒绝: {msg}");
 }
+
+#[test]
+fn wipe_and_purge_clear_m9_tables() {
+    let dir = tempdir().unwrap();
+    let mut db = Database::open_in_memory().unwrap();
+    db.migrate(dir.path()).unwrap();
+    let fid = seed_friend(&db, "待删");
+    let other = seed_friend(&db, "留下");
+    let now = now_ms();
+    let conn = db.conn();
+
+    // 两位朋友的动态 + 互动 + 专属/全局提示词包 + 分组。
+    for (mid, owner) in [("mo-del", &fid), ("mo-keep", &other)] {
+        conn.execute(
+            "INSERT INTO moments (id, author_type, friend_id, content, images, created_at, updated_at)
+             VALUES (?1, 'friend', ?2, '动态', '[]', ?3, ?3)",
+            params![mid, owner, now],
+        )
+        .unwrap();
+    }
+    conn.execute(
+        "INSERT INTO prompt_packs (id, name, content, scope, friend_id, enabled, order_index, created_at, updated_at)
+         VALUES ('pp-del', '专属', 'c', 'friend', ?1, 1, 0, ?2, ?2),
+                ('pp-keep', '他人专属', 'c', 'friend', ?3, 1, 1, ?2, ?2),
+                ('pp-global', '全局', 'c', 'global', NULL, 1, 2, ?2, ?2)",
+        params![fid, now, other],
+    )
+    .unwrap();
+    conn.execute(
+        "INSERT INTO friend_groups (id, name, sort_order, created_at, updated_at)
+         VALUES ('g1', '分组', 0, ?1, ?1)",
+        params![now],
+    )
+    .unwrap();
+    // 评论：我评他的动态、他评别人的动态、我评别人的动态（应留）。
+    conn.execute(
+        "INSERT INTO moment_comments (id, moment_id, author_kind, author_friend_id, content, created_at)
+         VALUES ('mc1', 'mo-del', 'me', NULL, '评他的', ?1),
+                ('mc2', 'mo-keep', 'friend', ?2, '他评的', ?1),
+                ('mc3', 'mo-keep', 'me', NULL, '评别人的', ?1)",
+        params![now, fid],
+    )
+    .unwrap();
+    // 点赞：我赞他的动态、他赞别人的动态、我赞别人的动态（应留）。
+    conn.execute(
+        "INSERT INTO moment_likes (moment_id, liker_kind, liker_friend_id, created_at)
+         VALUES ('mo-del', 'me', NULL, ?1),
+                ('mo-keep', 'friend', ?2, ?1),
+                ('mo-keep', 'me', NULL, ?1)",
+        params![now, fid],
+    )
+    .unwrap();
+
+    // 删朋友：专属包/相关评论软删、相关点赞硬删；全局包、他人数据、分组保留。
+    xuyu_engine::db::ops::purge_friend(conn, &fid, now).unwrap();
+    let live_packs: Vec<String> = {
+        let mut stmt = conn
+            .prepare("SELECT id FROM prompt_packs WHERE deleted_at IS NULL ORDER BY id")
+            .unwrap();
+        stmt.query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    assert_eq!(live_packs, vec!["pp-global", "pp-keep"], "删朋友只清其专属提示词包");
+    let live_comments: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM moment_comments WHERE deleted_at IS NULL",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(live_comments, 1, "只剩我评别人动态的评论");
+    let likes: i64 = conn
+        .query_row("SELECT COUNT(*) FROM moment_likes", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(likes, 1, "只剩我赞别人动态的点赞");
+    let groups: i64 = conn
+        .query_row("SELECT COUNT(*) FROM friend_groups WHERE deleted_at IS NULL", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(groups, 1, "删朋友不删全局分组实体");
+
+    // 清空全部数据：新四表一并清空（含软删行）。
+    xuyu_engine::db::ops::wipe_all_data(conn).unwrap();
+    for table in ["prompt_packs", "friend_groups", "moment_comments", "moment_likes"] {
+        let n: i64 = conn
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(n, 0, "wipe 后 {table} 必须清空");
+    }
+}

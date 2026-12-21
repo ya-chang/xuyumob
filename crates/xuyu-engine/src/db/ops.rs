@@ -607,9 +607,13 @@ pub fn set_friend_group(conn: &Connection, id: &str, group_name: Option<&str>) -
 /// 保留 schema 与迁移元信息（应用回到首次使用状态）。FTS 索引由触发器随行删除。
 /// M5 修复轮 P0 新增：整体一个事务（半途失败不留下半清状态），删序按外键依赖反序
 /// （引用 friends 的表先删），外键约束开启时不再违反约束。
+/// M9 新四表（prompt_packs/friend_groups/moment_comments/moment_likes）一并清空，
+/// 否则「清空全部数据」后提示词包/分组/动态互动仍残留。
 pub fn wipe_all_data(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "BEGIN IMMEDIATE;
+         DELETE FROM moment_comments;
+         DELETE FROM moment_likes;
          DELETE FROM messages;
          DELETE FROM conversations;
          DELETE FROM memories;
@@ -618,6 +622,8 @@ pub fn wipe_all_data(conn: &Connection) -> Result<()> {
          DELETE FROM moments;
          DELETE FROM lorebook_triggers;
          DELETE FROM lorebook_entries;
+         DELETE FROM prompt_packs;
+         DELETE FROM friend_groups;
          DELETE FROM providers;
          DELETE FROM plugins;
          DELETE FROM settings;
@@ -701,6 +707,7 @@ pub fn find_friend_by_name(
 
 /// 删朋友 = 人设/记忆/摘要/世界书/记录/动态全删（软删除逐表落 deleted_at，隔离原语不变）。
 /// M5 修复轮 P0-7：补齐 moments（软删）与 memory_raw/lorebook_triggers（无 deleted_at，硬删）。
+/// M9：补齐专属 prompt_packs、moment_comments（软删）与 moment_likes（硬删）残留。
 pub fn purge_friend(conn: &Connection, friend_id: &str, now: i64) -> Result<usize> {
     let tables = [
         "friends",
@@ -729,6 +736,28 @@ pub fn purge_friend(conn: &Connection, friend_id: &str, now: i64) -> Result<usiz
     )?;
     total += conn.execute(
         "DELETE FROM lorebook_triggers WHERE friend_id = ?1",
+        params![friend_id],
+    )?;
+    // M9 新表残留：该朋友专属提示词包（scope='friend'）软删，全局包不动；
+    // 他发表的评论、他动态下的评论软删（moment_comments 无 updated_at）；
+    // 他的点赞、他动态下的点赞硬删（moment_likes 无 deleted_at）。
+    // friend_groups 是全局分组实体（空组按设计持久化），删朋友不删组。
+    total += conn.execute(
+        "UPDATE prompt_packs SET deleted_at = ?1, updated_at = ?1
+         WHERE friend_id = ?2 AND deleted_at IS NULL",
+        params![now, friend_id],
+    )?;
+    total += conn.execute(
+        "UPDATE moment_comments SET deleted_at = ?1
+         WHERE deleted_at IS NULL
+           AND (author_friend_id = ?2
+                OR moment_id IN (SELECT id FROM moments WHERE friend_id = ?2))",
+        params![now, friend_id],
+    )?;
+    total += conn.execute(
+        "DELETE FROM moment_likes
+         WHERE liker_friend_id = ?1
+            OR moment_id IN (SELECT id FROM moments WHERE friend_id = ?1)",
         params![friend_id],
     )?;
     Ok(total)
