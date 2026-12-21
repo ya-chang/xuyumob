@@ -1,6 +1,12 @@
 #!/usr/bin/env bash
 set -euxo pipefail
-export NDK_HOME="${NDK_HOME:-$ANDROID_HOME/ndk/28.2.13676358}"
+SDK="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
+yes | "$SDK" --licenses >/dev/null || true
+"$SDK" --list_installed | head -40 || true
+"$SDK" "platforms;android-37.0" "build-tools;37.0.0" "ndk;28.2.13676358" || \
+"$SDK" "platforms;android-37" "build-tools;37.0.0" "ndk;28.2.13676358" || \
+"$SDK" "platforms;android-36" "build-tools;36.0.0" "ndk;28.2.13676358"
+export NDK_HOME="$ANDROID_HOME/ndk/28.2.13676358"
 export ANDROID_NDK_ROOT="$NDK_HOME"
 chmod +x src-tauri/gen/android/gradlew || true
 npm ci
