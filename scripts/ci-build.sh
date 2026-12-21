@@ -15,3 +15,4 @@ npx tauri android build --apk --target aarch64
 mkdir -p dist
 cp "$(find src-tauri/gen/android/app/build/outputs/apk -name '*.apk' | head -1)" dist/xuyu-arm64.apk
 ls -lh dist/
+# ci trigger 1797853203
