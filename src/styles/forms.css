@@ -1618,6 +1618,73 @@ input[type="range"].field__input {
 .sheet .leave-actions > button.danger-button > .icon { background: var(--danger-soft); color: var(--danger); }
 .sheet .leave-actions > button.primary-button > .icon { color: var(--accent); }
 
+/* ---- 新建抽屉专用行（1.0.15 定版重写，不复用 ghost-button/leave-actions：
+        旧复用继承 justify-content:center 整行居中偏右、标题副标题同行、行高≈70。
+        数值：左缘 16（page-x 名义值，负 margin 抵 sheet__body 的 page-x 内距后
+        行内 padding 0 16 定死，不随 clamp 漂移）、行高 56、图标 40 浅灰圆底、
+        图标-文字间距 12、标题 16/副标题 13 上下两行、分隔线左缘 68=16+40+12
+        与文字左缘对齐。 ---- */
+.plus-sheet-actions {
+  display: flex;
+  flex-direction: column;
+  margin: 0 calc(-1 * var(--page-x));
+}
+.plus-sheet__row {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  gap: 12px;
+  width: 100%;
+  height: 56px;
+  min-height: 56px;
+  padding: 0 16px;
+  border: none;
+  border-radius: 0;
+  background: transparent;
+  background-image: linear-gradient(to right, transparent 68px, var(--line) 68px);
+  background-size: 100% 1px;
+  background-position: bottom;
+  background-repeat: no-repeat;
+  color: var(--ink);
+  text-align: left;
+  -webkit-tap-highlight-color: transparent;
+}
+.plus-sheet__row:last-child { background-image: none; }
+.plus-sheet__row:active { background-color: var(--surface-2); }
+.plus-sheet__ic {
+  display: grid;
+  place-items: center;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+  background: var(--surface-2);
+  color: var(--ink-2);
+}
+.plus-sheet__text {
+  display: flex;
+  flex-direction: column;
+  justify-content: center;
+  gap: 1px;
+  min-width: 0;
+}
+.plus-sheet__title {
+  font-size: 16px;
+  font-weight: var(--fw-normal);
+  line-height: 1.35;
+  color: var(--ink);
+  white-space: nowrap;
+}
+.plus-sheet__hint {
+  font-size: 13px;
+  font-weight: var(--fw-normal);
+  line-height: 1.35;
+  color: var(--ink-3);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 /* ---- 世界书空状态 / 添加条目胶囊（DeepSeek 风：纯白、浅灰、蓝灰强调） ---- */
 .worldbook-empty {
   display: flex;

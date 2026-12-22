@@ -516,7 +516,7 @@ function MomentActionDots({
       {open ? (
         <span className="moment-actionbar" data-testid={`${dotsTestId}-bar`}
           onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
-          <button type="button" className="moment-actionbar__btn"
+          <button type="button" className="moment-actionbar__btn moment-actionbar__btn--like"
             data-testid={likeTestId} aria-pressed={liked} disabled={likeBusy}
             onClick={onToggleLike}>
             <span aria-hidden="true">♡</span>{liked ? "取消" : "赞"}
@@ -729,7 +729,7 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
                   onToggleLike={() => {
                     if (likeBusy) return;
                     setLikeBusy(true);
-                    setActionOpen(false);
+                    // 浮动条不卸载：赞/取消原地变字（旧 setActionOpen(false) 卸载重挂跑动画=双影，已删）
                     void m9Api.momentLikeToggle(moment.id).then(() => reloadSocial()).catch(() => setToast("点赞没成功，再试一次")).finally(() => setLikeBusy(false));
                   }}
                   onComment={() => openComment()}
@@ -954,12 +954,17 @@ export function MomentListPage({ author }: { parentTab?: string; author: string 
       if (social) setSocials((prev) => new Map(prev).set(id, social));
       if (cs) setCommentsMap((prev) => new Map(prev).set(id, cs));
     });
+  const [likeBusy, setLikeBusy] = useState<string | null>(null);
   const toggleLike = (m: MomentRow) => {
-    setActionFor(null);
+    if (likeBusy) return;
+    setLikeBusy(m.id);
+    // 浮动条不卸载：赞/取消原地变字（旧 setActionFor(null) 卸载重挂跑动画=双影，已删）；
+    // busy 只防连点（disabled），不降透明（social.css 已删 :disabled opacity）。
     void m9Api
       .momentLikeToggle(m.id)
       .then(() => refreshSocial(m.id))
-      .catch(() => setToast("点赞没成功，再试一次"));
+      .catch(() => setToast("点赞没成功，再试一次"))
+      .finally(() => setLikeBusy(null));
   };
   const scrollMomentIntoView = (id: string) =>
     document.querySelector(`[data-testid="moment-list-${id}"]`)?.scrollIntoView?.({ block: "end", behavior: "smooth" });
@@ -1104,7 +1109,7 @@ export function MomentListPage({ author }: { parentTab?: string; author: string 
                       <MomentActionDots
                         open={actionFor === m.id}
                         liked={!!social?.likedByMe}
-                        likeBusy={false}
+                        likeBusy={likeBusy === m.id}
                         dotsTestId={`moment-list-dots-${m.id}`}
                         likeTestId={`moment-list-like-${m.id}`}
                         commentTestId={`moment-list-comment-btn-${m.id}`}

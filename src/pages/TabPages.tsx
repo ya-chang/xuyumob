@@ -170,39 +170,57 @@ function SwipeRow({
 // P01 消息页
 // ---------------------------------------------------------------------------
 
-/** 顶栏＋新建抽屉（消息/通讯录共用，定版 sheet-new 四项+副标题，无群聊占位）：
- *  新建朋友 / 从模板开始 / 导入角色卡 / 扫一扫，各直达 P08 对应分段。 */
+/** 顶栏＋新建抽屉（消息/通讯录共用，五项+副标题，无群聊占位）：
+ *  新建朋友 / 从模板开始 / 导入人设文件 / 导入角色卡 / 扫一扫，各直达 P08 对应分段。
+ *  行用专用 .plus-sheet__row（forms.css），不复用 ghost-button（其 justify-content:center
+ *  曾把整行居中偏右）；图标 40 浅灰圆底、标题/副标题上下两行、行高 56。 */
 function PlusSheet({ testPrefix, onClose }: { testPrefix: string; onClose: () => void }): ReactElement {
   const go = (fn: () => void) => () => { onClose(); fn(); };
   return (
     <Sheet onClose={onClose} testId={`${testPrefix}-plus-sheet`} title={<>新建</>}>
-      <div className="leave-actions plus-sheet-actions">
-        <button type="button" className="ghost-button" data-testid={`${testPrefix}-plus-new-friend`}
+      <div className="plus-sheet-actions">
+        <button type="button" className="plus-sheet__row" data-testid={`${testPrefix}-plus-new-friend`}
           onClick={go(() => { navHint.friendPageTab = "blank"; navigate("/friend-new"); })}>
-          <Icon name="user" size={19} />
-          新建朋友
-          <small className="menu-item__hint">自己设定人设、作息与说话方式</small>
+          <span className="plus-sheet__ic"><Icon name="user" size={20} /></span>
+          <span className="plus-sheet__text">
+            <span className="plus-sheet__title">新建朋友</span>
+            <small className="plus-sheet__hint">自己设定人设、作息与说话方式</small>
+          </span>
         </button>
-        <button type="button" className="ghost-button" data-testid={`${testPrefix}-plus-template`}
+        <button type="button" className="plus-sheet__row" data-testid={`${testPrefix}-plus-template`}
           onClick={go(() => { navHint.friendPageTab = "template"; navigate("/friend-new"); })}>
-          <Icon name="copy" size={19} />
-          从模板开始
-          <small className="menu-item__hint">书店店主、夜班电台主持等</small>
+          <span className="plus-sheet__ic"><Icon name="copy" size={20} /></span>
+          <span className="plus-sheet__text">
+            <span className="plus-sheet__title">从模板开始</span>
+            <small className="plus-sheet__hint">书店店主、夜班电台主持等</small>
+          </span>
         </button>
-        <button type="button" className="ghost-button" data-testid={`${testPrefix}-plus-import-card`}
+        <button type="button" className="plus-sheet__row" data-testid={`${testPrefix}-plus-import-persona`}
+          onClick={go(() => { navHint.friendPageTab = "persona"; navigate("/friend-new"); })}>
+          <span className="plus-sheet__ic"><Icon name="file" size={20} /></span>
+          <span className="plus-sheet__text">
+            <span className="plus-sheet__title">导入人设文件</span>
+            <small className="plus-sheet__hint">上传 md/txt 直接变朋友</small>
+          </span>
+        </button>
+        <button type="button" className="plus-sheet__row" data-testid={`${testPrefix}-plus-import-card`}
           onClick={go(() => { navHint.friendPageTab = "import"; navigate("/friend-new"); })}>
-          <Icon name="download" size={19} />
-          导入角色卡
-          <small className="menu-item__hint">高级 · V2 格式，导入前先预览</small>
+          <span className="plus-sheet__ic"><Icon name="download" size={20} /></span>
+          <span className="plus-sheet__text">
+            <span className="plus-sheet__title">导入角色卡</span>
+            <small className="plus-sheet__hint">高级 · V2 格式，导入前先预览</small>
+          </span>
         </button>
-        <button type="button" className="ghost-button" data-testid={`${testPrefix}-plus-scan`}
+        <button type="button" className="plus-sheet__row" data-testid={`${testPrefix}-plus-scan`}
           onClick={go(() => {
             try { localStorage.setItem("xuyu.friendPage.scan", "1"); } catch { /* 忽略 */ }
             navigate("/friend-new");
           })}>
-          <Icon name="aperture" size={19} />
-          扫一扫
-          <small className="menu-item__hint">导入朋友分享包</small>
+          <span className="plus-sheet__ic"><Icon name="aperture" size={20} /></span>
+          <span className="plus-sheet__text">
+            <span className="plus-sheet__title">扫一扫</span>
+            <small className="plus-sheet__hint">导入朋友分享包</small>
+          </span>
         </button>
       </div>
     </Sheet>
@@ -1754,7 +1772,7 @@ function MomentFeedItem({
             {actionOpen ? (
               <span className="moment-actionbar" data-testid={`moment-actionbar-${m.id}`}
                 onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
-                <button type="button" className="moment-actionbar__btn"
+                <button type="button" className="moment-actionbar__btn moment-actionbar__btn--like"
                   data-testid={`moment-like-${m.id}`}
                   aria-pressed={liked}
                   disabled={likeBusy}
@@ -1864,7 +1882,8 @@ function MomentsTab() {
   const toggleLike = (m: Awaited<ReturnType<typeof socialApi.momentList>>[number]) => {
     if (likeBusy) return;
     setLikeBusy(m.id);
-    setActionFor(null);
+    // 浮动条不卸载（微信行为）：赞/取消原地变字，关条只靠点 ·· / 点卡片 / 点评论。
+    // 旧版此处 setActionFor(null) 卸载后再开重跑入场动画 = 双影闪烁，已删。
     void m9Api
       .momentLikeToggle(m.id)
       .then(() => refreshSocial(m.id))

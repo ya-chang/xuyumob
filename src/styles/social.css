@@ -402,7 +402,9 @@
   -webkit-tap-highlight-color: transparent;
 }
 .moment-actionbar__btn:active { background: rgba(255, 255, 255, 0.12); }
-.moment-actionbar__btn:disabled { opacity: 0.55; }
+/* 赞/取消定宽 88：文字切换条体宽度不变、右锚定左缘不跳（双影根因之一） */
+.moment-actionbar__btn--like { width: 88px; justify-content: flex-start; padding: 0 0 0 15px; }
+/* busy 只防连点（disabled），不降透明：旧 :disabled{opacity:.55} 已删，防半透明闪 */
 .moment-actionbar__sep {
   width: 1px;
   height: 18px;
@@ -3647,13 +3649,9 @@ img, video { max-width: 100%; }
 /* ===== A组复刻修复（消息/通讯录/新建抽屉，对照定版 demo）===== */
 /* 搜索结果行 68 高（demo .row）；分组标题同 group-h 节奏 */
 .app-shell .tab-panel .search-hit { min-height: var(--row-h); }
-/* 菜单分隔线左缩进 40（demo .menu-item+.menu-item::before left:40px），仅 A组抽屉 */
-[data-testid="messages-plus-sheet"] .leave-actions > button,
-[data-testid="contacts-plus-sheet"] .leave-actions > button,
-[data-testid="conversation-action-sheet"] .leave-actions > button,
-[data-testid="contacts-action-sheet"] .leave-actions > button {
-  background-image: linear-gradient(to right, transparent 40px, var(--line) 40px);
-}
+/* 1.0.15 删：原 A 组分隔线覆盖层（四抽屉统一缩进 40，与内容左缘错位悬空）。
+   新建抽屉改走 forms.css 专用 .plus-sheet__row（分隔线左缘 68=16+40+12）；
+   会话/通讯录操作抽屉回落 forms.css 基底缩进 48（图标 36+间距 12=文字左缘），不再叠层。 */
 
 /* ===== 前端审计A：触控热区扩展（视觉尺寸守定版，热区补到 ≥44）+ 键盘焦点 =====
    demo chip 36 / 发送 38 / 头像 36 / 字母索引 20 为视觉尺寸，不放大本体；

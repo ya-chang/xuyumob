@@ -1,6 +1,7 @@
 import { Sheet } from "../components/Sheet";
-// P08 新建/导入页（G1A/G2A/G3A/G4A/G5B/G6B）：模板创建 / 空白创建 / 导入角色卡。
-// 导入 V2 JSON/PNG 先预览再确认；解析失败给明确原因、不产生半成品；
+// P08 新建/导入页（G1A/G2A/G3A/G4A/G5B/G6B）：模板创建 / 空白创建 / 导入。
+// 导入 V2 JSON/PNG 与人设文件 md/txt（1.0.15 B 组，本地解析零 Token）
+// 均先预览再确认；解析失败给明确原因、不产生半成品；
 // 导入内容不带任何 API Key / 模型服务信息。打开页面零 Token。
 import { useEffect, useRef, useState } from "react";
 import { Icon } from "../components/Icon";
@@ -16,6 +17,11 @@ import {
 } from "../lib/api";
 import { compressDataUrl } from "../lib/image";
 import { FILE_LIMITS, fileTooLarge } from "../lib/file-limit";
+import {
+  decodePersonaFile,
+  parsePersonaFile,
+  personaFileSizeError,
+} from "../lib/persona-file";
 import { formatTokens } from "../lib/num";
 import { goBack, navigate, replaceRoute, type TabKey } from "../lib/router";
 import { takeFriendPageTab } from "../lib/nav-hint";
@@ -71,15 +77,28 @@ export function draftFromChara(card: CharaCard): { draft: FriendInput; lorebook:
   return { draft, lorebook };
 }
 
+/** 导入预览统一状态：角色卡与人设文件同形 {draft, lorebook}，source 区分渲染。 */
+interface ImportPreview {
+  card: CharaCard | null;
+  draft: FriendInput;
+  lorebook: LorebookInput[];
+  source: "chara" | "persona";
+  warnings: string[];
+  filename?: string;
+}
+
 interface NewFriendPageProps {
   parentTab: TabKey;
 }
 
 export function NewFriendPage({ parentTab }: NewFriendPageProps) {
   const fileInput = useRef<HTMLInputElement>(null);
+  const personaFileInput = useRef<HTMLInputElement>(null);
+  const personaRowRef = useRef<HTMLButtonElement>(null);
   const [importing, setImporting] = useState(false);
+  const [importingLabel, setImportingLabel] = useState("解析角色卡中…");
   const [importError, setImportError] = useState<string | null>(null);
-  const [preview, setPreview] = useState<{ card: CharaCard; draft: FriendInput; lorebook: LorebookInput[] } | null>(null);
+  const [preview, setPreview] = useState<ImportPreview | null>(null);
   const [dup, setDup] = useState<{ id: string; name: string } | null>(null);
   const [busy, setBusy] = useState(false);
   // 定版 P08 三段：从模板 / 空白新建 / 导入
@@ -141,7 +160,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
       const card = await api.charaParse(b64);
       const { draft, lorebook } = draftFromChara(card);
       setScanMsg(null);
-      setPreview({ card, draft, lorebook });
+      setPreview({ card, draft, lorebook, source: "chara", warnings: [] });
     } catch (e) {
       stopScan();
       const name = (e as { name?: string })?.name ?? "";
@@ -157,11 +176,20 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
     }
   };
 
-  // 新建抽屉四项直达对应分段：空白新建 / 从模板 / 导入（导入顺带打开选文件）。
+  // 新建抽屉直达对应分段：空白新建 / 从模板 / 导入（导入顺带打开选文件）；
+  // 「导入人设文件」项传 navHint="persona"（A 组抽屉）：定位人设行并触发选文件。
   useEffect(() => {
     const tab = takeFriendPageTab();
     if (tab === "blank" || tab === "template") { setSeg(tab); return; }
     if (tab === "import") { setSeg("import"); fileInput.current?.click(); return; }
+    if (tab === "persona") {
+      setSeg("import");
+      requestAnimationFrame(() => {
+        personaRowRef.current?.scrollIntoView({ block: "center" });
+        personaFileInput.current?.click();
+      });
+      return;
+    }
     try {
       if (localStorage.getItem("xuyu.friendPage.scan") === "1") {
         localStorage.removeItem("xuyu.friendPage.scan");
@@ -176,12 +204,13 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
     const tooLarge = fileTooLarge(file, FILE_LIMITS.chara, "角色卡文件");
     if (tooLarge) { setImportError(tooLarge); return; }
     setImporting(true);
+    setImportingLabel("解析角色卡中…");
     setImportError(null);
     try {
       const b64 = arrayBufferToBase64(await readFileBuffer(file));
       const card = await api.charaParse(b64);
       const { draft, lorebook } = draftFromChara(card);
-      setPreview({ card, draft, lorebook });
+      setPreview({ card, draft, lorebook, source: "chara", warnings: [] });
     } catch (e) {
       // 解析失败给明确原因（Rust CharaError.message），不产生半成品
       setImportError(String(e));
@@ -190,20 +219,52 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
     }
   };
 
+  // 人设文件 md/txt：本地解析（UTF-8 优先、GBK 回退），零 Token，进同一预览状态。
+  const pickPersonaFile = async (file: File) => {
+    const tooLarge = personaFileSizeError(file.size);
+    if (tooLarge) { setImportError(tooLarge); return; }
+    setImporting(true);
+    setImportingLabel("解析人设文件中…");
+    setImportError(null);
+    try {
+      const { text, encoding } = decodePersonaFile(await readFileBuffer(file));
+      const { draft, lorebook, warnings } = parsePersonaFile(text, file.name);
+      if (encoding === "gbk") warnings.unshift("文件不是 UTF-8 编码，已按 GBK 读取，请核对预览有无乱码。");
+      setPreview({ card: null, draft, lorebook, source: "persona", warnings, filename: file.name });
+    } catch (e) {
+      setImportError(`人设文件解析失败：${String(e)}`);
+    } finally {
+      setImporting(false);
+    }
+  };
+
+  // 预览可编辑（人设文件）：改动直接写回 preview.draft，确认导入用编辑后内容。
+  const patchPreviewDraft = (patch: Partial<FriendInput>) =>
+    setPreview((prev) => (prev ? { ...prev, draft: { ...prev.draft, ...patch } } : prev));
+  const patchPreviewPersona = (patch: Partial<FriendInput["persona"]>) =>
+    setPreview((prev) =>
+      prev ? { ...prev, draft: { ...prev.draft, persona: { ...prev.draft.persona, ...patch } } } : prev);
+  const patchPreviewField = (key: keyof FriendInput["persona"]["fields"], value: string) =>
+    setPreview((prev) =>
+      prev
+        ? { ...prev, draft: { ...prev.draft, persona: { ...prev.draft.persona, fields: { ...prev.draft.persona.fields, [key]: value } } } }
+        : prev);
+
   const confirmImport = async (mode: "fresh" | "replace" | "copy") => {
     if (!preview || busy) return; // 连点锁：一次导入只落一次库
+    if (!preview.draft.name.trim()) { setImportError("名字不能为空，请在预览里填名字后再导入。"); return; }
     setBusy(true);
     try {
-      let target = preview.draft;
+      let target = { ...preview.draft, name: preview.draft.name.trim() };
       // 审计⑪：角色卡头像（PNG 整图 / JSON avatar）经压缩后导入，原图不落库。
-      if (!target.avatar && preview.card.avatar) {
+      if (!target.avatar && preview.card?.avatar) {
         const { full } = await compressDataUrl(preview.card.avatar);
         if (full) target = { ...target, avatar: full };
       }
       if (mode === "fresh") {
-        const dupId = await api.friendNameExists(preview.draft.name);
+        const dupId = await api.friendNameExists(target.name);
         if (dupId) {
-          setDup({ id: dupId, name: preview.draft.name });
+          setDup({ id: dupId, name: target.name });
           return;
         }
       }
@@ -220,11 +281,23 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
     }
   };
 
-  const overLimitCount = (preview?.card.worldbook ?? []).filter(
+  const overLimitCount = (preview?.lorebook ?? []).filter(
     (w) => w.content.length > 500 || w.keywords.some((k) => k.length > 20),
   ).length;
-  const personaSummary = [preview?.card.description, preview?.card.personality].filter(Boolean).join(" · ");
-  const personaText = [preview?.card.description, preview?.card.personality, preview?.card.scenario].filter(Boolean).join("\n");
+  const personaSummary = [preview?.card?.description, preview?.card?.personality].filter(Boolean).join(" · ");
+  // 预计注入粗估：人设各段 + 开场白 + 示例对话全量（roughTokens 粗估，不计量不落库）。
+  const personaText = preview
+    ? [
+        preview.draft.persona.text,
+        preview.draft.persona.fields.personality,
+        preview.draft.persona.fields.background,
+        preview.draft.persona.fields.speaking,
+        preview.draft.persona.fields.relation,
+        preview.draft.persona.fields.bottomLine,
+        preview.draft.persona.greeting,
+        preview.draft.persona.examples,
+      ].filter(Boolean).join("\n")
+    : "";
 
   return (
     <section className="secondary-page" data-testid="secondary-P08" data-page-id="P08">
@@ -317,6 +390,15 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
               </span>
               <Icon name="chevron-right" size={18} className="entry-row__chevron" />
             </button>
+            <button type="button" className="provider-row" ref={personaRowRef}
+              onClick={() => personaFileInput.current?.click()} data-testid="p08-import-persona">
+              <Icon name="file" size={20} />
+              <span className="provider-row__text">
+                <span className="provider-row__name">导入人设文件（md/txt）</span>
+                <span className="provider-row__meta">本地解析、不耗 Token，导入前先预览可改；上限 2MB</span>
+              </span>
+              <Icon name="chevron-right" size={18} className="entry-row__chevron" />
+            </button>
             <button type="button" className="provider-row" data-testid="p08-scan" onClick={() => void startScan()}>
               <Icon name="camera" size={20} />
               <span className="provider-row__text">
@@ -346,41 +428,117 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
         <input ref={fileInput} type="file" accept=".json,.png,application/json,image/png"
           aria-label="选择角色卡文件" hidden data-testid="p08-file-input"
           onChange={(e) => { const f = e.target.files?.[0]; if (f) void pickFile(f); e.target.value = ""; }} />
+        <input ref={personaFileInput} type="file" accept=".md,.txt,text/markdown,text/plain"
+          aria-label="选择人设文件" hidden data-testid="p08-persona-file-input"
+          onChange={(e) => { const f = e.target.files?.[0]; if (f) void pickPersonaFile(f); e.target.value = ""; }} />
       </div>
 
-      {importing ? <div className="saving-tip" data-testid="p08-importing">解析角色卡中…</div> : null}
+      {importing ? <div className="saving-tip" data-testid="p08-importing">{importingLabel}</div> : null}
 
       {preview ? (
         <Sheet onClose={() => setPreview(null)} testId="p08-preview" tall closeOnMask={false} closeDisabled={busy} title={<>导入预览</>}>
             <div className="preview-head">
               <span className="avatar-picker" aria-hidden="true">
-                {preview.card.avatar ? (
+                {preview.card?.avatar ? (
                   <img src={preview.card.avatar} alt="" className="preview-avatar" data-testid="p08-preview-avatar" onError={hideBrokenImg} />
                 ) : (
-                  <span aria-hidden="true">{preview.card.name.slice(0, 1)}</span>
+                  <span aria-hidden="true">{preview.draft.name.slice(0, 1) || "?"}</span>
                 )}
               </span>
               <div>
-                <p className="preview-name" data-testid="p08-preview-name">{preview.card.name}</p>
-                <p className="hint-line">角色卡 V2 · 含世界书 {preview.card.worldbook.length} 条 · 开场白 {preview.card.firstMes ? 1 : 0} 条</p>
+                <p className="preview-name" data-testid="p08-preview-name">{preview.draft.name || "（未命名）"}</p>
+                <p className="hint-line">
+                  {preview.source === "persona"
+                    ? `人设文件${preview.filename ? `「${preview.filename}」` : ""} · 本地解析不耗 Token`
+                    : "角色卡 V2"}
+                  {" "}· 含世界书 {preview.lorebook.length} 条 · 开场白 {preview.draft.persona.greeting ? 1 : 0} 条
+                </p>
               </div>
             </div>
             <span className="tag-chip">可导入</span>
-            <div className="memory-kv"><span>性格</span><b>{preview.card.personality || "—"}</b></div>
-            <div className="memory-kv"><span>说话方式</span><b>{preview.draft.persona.fields.speaking || "—"}</b></div>
+            {preview.source === "persona" ? (
+              <div data-testid="p08-persona-preview-edit">
+                <label className="field"><span className="field__label">名字</span>
+                  <input className="field__input" value={preview.draft.name} maxLength={40} autoComplete="off"
+                    data-testid="p08-persona-name"
+                    onChange={(e) => patchPreviewDraft({ name: e.target.value })} /></label>
+                <label className="field"><span className="field__label">备注（可选）</span>
+                  <input className="field__input" value={preview.draft.remark ?? ""} maxLength={40} autoComplete="off"
+                    data-testid="p08-persona-remark"
+                    onChange={(e) => patchPreviewDraft({ remark: e.target.value || null })} /></label>
+                <label className="field"><span className="field__label">一句话签名（可选）</span>
+                  <input className="field__input" value={preview.draft.signature ?? ""} maxLength={60} autoComplete="off"
+                    data-testid="p08-persona-signature"
+                    onChange={(e) => patchPreviewDraft({ signature: e.target.value || null })} /></label>
+                {preview.draft.persona.mode === "text" ? (
+                  <label className="field"><span className="field__label">自由文本人设（文件无分段标题，整段注入）</span>
+                    <textarea className="field__input field__input--area" rows={8}
+                      value={preview.draft.persona.text} data-testid="p08-persona-text"
+                      onChange={(e) => patchPreviewPersona({ text: e.target.value })} /></label>
+                ) : (
+                  ([
+                    ["personality", "性格 / 人设"],
+                    ["background", "背景 / 经历"],
+                    ["speaking", "说话方式"],
+                    ["relation", "关系定位"],
+                    ["bottomLine", "底线 / 禁忌"],
+                  ] as const).map(([key, label]) => (
+                    <label className="field" key={key}><span className="field__label">{label}</span>
+                      <textarea className="field__input field__input--area" rows={3}
+                        value={preview.draft.persona.fields[key]} data-testid={`p08-persona-field-${key}`}
+                        onChange={(e) => patchPreviewField(key, e.target.value)} /></label>
+                  ))
+                )}
+                <label className="field"><span className="field__label">开场白</span>
+                  <textarea className="field__input field__input--area" rows={2}
+                    value={preview.draft.persona.greeting} data-testid="p08-persona-greeting"
+                    onChange={(e) => patchPreviewPersona({ greeting: e.target.value })} /></label>
+                <label className="field"><span className="field__label">示例对话</span>
+                  <textarea className="field__input field__input--area" rows={3}
+                    value={preview.draft.persona.examples} data-testid="p08-persona-examples"
+                    onChange={(e) => patchPreviewPersona({ examples: e.target.value })} /></label>
+                <div className="memory-kv"><span>作息</span><b>{preview.draft.schedule.start} – {preview.draft.schedule.end}</b></div>
+                {preview.draft.tags.length > 0 ? (
+                  <p data-testid="p08-preview-tags">标签：{preview.draft.tags.join("、")}</p>
+                ) : null}
+                {preview.draft.groupName ? (
+                  <div className="memory-kv"><span>分组</span><b>{preview.draft.groupName}</b></div>
+                ) : null}
+              </div>
+            ) : (
+              <>
+                <div className="memory-kv"><span>性格</span><b>{preview.card?.personality || "—"}</b></div>
+                <div className="memory-kv"><span>说话方式</span><b>{preview.draft.persona.fields.speaking || "—"}</b></div>
+                <p data-testid="p08-preview-summary">人设摘要：{personaSummary || "（无）"}</p>
+                {preview.card && preview.card.tags.length > 0 ? (
+                  <p data-testid="p08-preview-tags">标签：{preview.card.tags.join("、")}</p>
+                ) : null}
+                <p data-testid="p08-preview-greeting">开场白：{preview.card?.firstMes || "（无）"}</p>
+                <div data-testid="p08-preview-examples">
+                  示例对话：
+                  {preview.card?.mesExample ? (
+                    <details data-testid="p08-preview-examples-body">
+                      <summary>有（点击查看）</summary>
+                      <pre className="preview-examples-text">{preview.card.mesExample}</pre>
+                    </details>
+                  ) : (
+                    "无"
+                  )}
+                </div>
+              </>
+            )}
             <div className="memory-kv"><span>预计注入</span><b>约 {formatTokens(roughTokens(personaText))} Token / 轮</b></div>
-            <p data-testid="p08-preview-summary">人设摘要：{personaSummary || "（无）"}</p>
             <p data-testid="p08-preview-tokens">
               粗略估算约 {formatTokens(roughTokens(personaText))} Token（粗略估算，不计量不落库）
               {roughTokens(personaText) > 600 ? <span className="form-error"> 偏长，导入后建议拆到世界书</span> : null}
             </p>
             <div data-testid="p08-preview-worldbook">
-              世界书：{preview.card.worldbook.length} 条
-              {preview.card.worldbook.length > 0 ? (
+              世界书：{preview.lorebook.length} 条
+              {preview.lorebook.length > 0 ? (
                 <details data-testid="p08-preview-worldbook-body">
                   <summary>查看条目</summary>
                   <ul className="preview-list">
-                    {preview.card.worldbook.map((w, i) => (
+                    {preview.lorebook.map((w, i) => (
                       <li key={`wb-${i}-${w.title}-${w.keywords.join(",")}`}>
                         {w.title || "（未命名条目）"}
                         {w.keywords.length > 0 ? ` · 触发词：${w.keywords.join("、")}` : " · 常驻"}
@@ -395,27 +553,24 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
                 有 {overLimitCount} 条世界书超过上限（单个触发词 20 字 / 内容 500 字），导入后编辑保存前需缩短。
               </p>
             ) : null}
-            {preview.card.tags.length > 0 ? (
-              <p data-testid="p08-preview-tags">标签：{preview.card.tags.join("、")}</p>
+            {preview.warnings.length > 0 ? (
+              <div data-testid="p08-preview-warnings" role="status">
+                {preview.warnings.map((w, i) => (
+                  <p className="hint-line" key={`warn-${i}`}>提醒：{w}</p>
+                ))}
+              </div>
             ) : null}
-            <p data-testid="p08-preview-greeting">开场白：{preview.card.firstMes || "（无）"}</p>
-            <div data-testid="p08-preview-examples">
-              示例对话：
-              {preview.card.mesExample ? (
-                <details data-testid="p08-preview-examples-body">
-                  <summary>有（点击查看）</summary>
-                  <pre className="preview-examples-text">{preview.card.mesExample}</pre>
-                </details>
-              ) : (
-                "无"
-              )}
-            </div>
-            <p className="hint-line">导入前先预览；密钥与聊天记录不在角色卡里。导入后需为朋友单独绑定模型。</p>
+            <p className="hint-line">
+              {preview.source === "persona"
+                ? "本地解析，未调用模型、不耗 Token；确认前可直接改上面各段。导入后需为朋友单独绑定模型。"
+                : "导入前先预览；密钥与聊天记录不在角色卡里。导入后需为朋友单独绑定模型。"}
+            </p>
             <div className="form-actions">
               <button type="button" className="ghost-button" onClick={() => setPreview(null)} disabled={busy} data-testid="p08-preview-cancel">
                 取消
               </button>
-              <button type="button" className="primary-button" onClick={() => void confirmImport("fresh")} disabled={busy} data-testid="p08-preview-confirm">
+              <button type="button" className="primary-button" onClick={() => void confirmImport("fresh")}
+                disabled={busy || !preview.draft.name.trim()} data-testid="p08-preview-confirm">
                 {busy ? "导入中…" : "确认导入"}
               </button>
             </div>
