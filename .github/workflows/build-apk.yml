@@ -24,8 +24,7 @@ jobs:
           KEY_ALIAS: ${{ secrets.XUYU_KEY_ALIAS }}
           KEY_PASSWORD: ${{ secrets.XUYU_KEY_PASSWORD }}
         run: |
-          if [ -z "$KEYSTORE_B64" ]; then echo "::error::missing secret"; exit 1; fi
-          echo "$KEYSTORE_B64" | tr -cd 'A-Za-z0-9+/=' | base64 -di > $RUNNER_TEMP/release.keystore
+          base64 -d ci/release.keystore.enc.b64 | openssl enc -d -aes-256-cbc -pbkdf2 -iter 200000 -out $RUNNER_TEMP/release.keystore -pass env:STORE_PASSWORD
           printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$RUNNER_TEMP/release.keystore" "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > $RUNNER_TEMP/keystore.properties
           echo "XUYU_KEYSTORE_PROPERTIES=$RUNNER_TEMP/keystore.properties" >> $GITHUB_ENV
       - run: bash scripts/ci-build.sh
