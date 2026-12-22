@@ -22,6 +22,7 @@ const pkgPath = path.join(root, "package.json");
 const tauriConfPath = path.join(root, "src-tauri", "tauri.conf.json");
 const androidConfPath = path.join(root, "src-tauri", "tauri.android.conf.json");
 const cargoPath = path.join(root, "Cargo.toml");
+const releaseVersionPath = path.join(root, "docs", "release", "version.json");
 
 function readVersion() {
   const v = JSON.parse(readFileSync(versionPath, "utf8"));
@@ -66,6 +67,14 @@ function sync() {
   }
   cargo = cargo.replace(/(^\[workspace\.package\][\s\S]*?^version\s*=\s*")[^"]+(")/m, `$1${v.versionName}$2`);
   writeFileSync(cargoPath, cargo);
+
+  // 发布页版本文件：只同步 version/versionCode，apkUrl/sha256/releaseNotes 人工回填不覆盖
+  try {
+    const rel = JSON.parse(readFileSync(releaseVersionPath, "utf8"));
+    rel.version = v.versionName;
+    rel.versionCode = v.versionCode;
+    writeFileSync(releaseVersionPath, JSON.stringify(rel, null, 2) + "\n");
+  } catch { /* 文件不存在时跳过，check 会报警 */ }
   return v;
 }
 
@@ -83,6 +92,11 @@ function check() {
   const cargo = readFileSync(cargoPath, "utf8");
   const m = cargo.match(/^\[workspace\.package\][\s\S]*?^version\s*=\s*"([^"]+)"/m);
   if (!m || m[1] !== v.versionName) problems.push(`Cargo.toml workspace version=${m?.[1]} != ${v.versionName}`);
+  try {
+    const rel = JSON.parse(readFileSync(releaseVersionPath, "utf8"));
+    if (rel.version !== v.versionName) problems.push(`docs/release/version.json version=${rel.version} != ${v.versionName}`);
+    if (rel.versionCode !== v.versionCode) problems.push(`docs/release/version.json versionCode=${rel.versionCode} != ${v.versionCode}`);
+  } catch (e) { problems.push(`docs/release/version.json 读取失败: ${e.message}`); }
   return { v, problems };
 }
 
