@@ -1056,6 +1056,11 @@ pub fn chat_init(state: State<'_, AppState>, friend_id: String) -> Result<ChatIn
         summary_mode: setting("chat.summary_mode", "local"),
         // M5 修复轮 P1-15：布尔设置统一口径——写入端写 "1"/"0"，旧判 == "true" 永假
         // （显示用量/思考开关形同虚设）。兼容 "1" 与 "true" 两种历史写法。
+        // 1.0.14 开关默认总表（前后端/文案/consumer 四处一致，勿单改一处）：
+        // chat.show_token_usage 默认开 "1"；chat.show_thinking 默认关 "0"（本文件权威）；
+        // notify.sound（提示音总开关）默认关、notify.enabled/notify.vibrate 默认开——
+        // 后三者后端不消费、无种子行，前端 SettingsPage/ChatPage 以同口径默认值读取，
+        // settings 表无该键即按此默认，落库后以落库值为准。
         show_token_usage: matches!(setting("chat.show_token_usage", "1").as_str(), "1" | "true"),
         show_thinking: matches!(setting("chat.show_thinking", "0").as_str(), "1" | "true"),
         greeting: persona.greeting,

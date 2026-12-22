@@ -407,14 +407,13 @@ const PLUGIN_UI_SLOTS: [&str; 12] = [
 ];
 
 /// M9⑫：open: 动作的路由白名单（只允许打开既有页面，不能拼任意路径）。
-const PLUGIN_UI_ROUTES: [&str; 8] = [
+const PLUGIN_UI_ROUTES: [&str; 7] = [
     "/moments",
     "/me",
     "/settings",
     "/plugins",
     "/backup",
     "/about",
-    "/tokenspec",
     "/market",
 ];
 

@@ -241,6 +241,9 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
   );
 
   const soundChoice = normalizeSoundChoice(values["notify.sound_choice"]);
+  // 1.0.14 提示音总开关默认关；旧版选「无声」时总开关已被写关，旧 silent 值再兜底判关，
+  // 避免归一音色后误播。开启总开关时同步清掉旧 silent 值（见下方 onChange）。
+  const soundOn = toggle(SETTING_KEYS.notifySound, false) && values["notify.sound_choice"] !== "silent";
   const ttsVoice = normalizeTtsVoice(values["tts.voice"]);
 
   return (
@@ -357,7 +360,9 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
           "group.notify",
           false,
           <>
-            <div className="detail-actions detail-actions--switches">
+            {/* 1.0.14 通知布局重写：不用 .detail-actions（social.css 把子项三等分挤压，
+                权限文案被压成竖排）；整区走 forms.css 的 .notify-* 专属类名纵列整行。 */}
+            <div className="notify-block">
               <label className="switch-row" data-testid="p14-notify">
                 <span>{t("notify.enabled")}<small>{t("notify.enabledHint")}</small></span>
                 <input
@@ -371,13 +376,28 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
                   }}
                 />
               </label>
-              <div className="form-field">
-                <span className="form-label">{t("notify.sound")}<small>{t("notify.soundHint")}</small></span>
+              <label className="switch-row" data-testid="p14-notify-sound-master">
+                <span>{t("notify.sound")}<small>{t("notify.soundHint")}</small></span>
+                <input
+                  type="checkbox"
+                  checked={soundOn}
+                  onChange={(e) => {
+                    void set(SETTING_KEYS.notifySound, e.target.checked ? "1" : "0");
+                    // 清旧版 silent 残值：开启后按当前归一音色落库，不再被旧值判关
+                    if (e.target.checked && values["notify.sound_choice"] === "silent") {
+                      void set("notify.sound_choice", soundChoice);
+                    }
+                  }}
+                />
+              </label>
+              <div className={`notify-sound-choice${soundOn ? "" : " is-disabled"}`} aria-disabled={!soundOn}>
+                <span className="form-label">{t("notify.soundChoice")}<small>{t("notify.soundChoiceHint")}</small></span>
                 <div className="segmented" data-testid="p14-notify-sound">
-                  {([["dingdong", "sound.dingdong"], ["muyu", "sound.muyu"], ["fengling", "sound.fengling"], ["silent", "sound.silent"]] as const).map(([v, labelKey]) => (
+                  {([["dingdong", "sound.dingdong"], ["muyu", "sound.muyu"], ["fengling", "sound.fengling"]] as const).map(([v, labelKey]) => (
                     <button key={v} type="button" className={`segmented__item ${soundChoice === v ? "is-active" : ""}`}
                       aria-pressed={soundChoice === v}
-                      onClick={() => { void set("notify.sound_choice", v); void set(SETTING_KEYS.notifySound, v === "silent" ? "0" : "1"); }}>{t(labelKey)}</button>
+                      disabled={!soundOn}
+                      onClick={() => void set("notify.sound_choice", v)}>{t(labelKey)}</button>
                   ))}
                 </div>
               </div>
@@ -386,31 +406,30 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
                 <input type="checkbox" checked={toggle("notify.vibrate", true)}
                   onChange={(e) => { void set("notify.vibrate", e.target.checked ? "1" : "0"); vibrateIfEnabled(e.target.checked); }} />
               </label>
-            </div>
-            <div className="detail-actions">
-              <button
-                type="button"
-                className="ghost-button"
-                data-testid="p14-notify-preview"
-                onClick={async () => {
-                  // 试听与新消息同一口径：同一合成函数 + 同一振动开关。
-                  vibrateIfEnabled(toggle("notify.vibrate", true));
-                  if (soundChoice === "silent") { setToast(t("notify.previewSilent")); return; }
-                  const ok = await playChoiceSound(soundChoice);
-                  if (!ok) setToast(t("notify.previewFailed"));
-                }}
-              >
-                {t("notify.preview")}
-              </button>
-              <div className="switch-row" data-testid="p14-notify-permission">
-                <span>
+              {/* 试听 + 权限同一横排整行：文案占剩余宽自然换行，按钮不收缩、不竖排 */}
+              <div className="notify-actions">
+                <button
+                  type="button"
+                  className="ghost-button ghost-button--sm"
+                  data-testid="p14-notify-preview"
+                  disabled={!soundOn}
+                  onClick={async () => {
+                    // 试听与新消息同一口径：同一合成函数 + 同一振动开关；总开关关时置灰不可点。
+                    vibrateIfEnabled(toggle("notify.vibrate", true));
+                    const ok = await playChoiceSound(soundChoice);
+                    if (!ok) setToast(t("notify.previewFailed"));
+                  }}
+                >
+                  {t("notify.preview")}
+                </button>
+                <span className="notify-permission" data-testid="p14-notify-permission">
                   {t("notify.permission")}
                   {notifyGranted == null ? t("notify.permissionUnknown") : notifyGranted ? t("notify.permissionGranted") : t("notify.permissionDenied")}
                 </span>
                 {notifyGranted === false ? (
                   <button
                     type="button"
-                    className="ghost-button"
+                    className="ghost-button ghost-button--sm"
                     data-testid="p14-notify-permission-request"
                     onClick={() => {
                       void appApi
@@ -426,25 +445,25 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
                   </button>
                 ) : null}
               </div>
-            </div>
-            <div className="form-field">
-              <span className="form-label">{t("notify.quiet")}</span>
-              <div className="inline-row">
-                <input
-                  className="text-input"
-                  type="time"
-                  value={values[SETTING_KEYS.notifyQuietStart] || "23:00"}
-                  data-testid="p14-quiet-start" aria-label="免打扰开始时间"
-                  onChange={(e) => void set(SETTING_KEYS.notifyQuietStart, e.target.value)}
-                />
-                <span>{t("notify.quietTo")}</span>
-                <input
-                  className="text-input"
-                  type="time"
-                  value={values[SETTING_KEYS.notifyQuietEnd] || "08:00"}
-                  data-testid="p14-quiet-end" aria-label="免打扰结束时间"
-                  onChange={(e) => void set(SETTING_KEYS.notifyQuietEnd, e.target.value)}
-                />
+              <div className="notify-quiet">
+                <span className="form-label">{t("notify.quiet")}</span>
+                <div className="notify-quiet__row">
+                  <input
+                    className="text-input"
+                    type="time"
+                    value={values[SETTING_KEYS.notifyQuietStart] || "23:00"}
+                    data-testid="p14-quiet-start" aria-label="免打扰开始时间"
+                    onChange={(e) => void set(SETTING_KEYS.notifyQuietStart, e.target.value)}
+                  />
+                  <span>{t("notify.quietTo")}</span>
+                  <input
+                    className="text-input"
+                    type="time"
+                    value={values[SETTING_KEYS.notifyQuietEnd] || "08:00"}
+                    data-testid="p14-quiet-end" aria-label="免打扰结束时间"
+                    onChange={(e) => void set(SETTING_KEYS.notifyQuietEnd, e.target.value)}
+                  />
+                </div>
               </div>
             </div>
           </>,

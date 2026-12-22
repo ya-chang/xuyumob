@@ -294,7 +294,7 @@ fn toggle_like_and_moment_social_reject_missing_moment() {
 #[test]
 fn migration_v6_indexes_exist() {
     let (_dir, db) = fresh_db();
-    assert_eq!(db.schema_version().unwrap(), 6);
+    assert_eq!(db.schema_version().unwrap(), 7);
     let n: i64 = db
         .conn()
         .query_row(

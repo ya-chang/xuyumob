@@ -1,11 +1,11 @@
 import { Sheet } from "../components/Sheet";
 import { useToast } from "../hooks/useToast";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ReactElement } from "react";
+import type { ReactElement, RefObject } from "react";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
 import { api, socialApi, type FriendListItem, type MomentRow } from "../lib/api";
-import { m9Api, type MomentCommentView, type MomentSocialView } from "../lib/api";
+import { m9Api, type MomentCommentView, type MomentReplyTo, type MomentSocialView } from "../lib/api";
 import { compressImage } from "../lib/image";
 import { forceLeave, goBack, navigate, setLeaveGuard, useNav, type LeaveIntent } from "../lib/router";
 import { Avatar, LongPressable } from "../components/Avatar";
@@ -418,6 +418,190 @@ export function MomentPublishPage(): ReactElement {
 // P09 动态详情（M2-4C：自己/代发动态可删 + 确认）
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// 动态微信式互动（1.0.14 B 组，与 TabPages MomentsTab 同构复刻；二级页不
+// import TabPages 以免破坏懒加载 chunk 边界）。后端 moment_social 回 likers
+// 真名名单、comment 带 reply_to 回复对象（1.0.14 补齐，迁移 0007）。
+// ---------------------------------------------------------------------------
+
+const MOMENT_EMOJIS = ["😀","😂","😊","😍","😘","😎","😢","😭","😡","👍","👏","🙏","💪","❤️","🎉","🌹","☀️","🌙","🍻","☕","🐱","🐶","🌸","🍀"] as const;
+
+function momentLikerText(social: MomentSocialView | null | undefined, meName: string): string | null {
+  // 1.0.14：后端 likers 真名名单（备注优先）；旧后端无名单时回退计数文案。
+  const likers = social?.likers ?? [];
+  if (likers.length > 0) {
+    return likers.map((l) => (l.kind === "me" ? meName : l.name)).join("，");
+  }
+  const count = social?.likeCount ?? 0;
+  if (count <= 0) return null;
+  if (social?.likedByMe) return count > 1 ? `${meName} 等${count}人` : meName;
+  return `${count}人点赞`;
+}
+
+/** 点哪条评论回复哪条：回复对象标识+显示名，随评论落库（reply_to）。 */
+function replyTargetOf(c: MomentCommentView, name: string): MomentReplyTo {
+  return { kind: c.authorKind, friendId: c.authorFriendId, name };
+}
+
+function MomentInteract({
+  momentId, social, comments, meName, authorNameOf, onReply, onDelete, testIdPrefix,
+}: {
+  momentId: string;
+  social: MomentSocialView | null | undefined;
+  comments: MomentCommentView[];
+  meName: string;
+  authorNameOf: (c: MomentCommentView) => string;
+  onReply: (c: MomentCommentView) => void;
+  onDelete?: (c: MomentCommentView) => void;
+  testIdPrefix: string;
+}) {
+  const likers = momentLikerText(social, meName);
+  if (!likers && comments.length === 0) return null;
+  return (
+    <div className="moment-interact" data-testid={`${testIdPrefix}-interact-${momentId}`}
+      onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
+      {likers ? (
+        <p className="moment-interact__likes" data-testid={`${testIdPrefix}-likes-${momentId}`}>
+          <span className="moment-interact__heart" aria-hidden="true">♡</span>
+          <span className="moment-interact__likers">{likers}</span>
+        </p>
+      ) : null}
+      {likers && comments.length > 0 ? <div className="moment-interact__divider" aria-hidden="true" /> : null}
+      {comments.map((c) => {
+        const name = authorNameOf(c);
+        return (
+          <div key={c.id} className="moment-interact__commentrow">
+            <button type="button" className="moment-interact__comment"
+              data-testid={`${testIdPrefix}-comment-${c.id}`}
+              aria-label={`回复 ${name} 的评论`}
+              onClick={() => onReply(c)}>
+              <span className="moment-interact__cname">{name}</span>
+            {c.replyToName ? (
+                <>
+                  <span className="moment-interact__ctext"> 回复 </span>
+                  <span className="moment-interact__cname">{c.replyToName}</span>
+                </>
+            ) : null}
+              <span className="moment-interact__ctext">: {c.content}</span>
+            </button>
+            {onDelete && c.authorKind === "me" ? (
+              <button type="button" className="moment-interact__del"
+                data-testid="moment-comment-del" aria-label="删除这条评论"
+                onClick={() => onDelete(c)}>
+                删除
+              </button>
+            ) : null}
+          </div>
+        );
+      })}
+    </div>
+  );
+}
+
+function MomentActionDots({
+  open, liked, likeBusy, dotsTestId, likeTestId, commentTestId, onToggle, onToggleLike, onComment,
+}: {
+  open: boolean;
+  liked: boolean;
+  likeBusy: boolean;
+  dotsTestId: string;
+  likeTestId: string;
+  commentTestId: string;
+  onToggle: () => void;
+  onToggleLike: () => void;
+  onComment: () => void;
+}) {
+  return (
+    <span className="moment-card__actions">
+      {open ? (
+        <span className="moment-actionbar" data-testid={`${dotsTestId}-bar`}
+          onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
+          <button type="button" className="moment-actionbar__btn"
+            data-testid={likeTestId} aria-pressed={liked} disabled={likeBusy}
+            onClick={onToggleLike}>
+            <span aria-hidden="true">♡</span>{liked ? "取消" : "赞"}
+          </button>
+          <span className="moment-actionbar__sep" aria-hidden="true" />
+          <button type="button" className="moment-actionbar__btn"
+            data-testid={commentTestId} onClick={onComment}>
+            <span aria-hidden="true">💬</span>评论
+          </button>
+        </span>
+      ) : null}
+      <button type="button" className="moment-card__dots"
+        aria-label="点赞或评论" aria-expanded={open} data-testid={dotsTestId}
+        onPointerDown={(e) => e.stopPropagation()}
+        onClick={(e) => { e.stopPropagation(); onToggle(); }}>
+        <span aria-hidden="true">··</span>
+      </button>
+    </span>
+  );
+}
+
+function MomentCommentBar({
+  replyName, text, busy, emojiOpen, inputRef, inputTestId,
+  onText, onEmojiOpen, onSend, onClose, onFocus,
+}: {
+  replyName?: string;
+  text: string;
+  busy: boolean;
+  emojiOpen: boolean;
+  inputRef: RefObject<HTMLInputElement | null>;
+  inputTestId: string;
+  onText: (v: string) => void;
+  onEmojiOpen: (v: boolean) => void;
+  onSend: () => void;
+  onClose: () => void;
+  onFocus?: () => void;
+}) {
+  return (
+    <div className="moment-commentbar" data-testid="moment-commentbar">
+      {emojiOpen ? (
+        <div className="moment-commentbar__emojis" data-testid="moment-commentbar-emojis">
+          {MOMENT_EMOJIS.map((e) => (
+            <button key={e} type="button" className="moment-commentbar__emoji"
+              aria-label={`插入表情 ${e}`}
+              onClick={() => { onText((text + e).slice(0, 200)); inputRef.current?.focus(); }}>
+              {e}
+            </button>
+          ))}
+        </div>
+      ) : null}
+      <div className="moment-commentbar__row">
+        <input
+          ref={inputRef}
+          className="moment-commentbar__input"
+          data-testid={inputTestId}
+          aria-label={replyName ? `回复 ${replyName}` : "评论"}
+          placeholder={replyName ? `回复 ${replyName}` : "评论"}
+          value={text}
+          maxLength={200}
+          autoComplete="off"
+          onChange={(e) => onText(e.target.value)}
+          onFocus={onFocus}
+          onKeyDown={(e) => { if (e.key === "Enter") onSend(); }}
+        />
+        <button type="button" className="moment-commentbar__icon"
+          aria-label="表情" aria-expanded={emojiOpen} data-testid="moment-comment-emoji"
+          onClick={() => onEmojiOpen(!emojiOpen)}>
+          <span aria-hidden="true">😊</span>
+        </button>
+        <button type="button" className="moment-commentbar__send"
+          data-testid="moment-comment-send"
+          disabled={!text.trim() || busy}
+          onClick={onSend}>
+          {busy ? "发送中" : "发送"}
+        </button>
+        <button type="button" className="moment-commentbar__close"
+          aria-label="关闭评论输入" data-testid="moment-comment-close"
+          onClick={onClose}>
+          ✕
+        </button>
+      </div>
+    </div>
+  );
+}
+
 export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: string }): ReactElement {
   const [moment, setMoment] = useState<MomentRow | null>(null);
   const [loadState, setLoadState] = useState<"loading" | "ready" | "missing">("loading");
@@ -439,7 +623,38 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
   const [toast, setToast] = useToast();
   const [commentBusy, setCommentBusy] = useState(false);
   const [likeBusy, setLikeBusy] = useState(false);
+  const [meName, setMeName] = useState("我");
+  const [actionOpen, setActionOpen] = useState(false);
+  const [commentOpen, setCommentOpen] = useState(false);
+  const [replyTarget, setReplyTarget] = useState<MomentReplyTo | undefined>(undefined);
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  const commentInputRef = useRef<HTMLInputElement>(null);
   const authorMap = useAuthorMap();
+  useEffect(() => {
+    void socialApi.meProfileGet?.().then((me) => { if (me?.name) setMeName(me.name); }).catch(() => undefined);
+  }, []);
+  const openComment = (reply?: MomentReplyTo) => {
+    setActionOpen(false);
+    setEmojiOpen(false);
+    setReplyTarget(reply);
+    setCommentOpen(true);
+  };
+  useEffect(() => {
+    if (!commentOpen) return;
+    commentInputRef.current?.focus();
+    const scroll = () =>
+      document.querySelector('[data-testid="moment-detail-card"]')?.scrollIntoView?.({ block: "end", behavior: "smooth" });
+    const t = window.setTimeout(scroll, 320);
+    const vv = window.visualViewport;
+    vv?.addEventListener("resize", scroll);
+    return () => { window.clearTimeout(t); vv?.removeEventListener("resize", scroll); };
+  }, [commentOpen]);
+  const commentAuthorName = (c: MomentCommentView) =>
+    c.authorKind === "me"
+      ? meName
+      : c.authorFriendId
+        ? displayName(authorMap.get(c.authorFriendId) ?? { name: c.authorName })
+        : c.authorName;
 
   useEffect(() => {
     setLoadState("loading");
@@ -475,84 +690,64 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
       <div className="page-scroll">
         {moment ? (
           <article className="moment-card moment-card--detail" data-testid="moment-detail-card">
-            <div className="moment-card__head">
-              <Avatar src={moment.authorAvatar} name={moment.authorName} size={40} />
-              <div className="moment-card__who">
-                <span className="moment-card__name">{authorDisplay(moment, authorMap)}</span>
+            <Avatar src={moment.authorAvatar} name={moment.authorName} size={40} />
+            <div className="moment-card__body">
+              <p className="moment-card__name">{authorDisplay(moment, authorMap)}</p>
+              {moment.content ? <p className="moment-card__text">{moment.content}</p> : null}
+              {moment.images.length > 0 ? (
+                <div className={`moment-grid moment-grid--${Math.min(moment.images.length, 9)}`}>
+                  {moment.images.map((img, i) => (
+                    <button
+                      key={`img-${i}-${img.slice(0, 32)}`}
+                      type="button"
+                      className="moment-grid__imgbtn"
+                      aria-label={`查看第 ${i + 1} 张图片`}
+                      data-testid={`moment-img-${i}`}
+                      onClick={() => setPreview(i)}
+                    >
+                      <img src={img} alt="" className="moment-grid__img" onError={hideBrokenImg} />
+                    </button>
+                  ))}
+                </div>
+              ) : null}
+              <div className="moment-card__foot">
                 <span className="moment-card__time">
                   {new Date(moment.createdAt).toLocaleString("zh-CN")}
                 </span>
+                {moment.location ? <span className="moment-card__location">{moment.location}</span> : null}
+                {moment.visibility === "private" ? (
+                  <span className="moment-card__private" data-testid="moment-private">仅自己</span>
+                ) : null}
+                <MomentActionDots
+                  open={actionOpen}
+                  liked={!!social?.likedByMe}
+                  likeBusy={likeBusy}
+                  dotsTestId="moment-dots"
+                  likeTestId="moment-like"
+                  commentTestId="moment-comment-btn"
+                  onToggle={() => setActionOpen((v) => !v)}
+                  onToggleLike={() => {
+                    if (likeBusy) return;
+                    setLikeBusy(true);
+                    setActionOpen(false);
+                    void m9Api.momentLikeToggle(moment.id).then(() => reloadSocial()).catch(() => setToast("点赞没成功，再试一次")).finally(() => setLikeBusy(false));
+                  }}
+                  onComment={() => openComment()}
+                />
               </div>
-            </div>
-            {moment.content ? <p className="moment-card__text">{moment.content}</p> : null}
-            {moment.images.length > 0 ? (
-              <div className={`moment-grid moment-grid--${Math.min(moment.images.length, 9)}`}>
-                {moment.images.map((img, i) => (
-                  <button
-                    key={`img-${i}-${img.slice(0, 32)}`}
-                    type="button"
-                    className="moment-grid__imgbtn"
-                    aria-label={`查看第 ${i + 1} 张图片`}
-                    data-testid={`moment-img-${i}`}
-                    onClick={() => setPreview(i)}
-                  >
-                    <img src={img} alt="" className="moment-grid__img" onError={hideBrokenImg} />
-                  </button>
-                ))}
-              </div>
-            ) : null}
-            {moment.location ? (
-              <p className="moment-card__location">
-                <Icon name="map-pin" size={13} /> <span>{moment.location}</span>
-              </p>
-            ) : null}
-            {/* M9⑦：评论（上限 200 字）/ 点赞（仅自己）/ 「仅自己」标注全部走后端 */}
-            {moment.visibility === "private" ? (
-              <p className="moment-private-badge" data-testid="moment-private">仅自己</p>
-            ) : null}
-            <div className="moment-social" data-testid="moment-social">
-              <button type="button" className={`ghost-button moment-like${social?.likedByMe ? " moment-like--on" : ""}`}
-                data-testid="moment-like" disabled={likeBusy}
-                aria-pressed={!!social?.likedByMe}
-                aria-label={social?.likedByMe ? "取消点赞" : "点赞"}
-                style={social?.likedByMe ? { color: "var(--danger)", fontWeight: 600 } : undefined}
-                onClick={() => { if (likeBusy) return; setLikeBusy(true); void m9Api.momentLikeToggle(moment.id).then(() => reloadSocial()).catch(() => setToast("点赞没成功，再试一次")).finally(() => setLikeBusy(false)); }}>
-                <Icon name="heart" size={16} /> {social?.likeCount ?? 0}</button>
-              <span className="moment-social__count" data-testid="moment-comment-count">评论 {social?.commentCount ?? comments.length} 条</span>
-            </div>
-            <h3 className="section-title" data-testid="moment-comments-title">评论</h3>
-            {comments.length === 0 ? (
-              <p className="hint-line" data-testid="moment-comments-empty">还没有评论，来写第一条。</p>
-            ) : null}
-            <ul className="moment-comments" data-testid="moment-comments">
-              {comments.map((c) => {
-                const cName = c.authorFriendId
-                  ? displayName(authorMap.get(c.authorFriendId) ?? { name: c.authorName })
-                  : c.authorName;
-                return (
-                <li key={c.id}>
-                  <b>{cName}：</b><span style={{ flex: 1 }}>{c.content}</span>
-                  <button type="button" className="ghost-button" data-testid="moment-comment-reply"
-                    onClick={() => setCommentText(`@${cName} `)}>回复</button>
-                  {c.authorKind === "me" ? (
-                    <button type="button" className="ghost-button" data-testid="moment-comment-del"
-                      onClick={() => { void m9Api.momentCommentDelete(c.id).then(() => reloadSocial()).catch(() => setToast("删除评论没成功，再试一次")); }}>删除</button>
-                  ) : null}
-                </li>
-                );
-              })}
-            </ul>
-            <div className="moment-comment-input">
-              <input className="text-input" data-testid="moment-comment-text" aria-label="写评论" value={commentText} maxLength={200}
-                placeholder="写评论…" autoComplete="off" onChange={(e) => setCommentText(e.target.value)} />
-              <button type="button" className="primary-button" data-testid="moment-comment-send"
-                disabled={!commentText.trim() || commentText.length > 200 || commentBusy}
-                onClick={() => {
-                  const v = commentText.trim();
-                  if (!v || commentBusy) return;
-                  setCommentBusy(true);
-                  void m9Api.momentCommentAdd(moment.id, v).then(() => { setCommentText(""); reloadSocial(); }).catch((e) => setToast(String(e))).finally(() => setCommentBusy(false));
-                }} aria-label="发送评论">{commentBusy ? "…" : "↑"}</button>
+              <MomentInteract
+                momentId={moment.id}
+                social={social}
+                comments={comments}
+                meName={meName}
+                authorNameOf={commentAuthorName}
+                onReply={(c) => openComment(replyTargetOf(c, commentAuthorName(c)))}
+                onDelete={(c) => { void m9Api.momentCommentDelete(c.id).then(() => reloadSocial()).catch(() => setToast("删除评论没成功，再试一次")); }}
+                testIdPrefix="moment"
+              />
+              {comments.length === 0 && (social?.likeCount ?? 0) === 0 ? (
+                <p className="hint-line" data-testid="moment-comments-empty">还没有点赞和评论，点右下角 ·· 来互动。</p>
+              ) : null}
             </div>
           </article>
         ) : loadState === "missing" ? (
@@ -567,6 +762,35 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
           <div className="state-card" role="status">加载中…</div>
         )}
       </div>
+
+      {commentOpen && moment ? (
+        <MomentCommentBar
+          replyName={replyTarget?.name}
+          text={commentText}
+          busy={commentBusy}
+          emojiOpen={emojiOpen}
+          inputRef={commentInputRef}
+          inputTestId="moment-comment-text"
+          onText={setCommentText}
+          onEmojiOpen={setEmojiOpen}
+          onClose={() => { setCommentOpen(false); setEmojiOpen(false); }}
+          onSend={() => {
+            const v = commentText.trim();
+            if (!v || commentBusy) return;
+            setCommentBusy(true);
+            void m9Api.momentCommentAdd(moment.id, v, replyTarget ?? null)
+              .then((created) => {
+                setComments((prev) => [...prev, created]);
+                setCommentText("");
+                setCommentOpen(false);
+                setEmojiOpen(false);
+                reloadSocial();
+              })
+              .catch((e) => setToast(String(e)))
+              .finally(() => setCommentBusy(false));
+          }}
+        />
+      ) : null}
 
       {preview != null && moment ? (
         <MomentPreview
@@ -671,6 +895,14 @@ export function MomentListPage({ author }: { parentTab?: string; author: string 
   const [rows, setRows] = useState<MomentRow[]>([]);
   const [loaded, setLoaded] = useState(false);
   const [socials, setSocials] = useState<Map<string, MomentSocialView>>(new Map());
+  const [commentsMap, setCommentsMap] = useState<Map<string, MomentCommentView[]>>(new Map());
+  const [meName, setMeName] = useState("我");
+  const [actionFor, setActionFor] = useState<string | null>(null);
+  const [commentTarget, setCommentTarget] = useState<{ id: string; replyName?: string; replyTo?: MomentReplyTo } | null>(null);
+  const [commentText, setCommentText] = useState("");
+  const [commentBusy, setCommentBusy] = useState(false);
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  const commentInputRef = useRef<HTMLInputElement>(null);
   const [menuFor, setMenuFor] = useState<MomentRow | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<MomentRow | null>(null);
   const [preview, setPreview] = useState<{ images: string[]; index: number } | null>(null);
@@ -693,6 +925,13 @@ export function MomentListPage({ author }: { parentTab?: string; author: string 
           ),
         ).then((pairs) => {
           setSocials(new Map(pairs.filter((x): x is readonly [string, MomentSocialView] => x != null)));
+          for (const pair of pairs) {
+            if (pair && pair[1].commentCount > 0) {
+              void m9Api.momentCommentList(pair[0])
+                .then((cs) => setCommentsMap((prev) => new Map(prev).set(pair[0], cs)))
+                .catch(() => undefined);
+            }
+          }
         });
       })
       .catch(() => setLoaded(true));
@@ -704,13 +943,69 @@ export function MomentListPage({ author }: { parentTab?: string; author: string 
   // 减少这类动态：该作者动态在此列表隐藏（可恢复）；单作者页被减少时同样隐藏并给恢复入口
   const visibleRows = rows.filter((m) => !reduced.includes(momentAuthorKey(m)));
 
+  useEffect(() => {
+    void socialApi.meProfileGet?.().then((me) => { if (me?.name) setMeName(me.name); }).catch(() => undefined);
+  }, []);
+  const refreshSocial = (id: string) =>
+    Promise.all([
+      m9Api.momentSocial(id).catch(() => null),
+      m9Api.momentCommentList(id).catch(() => null),
+    ]).then(([social, cs]) => {
+      if (social) setSocials((prev) => new Map(prev).set(id, social));
+      if (cs) setCommentsMap((prev) => new Map(prev).set(id, cs));
+    });
   const toggleLike = (m: MomentRow) => {
+    setActionFor(null);
     void m9Api
       .momentLikeToggle(m.id)
-      .then(() => m9Api.momentSocial(m.id))
-      .then((v) => setSocials((prev) => new Map(prev).set(m.id, v)))
+      .then(() => refreshSocial(m.id))
       .catch(() => setToast("点赞没成功，再试一次"));
   };
+  const scrollMomentIntoView = (id: string) =>
+    document.querySelector(`[data-testid="moment-list-${id}"]`)?.scrollIntoView?.({ block: "end", behavior: "smooth" });
+  const openComment = (id: string, reply?: MomentReplyTo) => {
+    setActionFor(null);
+    setEmojiOpen(false);
+    setCommentTarget((prev) => {
+      if (!prev || prev.id !== id) setCommentText("");
+      return { id, replyName: reply?.name, replyTo: reply };
+    });
+  };
+  useEffect(() => {
+    if (!commentTarget) return;
+    commentInputRef.current?.focus();
+    const t = window.setTimeout(() => scrollMomentIntoView(commentTarget.id), 320);
+    const vv = window.visualViewport;
+    const onResize = () => scrollMomentIntoView(commentTarget.id);
+    vv?.addEventListener("resize", onResize);
+    return () => { window.clearTimeout(t); vv?.removeEventListener("resize", onResize); };
+  }, [commentTarget]);
+  const sendComment = () => {
+    const v = commentText.trim();
+    if (!v || !commentTarget || commentBusy) return;
+    const id = commentTarget.id;
+    setCommentBusy(true);
+    void m9Api.momentCommentAdd(id, v, commentTarget.replyTo ?? null)
+      .then((created) => {
+        setCommentsMap((prev) => {
+          const next = new Map(prev);
+          next.set(id, [...(next.get(id) ?? []), created]);
+          return next;
+        });
+        setCommentText("");
+        setCommentTarget(null);
+        setEmojiOpen(false);
+        void refreshSocial(id);
+      })
+      .catch((e) => setToast(String(e)))
+      .finally(() => setCommentBusy(false));
+  };
+  const commentAuthorName = (c: MomentCommentView) =>
+    c.authorKind === "me"
+      ? meName
+      : c.authorFriendId
+        ? displayName(authorMap.get(c.authorFriendId) ?? { name: c.authorName })
+        : c.authorName;
 
   return (
     <section className="secondary-page" data-testid="moment-list-page">
@@ -766,82 +1061,67 @@ export function MomentListPage({ author }: { parentTab?: string; author: string 
           <div className="moment-list">
             {visibleRows.map((m) => {
               const social = socials.get(m.id);
+              const images = m.thumbs.length ? m.thumbs : m.images;
               return (
                 <LongPressable
                   key={m.id}
                   className="moment-card"
                   testId={`moment-list-${m.id}`}
                   nested
-                  onClick={() => navigate(`/moment/${m.id}`)}
+                  onClick={() => { if (actionFor === m.id) setActionFor(null); else navigate(`/moment/${m.id}`); }}
                   onLongPress={() => setMenuFor(m)}
                 >
-                  <div className="moment-card__head">
-                    <Avatar src={m.authorAvatar} name={m.authorName} size={40} />
-                    <div className="moment-card__who">
-                      <span className="moment-card__name">{authorDisplay(m, authorMap)}</span>
+                  <Avatar src={m.authorAvatar} name={m.authorName} size={40} />
+                  <div className="moment-card__body">
+                    <p className="moment-card__name">{authorDisplay(m, authorMap)}</p>
+                    {m.content ? <p className="moment-card__text">{m.content}</p> : null}
+                    {images.length > 0 ? (
+                      <div className={`moment-grid moment-grid--${Math.min(images.length, 9)}`}>
+                        {images.slice(0, 9).map((img, i) => (
+                          <button
+                            key={`img-${i}-${img.slice(0, 32)}`}
+                            type="button"
+                            className="moment-grid__imgbtn"
+                            aria-label={`查看第 ${i + 1} 张图片`}
+                            data-testid={`moment-list-img-${m.id}-${i}`}
+                            onPointerDown={(e) => e.stopPropagation()}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              setPreview({ images: m.images.length ? m.images : m.thumbs, index: i });
+                            }}
+                          >
+                            <img src={img} alt="" className="moment-grid__img" onError={hideBrokenImg} />
+                          </button>
+                        ))}
+                      </div>
+                    ) : null}
+                    <div className="moment-card__foot">
                       <span className="moment-card__time">
                         {new Date(m.createdAt).toLocaleDateString("zh-CN")}
                       </span>
+                      {m.location ? <span className="moment-card__location">{m.location}</span> : null}
+                      {m.visibility === "private" ? <span className="moment-card__private">仅自己</span> : null}
+                      <MomentActionDots
+                        open={actionFor === m.id}
+                        liked={!!social?.likedByMe}
+                        likeBusy={false}
+                        dotsTestId={`moment-list-dots-${m.id}`}
+                        likeTestId={`moment-list-like-${m.id}`}
+                        commentTestId={`moment-list-comment-btn-${m.id}`}
+                        onToggle={() => setActionFor((v) => (v === m.id ? null : m.id))}
+                        onToggleLike={() => toggleLike(m)}
+                        onComment={() => openComment(m.id)}
+                      />
                     </div>
-                    <button
-                      type="button"
-                      className="icon-button moment-card__more"
-                      aria-label="动态操作"
-                      data-testid={`moment-list-more-${m.id}`}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setMenuFor(m);
-                      }}
-                    >
-                      <Icon name="more-horizontal" size={20} />
-                    </button>
-                  </div>
-                  {m.content ? <p className="moment-card__text">{m.content}</p> : null}
-                  {(m.thumbs.length ? m.thumbs : m.images).length > 0 ? (
-                    // 审计⑪：列表用缩略图渲染；点图全屏预览大图（不进详情）
-                    <div className={`moment-grid moment-grid--${Math.min((m.thumbs.length ? m.thumbs : m.images).length, 9)}`}>
-                      {(m.thumbs.length ? m.thumbs : m.images).slice(0, 9).map((img, i) => (
-                        <button
-                          key={`img-${i}-${img.slice(0, 32)}`}
-                          type="button"
-                          className="moment-grid__imgbtn"
-                          aria-label={`查看第 ${i + 1} 张图片`}
-                          data-testid={`moment-list-img-${m.id}-${i}`}
-                          onPointerDown={(e) => e.stopPropagation()}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setPreview({ images: m.images.length ? m.images : m.thumbs, index: i });
-                          }}
-                        >
-                          <img src={img} alt="" className="moment-grid__img" onError={hideBrokenImg} />
-                        </button>
-                      ))}
-                    </div>
-                  ) : null}
-                  <div className="moment-card__meta">
-                    {m.location ? (
-                      <span className="moment-card__location">
-                        <Icon name="map-pin" size={13} /> <span>{m.location}</span>
-                      </span>
-                    ) : null}
-                    {m.visibility === "private" ? <span className="tag-chip">仅自己</span> : null}
-                    <button
-                      type="button"
-                      className={`ghost-button moment-like${social?.likedByMe ? " moment-like--on" : ""}`}
-                      data-testid={`moment-list-like-${m.id}`}
-                      aria-pressed={!!social?.likedByMe}
-                      aria-label={social?.likedByMe ? "取消点赞" : "点赞"}
-                      style={social?.likedByMe ? { color: "var(--danger)", fontWeight: 600 } : undefined}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleLike(m);
-                      }}
-                    >
-                      <Icon name="heart" size={16} /> {social?.likeCount ?? 0}
-                    </button>
-                    <button type="button" className="moment-card__detail" data-testid={`moment-list-detail-${m.id}`} onClick={(e) => { e.stopPropagation(); navigate(`/moment/${m.id}`); }}>详情</button>
+                    <MomentInteract
+                      momentId={m.id}
+                      social={social}
+                      comments={commentsMap.get(m.id) ?? []}
+                      meName={meName}
+                      authorNameOf={commentAuthorName}
+                      onReply={(c) => openComment(m.id, replyTargetOf(c, commentAuthorName(c)))}
+                      testIdPrefix="moment-list"
+                    />
                   </div>
                 </LongPressable>
               );
@@ -849,6 +1129,22 @@ export function MomentListPage({ author }: { parentTab?: string; author: string 
           </div>
         )}
       </div>
+
+      {commentTarget ? (
+        <MomentCommentBar
+          replyName={commentTarget.replyName}
+          text={commentText}
+          busy={commentBusy}
+          emojiOpen={emojiOpen}
+          inputRef={commentInputRef}
+          inputTestId="moment-list-comment-input"
+          onText={setCommentText}
+          onEmojiOpen={setEmojiOpen}
+          onClose={() => { setCommentTarget(null); setEmojiOpen(false); }}
+          onFocus={() => window.setTimeout(() => scrollMomentIntoView(commentTarget.id), 320)}
+          onSend={sendComment}
+        />
+      ) : null}
 
       {preview ? (
         <MomentPreview

@@ -47,10 +47,15 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0006_perf_indexes",
         sql: include_str!("../../migrations/0006_perf_indexes.sql"),
     },
+    Migration {
+        version: 7,
+        name: "0007_moment_reply",
+        sql: include_str!("../../migrations/0007_moment_reply.sql"),
+    },
 ];
 
 /// 当前代码支持的最新 schema 版本。
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MigrationReport {

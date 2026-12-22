@@ -931,6 +931,24 @@ export interface MomentCommentView {
   authorName: string;
   content: string;
   createdAt: number;
+  /** 1.0.14 回复对象：null/缺失 = 普通评论（旧后端兼容） */
+  replyToKind?: string | null;
+  replyToFriendId?: string | null;
+  replyToName?: string | null;
+}
+
+/** 发表回复时传的回复对象（点哪条评论回复哪条） */
+export interface MomentReplyTo {
+  kind: string;
+  friendId: string | null;
+  name: string;
+}
+
+export interface MomentLikerView {
+  kind: string;
+  friendId: string | null;
+  name: string;
+  avatar: string | null;
 }
 
 export interface MomentSocialView {
@@ -938,6 +956,8 @@ export interface MomentSocialView {
   likeCount: number;
   likedByMe: boolean;
   visibility: string;
+  /** 1.0.14 点赞人名单（真名，备注优先）；旧后端缺失时前端回退计数文案 */
+  likers?: MomentLikerView[];
 }
 
 export interface TokenBudgetStatusView {
@@ -1019,8 +1039,8 @@ export const m9Api = {
     invoke<boolean>("moment_set_visibility", { id, visibility }),
   momentCommentList: (momentId: string) =>
     invoke<MomentCommentView[]>("moment_comment_list", { momentId }),
-  momentCommentAdd: (momentId: string, content: string) =>
-    invoke<MomentCommentView>("moment_comment_add", { momentId, content }),
+  momentCommentAdd: (momentId: string, content: string, replyTo?: MomentReplyTo | null) =>
+    invoke<MomentCommentView>("moment_comment_add", { momentId, content, replyTo: replyTo ?? null }),
   momentCommentDelete: (id: string) => invoke<boolean>("moment_comment_delete", { id }),
   momentLikeToggle: (momentId: string) => invoke<boolean>("moment_like_toggle", { momentId }),
   momentSocial: (momentId: string) => invoke<MomentSocialView>("moment_social", { momentId }),

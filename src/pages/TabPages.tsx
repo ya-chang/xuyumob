@@ -13,7 +13,7 @@ import {
   type MeProfile,
   type SearchHits,
 } from "../lib/api";
-import { m9Api, type MomentSocialView } from "../lib/api";
+import { m9Api, type MomentCommentView, type MomentReplyTo, type MomentRow, type MomentSocialView } from "../lib/api";
 import { navigate, useNav, type TabKey } from "../lib/router";
 import { navHint } from "../lib/nav-hint";
 import { isResting } from "../lib/presence";
@@ -49,6 +49,37 @@ function fmtWhen(ms: number | null): string {
   const yesterday = new Date(now.getTime() - 86400000);
   if (d.toDateString() === yesterday.toDateString()) return "昨天";
   return `${d.getMonth() + 1}/${d.getDate()}`;
+}
+
+// ---------------------------------------------------------------------------
+// Tab 首次数据骨架（1.0.14）：四 Tab 首次加载同构骨架（复用二级页
+// .page-skeleton 灰块微光），数据到原位替换；模块级缓存先渲染——
+// Tab 切回/重挂载直接显上次数据后台刷新，不闪白不闪骨架。
+// ---------------------------------------------------------------------------
+const tabDataCache: {
+  messages: { conversations: ConversationOverview[]; friends: FriendListItem[] } | null;
+  contacts: FriendListItem[] | null;
+  moments: MomentRow[] | null;
+  me: { profile: MeProfile | null; stats: GlobalStats | null } | null;
+} = { messages: null, contacts: null, moments: null, me: null };
+
+function TabSkeleton({ tab, rows = 6 }: { tab: string; rows?: number }) {
+  return (
+    <div className="page-skeleton tab-skeleton" data-testid={`tab-skeleton-${tab}`}
+      role="status" aria-label="加载中" aria-busy="true">
+      <div className="page-skeleton__card" aria-hidden="true">
+        {Array.from({ length: rows }, (_, i) => (
+          <div key={i} className="page-skeleton__row">
+            <span className="page-skeleton__avatar" />
+            <span className="page-skeleton__lines">
+              <span className="page-skeleton__line" />
+              <span className="page-skeleton__line page-skeleton__line--wide" />
+            </span>
+          </div>
+        ))}
+      </div>
+    </div>
+  );
 }
 
 // 摘要类型文案（M3 审计⑨）：图片/语音/表情/红包/转账按 kind 占位显示，
@@ -181,14 +212,18 @@ function PlusSheet({ testPrefix, onClose }: { testPrefix: string; onClose: () =>
 function MessagesTab() {
   const { route } = useNav();
   const active = route.kind === "tab" && route.tab === "messages";
-  const [conversations, setConversations] = useState<ConversationOverview[]>([]);
-  const [friends, setFriends] = useState<FriendListItem[]>([]);
+  const [conversations, setConversations] = useState<ConversationOverview[]>(
+    () => tabDataCache.messages?.conversations ?? [],
+  );
+  const [friends, setFriends] = useState<FriendListItem[]>(
+    () => tabDataCache.messages?.friends ?? [],
+  );
   const [searching, setSearching] = useState(false);
   const [query, setQuery] = useState("");
   const [hits, setHits] = useState<SearchHits | null>(null);
   const [actionFor, setActionFor] = useState<ConversationOverview | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<ConversationOverview | null>(null);
-  const [loaded, setLoaded] = useState(false);
+  const [loaded, setLoaded] = useState(() => tabDataCache.messages != null);
   const [plusOpen, setPlusOpen] = useState(false);
   const [loadError, setLoadError] = useState(false);
   const [searchBusy, setSearchBusy] = useState(false);
@@ -204,6 +239,7 @@ function MessagesTab() {
   const reload = async () => {
     try {
       const [list, fl] = await Promise.all([socialApi.conversationList(), api.friendList()]);
+      tabDataCache.messages = { conversations: list, friends: fl };
       setConversations(list);
       setFriends(fl);
       setLoadError(false);
@@ -491,7 +527,9 @@ function MessagesTab() {
           </div>
         ) : (
           <>
-            {loaded && loadError && conversations.length === 0 ? (
+            {!loaded && conversations.length === 0 ? (
+              <TabSkeleton tab="messages" />
+            ) : loaded && loadError && conversations.length === 0 ? (
               <div className="state-card" data-testid="messages-load-error">
                 <p className="state-card__title">消息没加载出来</p>
                 <p className="state-card__hint">本地数据读取失败，点重试再试一次</p>
@@ -781,7 +819,7 @@ function loadKnownGroups(): string[] {
 function ContactsTab() {
   const { route } = useNav();
   const active = route.kind === "tab" && route.tab === "contacts";
-  const [friends, setFriends] = useState<FriendListItem[]>([]);
+  const [friends, setFriends] = useState<FriendListItem[]>(() => tabDataCache.contacts ?? []);
   const [actionFor, setActionFor] = useState<FriendListItem | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<FriendListItem | null>(null);
   const [deleting, setDeleting] = useState(false);
@@ -796,7 +834,7 @@ function ContactsTab() {
   const [renameText, setRenameText] = useState("");
   const [moveBusy, setMoveBusy] = useState(false);
   const [loadError, setLoadError] = useState(false);
-  const [loaded, setLoaded] = useState(false);
+  const [loaded, setLoaded] = useState(() => tabDataCache.contacts != null);
   const [filterGroup, setFilterGroup] = useState<string | null>(null);
   const [knownGroups, setKnownGroups] = useState<string[]>(loadKnownGroups);
   const [plusOpen, setPlusOpen] = useState(false);
@@ -809,6 +847,7 @@ function ContactsTab() {
   const reload = () =>
     Promise.all([api.friendList(), socialApi.conversationList().catch(() => [])])
       .then(([list, convs]) => {
+        tabDataCache.contacts = list;
         setFriends(list);
         setPinnedIds(new Set(convs.filter((c) => c.pinned).map((c) => c.friendId)));
         setLoadError(false);
@@ -1051,7 +1090,9 @@ function ContactsTab() {
           </>
         ) : null}
 
-        {loaded && loadError && friends.length === 0 ? (
+        {!loaded && friends.length === 0 ? (
+          <TabSkeleton tab="contacts" />
+        ) : loaded && loadError && friends.length === 0 ? (
           <div className="state-card" data-testid="contacts-load-error">
             <p className="state-card__title">通讯录没加载出来</p>
             <p className="state-card__hint">本地数据读取失败，点重试再试一次</p>
@@ -1059,7 +1100,7 @@ function ContactsTab() {
               重试
             </button>
           </div>
-        ) : friends.length === 0 ? (
+        ) : loaded && friends.length === 0 ? (
           <div className="state-card" data-testid="contacts-empty">
             <Icon name="users" size={28} />
             <p>还没有朋友</p>
@@ -1579,11 +1620,189 @@ function ContactsTab() {
 // P03 动态页（动态流：宫格布局）
 // ---------------------------------------------------------------------------
 
+// ---------------------------------------------------------------------------
+// 动态微信式条目（1.0.14 B 组）：左头像 40 圆角、昵称蓝灰、内容、图片网格、
+// 底部时间左 + 右侧「··」浅灰小按钮；点「··」左侧滑出深色浮动条「♡赞|💬评论」；
+// 互动区浅灰圆角（点赞行 + 评论行）。详情页在 MomentPages 同构复刻（懒加载
+// chunk 边界：二级页不 import TabPages，避免把 Tab 包拖进二级 chunk）。
+// 后端：moment_social 回 likers 真名名单，comment 带 reply_to 回复对象
+// （1.0.14 补齐，迁移 0007）；旧数据无回复对象按普通评论显示。
+// ---------------------------------------------------------------------------
+
+const MOMENT_EMOJIS = ["😀","😂","😊","😍","😘","😎","😢","😭","😡","👍","👏","🙏","💪","❤️","🎉","🌹","☀️","🌙","🍻","☕","🐱","🐶","🌸","🍀"] as const;
+
+function momentLikerText(social: MomentSocialView | undefined, meName: string): string | null {
+  // 1.0.14：后端 likers 真名名单（备注优先）；旧后端无名单时回退计数文案。
+  const likers = social?.likers ?? [];
+  if (likers.length > 0) {
+    return likers.map((l) => (l.kind === "me" ? meName : l.name)).join("，");
+  }
+  const count = social?.likeCount ?? 0;
+  if (count <= 0) return null;
+  if (social?.likedByMe) return count > 1 ? `${meName} 等${count}人` : meName;
+  return `${count}人点赞`;
+}
+
+/** 点哪条评论回复哪条：回复对象标识+显示名，随评论落库（reply_to）。 */
+function replyTargetOf(c: MomentCommentView, name: string): MomentReplyTo {
+  return { kind: c.authorKind, friendId: c.authorFriendId, name };
+}
+
+function MomentInteract({
+  momentId, social, comments, meName, authorNameOf, onReply, testIdPrefix,
+}: {
+  momentId: string;
+  social: MomentSocialView | undefined;
+  comments: MomentCommentView[];
+  meName: string;
+  authorNameOf: (c: MomentCommentView) => string;
+  onReply: (c: MomentCommentView) => void;
+  testIdPrefix: string;
+}) {
+  const likers = momentLikerText(social, meName);
+  if (!likers && comments.length === 0) return null;
+  return (
+    <div className="moment-interact" data-testid={`${testIdPrefix}-interact-${momentId}`}
+      onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
+      {likers ? (
+        <p className="moment-interact__likes" data-testid={`${testIdPrefix}-likes-${momentId}`}>
+          <span className="moment-interact__heart" aria-hidden="true">♡</span>
+          <span className="moment-interact__likers">{likers}</span>
+        </p>
+      ) : null}
+      {likers && comments.length > 0 ? <div className="moment-interact__divider" aria-hidden="true" /> : null}
+      {comments.map((c) => {
+        const name = authorNameOf(c);
+        return (
+          <button key={c.id} type="button" className="moment-interact__comment"
+            data-testid={`${testIdPrefix}-comment-${c.id}`}
+            aria-label={`回复 ${name} 的评论`}
+            onClick={() => onReply(c)}>
+            <span className="moment-interact__cname">{name}</span>
+            {c.replyToName ? (
+              <>
+                <span className="moment-interact__ctext"> 回复 </span>
+                <span className="moment-interact__cname">{c.replyToName}</span>
+              </>
+            ) : null}
+            <span className="moment-interact__ctext">: {c.content}</span>
+          </button>
+        );
+      })}
+    </div>
+  );
+}
+
+function MomentFeedItem({
+  m, authorName, meName, social, comments, likeBusy, actionOpen,
+  onToggleAction, onCloseAction, onOpenDetail, onLongPress, onPreview,
+  onToggleLike, onComment, onReply, authorNameOf,
+}: {
+  m: MomentRow;
+  authorName: string;
+  meName: string;
+  social: MomentSocialView | undefined;
+  comments: MomentCommentView[];
+  likeBusy: boolean;
+  actionOpen: boolean;
+  onToggleAction: () => void;
+  onCloseAction: () => void;
+  onOpenDetail: () => void;
+  onLongPress: () => void;
+  onPreview: (index: number) => void;
+  onToggleLike: () => void;
+  onComment: () => void;
+  onReply: (c: MomentCommentView) => void;
+  authorNameOf: (c: MomentCommentView) => string;
+}) {
+  const images = m.thumbs.length ? m.thumbs : m.images;
+  const liked = !!social?.likedByMe;
+  return (
+    <LongPressable
+      className="moment-card"
+      testId={`moment-${m.id}`}
+      nested
+      onClick={() => { if (actionOpen) onCloseAction(); else onOpenDetail(); }}
+      onLongPress={onLongPress}
+    >
+      <Avatar src={m.authorAvatar} name={m.authorName} size={40} />
+      <div className="moment-card__body">
+        <p className="moment-card__name">{authorName}</p>
+        {m.content ? <p className="moment-card__text">{m.content}</p> : null}
+        {images.length > 0 ? (
+          <div className={`moment-grid moment-grid--${Math.min(images.length, 9)}`}>
+            {images.slice(0, 9).map((img, i) => (
+              <button
+                key={`img-${i}-${img.slice(0, 32)}`}
+                type="button"
+                className="moment-grid__imgbtn"
+                aria-label={`查看第 ${i + 1} 张图片`}
+                data-testid={`moment-img-${m.id}-${i}`}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => { e.stopPropagation(); onPreview(i); }}
+              >
+                <img src={img} alt="" className="moment-grid__img" onError={hideBrokenImg} />
+              </button>
+            ))}
+          </div>
+        ) : null}
+        <div className="moment-card__foot">
+          <span className="moment-card__time">{fmtWhen(m.createdAt)}</span>
+          {m.location ? <span className="moment-card__location">{m.location}</span> : null}
+          {m.visibility === "private" ? <span className="moment-card__private">仅自己</span> : null}
+          <span className="moment-card__actions">
+            {actionOpen ? (
+              <span className="moment-actionbar" data-testid={`moment-actionbar-${m.id}`}
+                onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
+                <button type="button" className="moment-actionbar__btn"
+                  data-testid={`moment-like-${m.id}`}
+                  aria-pressed={liked}
+                  disabled={likeBusy}
+                  onClick={onToggleLike}>
+                  <span aria-hidden="true">♡</span>{liked ? "取消" : "赞"}
+                </button>
+                <span className="moment-actionbar__sep" aria-hidden="true" />
+                <button type="button" className="moment-actionbar__btn"
+                  data-testid={`moment-comment-btn-${m.id}`}
+                  onClick={onComment}>
+                  <span aria-hidden="true">💬</span>评论
+                </button>
+              </span>
+            ) : null}
+            <button
+              type="button"
+              className="moment-card__dots"
+              aria-label="点赞或评论"
+              aria-expanded={actionOpen}
+              data-testid={`moment-dots-${m.id}`}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={(e) => { e.stopPropagation(); onToggleAction(); }}
+            >
+              <span aria-hidden="true">··</span>
+            </button>
+          </span>
+        </div>
+        <MomentInteract
+          momentId={m.id}
+          social={social}
+          comments={comments}
+          meName={meName}
+          authorNameOf={authorNameOf}
+          onReply={onReply}
+          testIdPrefix="moment"
+        />
+      </div>
+    </LongPressable>
+  );
+}
+
 function MomentsTab() {
   const { route } = useNav();
   const active = route.kind === "tab" && route.tab === "moments";
-  const [moments, setMoments] = useState<Awaited<ReturnType<typeof socialApi.momentList>>>([]);
-  const [loaded, setLoaded] = useState(false);
+  const [moments, setMoments] = useState<Awaited<ReturnType<typeof socialApi.momentList>>>(
+    () => tabDataCache.moments ?? [],
+  );
+  const [loaded, setLoaded] = useState(() => tabDataCache.moments != null);
   const [menuFor, setMenuFor] = useState<Awaited<ReturnType<typeof socialApi.momentList>>[number] | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<Awaited<ReturnType<typeof socialApi.momentList>>[number] | null>(null);
   const [toast, setToast] = useToast();
@@ -1603,10 +1822,26 @@ function MomentsTab() {
   const coverInputRef = useRef<HTMLInputElement>(null);
   // 集成轮：信息流点赞（后端真数据）/ 图片预览 / 减少这类动态过滤，与 MomentPages 同源
   const [socials, setSocials] = useState<Map<string, MomentSocialView>>(new Map());
+  const [commentsMap, setCommentsMap] = useState<Map<string, MomentCommentView[]>>(new Map());
   const [preview, setPreview] = useState<{ images: string[]; index: number } | null>(null);
   const [reduced, setReduced] = useState<string[]>(() => reducedAuthors());
   const [likeBusy, setLikeBusy] = useState<string | null>(null);
+  // 微信式互动：··浮动条（同时只开一条）+ 底部评论输入条
+  const [actionFor, setActionFor] = useState<string | null>(null);
+  const [commentTarget, setCommentTarget] = useState<{ id: string; replyName?: string; replyTo?: MomentReplyTo } | null>(null);
+  const [commentText, setCommentText] = useState("");
+  const [commentBusy, setCommentBusy] = useState(false);
+  const [emojiOpen, setEmojiOpen] = useState(false);
+  const commentInputRef = useRef<HTMLInputElement>(null);
 
+  const refreshSocial = (id: string) =>
+    Promise.all([
+      m9Api.momentSocial(id).catch(() => null),
+      m9Api.momentCommentList(id).catch(() => null),
+    ]).then(([social, comments]) => {
+      if (social) setSocials((prev) => new Map(prev).set(id, social));
+      if (comments) setCommentsMap((prev) => new Map(prev).set(id, comments));
+    });
   const loadSocials = (rows: Awaited<ReturnType<typeof socialApi.momentList>>) => {
     void Promise.all(
       rows.map((m) => m9Api.momentSocial(m.id).then((v) => [m.id, v] as const).catch(() => null)),
@@ -1616,23 +1851,87 @@ function MomentsTab() {
         for (const pair of pairs) if (pair) next.set(pair[0], pair[1]);
         return next;
       });
+      // 只给有评论的条目拉评论列表（本地调用，避免 50 条全量请求）
+      for (const pair of pairs) {
+        if (pair && pair[1].commentCount > 0) {
+          void m9Api.momentCommentList(pair[0])
+            .then((list) => setCommentsMap((prev) => new Map(prev).set(pair[0], list)))
+            .catch(() => undefined);
+        }
+      }
     });
   };
   const toggleLike = (m: Awaited<ReturnType<typeof socialApi.momentList>>[number]) => {
     if (likeBusy) return;
     setLikeBusy(m.id);
+    setActionFor(null);
     void m9Api
       .momentLikeToggle(m.id)
-      .then(() => m9Api.momentSocial(m.id))
-      .then((v) => setSocials((prev) => new Map(prev).set(m.id, v)))
+      .then(() => refreshSocial(m.id))
       .catch(() => setToast("点赞没成功，再试一次"))
       .finally(() => setLikeBusy(null));
   };
+  const scrollMomentIntoView = (id: string) => {
+    document
+      .querySelector(`[data-testid="moment-${id}"]`)
+      ?.scrollIntoView?.({ block: "end", behavior: "smooth" });
+  };
+  const openComment = (id: string, reply?: MomentReplyTo) => {
+    setActionFor(null);
+    setEmojiOpen(false);
+    setCommentTarget((prev) => {
+      if (!prev || prev.id !== id) setCommentText("");
+      return { id, replyName: reply?.name, replyTo: reply };
+    });
+  };
+  // 评论条打开/键盘升起（visualViewport 变化）时把目标条目滚到可见区，
+  // 输入框自动聚焦；scroll-margin-bottom（social.css）给评论条+底栏留位。
+  useEffect(() => {
+    if (!commentTarget) return;
+    commentInputRef.current?.focus();
+    const t = window.setTimeout(() => scrollMomentIntoView(commentTarget.id), 320);
+    const vv = window.visualViewport;
+    const onResize = () => scrollMomentIntoView(commentTarget.id);
+    vv?.addEventListener("resize", onResize);
+    return () => {
+      window.clearTimeout(t);
+      vv?.removeEventListener("resize", onResize);
+    };
+  }, [commentTarget]);
+  const sendComment = () => {
+    const v = commentText.trim();
+    if (!v || !commentTarget || commentBusy) return;
+    const id = commentTarget.id;
+    setCommentBusy(true);
+    void m9Api
+      .momentCommentAdd(id, v, commentTarget.replyTo ?? null)
+      .then((created) => {
+        // 发送后直接追加到互动区，再刷新计数与完整列表对齐后端
+        setCommentsMap((prev) => {
+          const next = new Map(prev);
+          next.set(id, [...(next.get(id) ?? []), created]);
+          return next;
+        });
+        setCommentText("");
+        setCommentTarget(null);
+        setEmojiOpen(false);
+        void refreshSocial(id);
+      })
+      .catch((e) => setToast(String(e)))
+      .finally(() => setCommentBusy(false));
+  };
+  const commentAuthorName = (c: MomentCommentView) =>
+    c.authorKind === "me"
+      ? (me?.name ?? c.authorName ?? "我")
+      : c.authorFriendId
+        ? displayName(authorMap.get(c.authorFriendId) ?? { name: c.authorName })
+        : c.authorName;
 
   const reload = () =>
     socialApi
       .momentList(null, 50)
       .then((rows) => {
+        tabDataCache.moments = rows;
         setMoments(rows);
         setLoadError(false);
         setLoaded(true);
@@ -1787,7 +2086,9 @@ function MomentsTab() {
             </button>
           </div>
         ) : null}
-        {loaded && loadError && moments.length === 0 ? (
+        {!loaded && moments.length === 0 ? (
+          <TabSkeleton tab="moments" rows={4} />
+        ) : loaded && loadError && moments.length === 0 ? (
           <div className="state-card" data-testid="moments-load-error">
             <p className="state-card__title">动态没加载出来</p>
             <p className="state-card__hint">本地数据读取失败，点重试再试一次</p>
@@ -1812,89 +2113,25 @@ function MomentsTab() {
         ) : (
           <div className="moment-list" data-testid="moment-list">
             {moments.filter((m) => !reduced.includes(momentAuthorKey(m))).map((m) => (
-              <LongPressable
+              <MomentFeedItem
                 key={m.id}
-                className="moment-card"
-                testId={`moment-${m.id}`}
-                nested
-                onClick={() => navigate(`/moment/${m.id}`)}
+                m={m}
+                authorName={m.authorFriendId ? displayName(authorMap.get(m.authorFriendId) ?? { name: m.authorName }) : m.authorName}
+                meName={me?.name ?? "我"}
+                social={socials.get(m.id)}
+                comments={commentsMap.get(m.id) ?? []}
+                likeBusy={likeBusy === m.id}
+                actionOpen={actionFor === m.id}
+                onToggleAction={() => setActionFor((v) => (v === m.id ? null : m.id))}
+                onCloseAction={() => setActionFor(null)}
+                onOpenDetail={() => navigate(`/moment/${m.id}`)}
                 onLongPress={() => setMenuFor(m)}
-              >
-                <Avatar src={m.authorAvatar} name={m.authorName} size={40} />
-                <div className="moment-card__body">
-                  <div className="moment-card__head">
-                    <span className="moment-card__name">{m.authorFriendId ? displayName(authorMap.get(m.authorFriendId) ?? { name: m.authorName }) : m.authorName}</span>
-                    {/* UI 重做轮 M6U-B：长按菜单的点按替代入口（键盘聚焦时显形） */}
-                    <button
-                      type="button"
-                      className="icon-button moment-card__more row-more"
-                      aria-label="动态操作"
-                      data-testid={`moment-more-${m.id}`}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        setMenuFor(m);
-                      }}
-                    >
-                      <Icon name="more-horizontal" size={18} />
-                    </button>
-                  </div>
-                  {m.content ? <p className="moment-card__text">{m.content}</p> : null}
-                  {(m.thumbs.length ? m.thumbs : m.images).length > 0 ? (
-                    // 审计⑪：列表用缩略图渲染（thumbs），不全量读回大图
-                    <div className={`moment-grid moment-grid--${Math.min((m.thumbs.length ? m.thumbs : m.images).length, 9)}`}>
-                      {(m.thumbs.length ? m.thumbs : m.images).slice(0, 9).map((img, i) => (
-                        <button
-                          key={`img-${i}-${img.slice(0, 32)}`}
-                          type="button"
-                          className="moment-grid__imgbtn"
-                          aria-label={`查看第 ${i + 1} 张图片`}
-                          data-testid={`moment-img-${m.id}-${i}`}
-                          onPointerDown={(e) => e.stopPropagation()}
-                          onClick={(e) => {
-                            e.stopPropagation();
-                            setPreview({ images: m.images.length ? m.images : m.thumbs, index: i });
-                          }}
-                        >
-                          <img src={img} alt="" className="moment-grid__img" onError={hideBrokenImg} />
-                        </button>
-                      ))}
-                    </div>
-                  ) : null}
-                  <div className="moment-card__meta">
-                    <span className="moment-card__time">{fmtWhen(m.createdAt)}</span>
-                    {m.location ? <span className="moment-card__location">· {m.location}</span> : null}
-                    {m.visibility === "private" ? <span className="row-tag row-tag--gray">仅自己</span> : null}
-                    <button
-                      type="button"
-                      className={`ghost-button moment-like${socials.get(m.id)?.likedByMe ? " moment-like--on" : ""}`}
-                      data-testid={`moment-like-${m.id}`}
-                      aria-pressed={!!socials.get(m.id)?.likedByMe}
-                      aria-label={socials.get(m.id)?.likedByMe ? "取消点赞" : "点赞"}
-                      disabled={likeBusy === m.id}
-                      style={socials.get(m.id)?.likedByMe ? { color: "var(--danger)", fontWeight: 600 } : undefined}
-                      onPointerDown={(e) => e.stopPropagation()}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        toggleLike(m);
-                      }}
-                    >
-                      <Icon name="heart" size={16} /> {socials.get(m.id)?.likeCount ?? 0}
-                    </button>
-                    <button
-                      type="button"
-                      className="moment-card__detail"
-                      data-testid={`moment-detail-${m.id}`}
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        navigate(`/moment/${m.id}`);
-                      }}
-                    >
-                      详情
-                    </button>
-                  </div>
-                </div>
-              </LongPressable>
+                onPreview={(index) => setPreview({ images: m.images.length ? m.images : m.thumbs, index })}
+                onToggleLike={() => toggleLike(m)}
+                onComment={() => openComment(m.id)}
+                onReply={(c) => openComment(m.id, replyTargetOf(c, commentAuthorName(c)))}
+                authorNameOf={commentAuthorName}
+              />
             ))}
             {moments.length >= 50 ? (
               <button
@@ -1923,6 +2160,54 @@ function MomentsTab() {
         )}
         <p className="moments-foot-note">动态只在本机生成与保存，不联网同步</p>
       </div>
+      {commentTarget ? (
+        <div className="moment-commentbar" data-testid="moment-commentbar">
+          {emojiOpen ? (
+            <div className="moment-commentbar__emojis" data-testid="moment-commentbar-emojis">
+              {MOMENT_EMOJIS.map((e) => (
+                <button key={e} type="button" className="moment-commentbar__emoji"
+                  aria-label={`插入表情 ${e}`}
+                  onClick={() => { setCommentText((t) => (t + e).slice(0, 200)); commentInputRef.current?.focus(); }}>
+                  {e}
+                </button>
+              ))}
+            </div>
+          ) : null}
+          <div className="moment-commentbar__row">
+            <input
+              ref={commentInputRef}
+              className="moment-commentbar__input"
+              data-testid="moment-comment-input"
+              aria-label={commentTarget.replyName ? `回复 ${commentTarget.replyName}` : "评论"}
+              placeholder={commentTarget.replyName ? `回复 ${commentTarget.replyName}` : "评论"}
+              value={commentText}
+              maxLength={200}
+              autoComplete="off"
+              onChange={(e) => setCommentText(e.target.value)}
+              onFocus={() => window.setTimeout(() => scrollMomentIntoView(commentTarget.id), 320)}
+              onKeyDown={(e) => { if (e.key === "Enter") sendComment(); }}
+            />
+            <button type="button" className="moment-commentbar__icon"
+              aria-label="表情" aria-expanded={emojiOpen}
+              data-testid="moment-comment-emoji"
+              onClick={() => setEmojiOpen((v) => !v)}>
+              <span aria-hidden="true">😊</span>
+            </button>
+            <button type="button" className="moment-commentbar__send"
+              data-testid="moment-comment-send"
+              disabled={!commentText.trim() || commentBusy}
+              onClick={sendComment}>
+              {commentBusy ? "发送中" : "发送"}
+            </button>
+            <button type="button" className="moment-commentbar__close"
+              aria-label="关闭评论输入"
+              data-testid="moment-comment-close"
+              onClick={() => { setCommentTarget(null); setEmojiOpen(false); }}>
+              ✕
+            </button>
+          </div>
+        </div>
+      ) : null}
       {menuFor ? (
         <Sheet onClose={() => setMenuFor(null)} testId="moment-menu" title={<>动态操作</>}>
             <div className="leave-actions">
@@ -2089,14 +2374,13 @@ const ME_ENTRIES: ReadonlyArray<{
   { path: "/backup", pageId: "P13", title: "数据备份", icon: "database", badge: "" },
   { path: "/settings", pageId: "P14", title: "设置", icon: "settings" },
   { path: "/about", pageId: "P15", title: "关于", icon: "info" },
-  { path: "/tokenspec", pageId: "P16", title: "设计规格", icon: "palette" },
 ];
 
 function MeTab() {
   const { route } = useNav();
   const active = route.kind === "tab" && route.tab === "me";
-  const [profile, setProfile] = useState<MeProfile | null>(null);
-  const [stats, setStats] = useState<GlobalStats | null>(null);
+  const [profile, setProfile] = useState<MeProfile | null>(() => tabDataCache.me?.profile ?? null);
+  const [stats, setStats] = useState<GlobalStats | null>(() => tabDataCache.me?.stats ?? null);
   const [statsError, setStatsError] = useState(false);
   // M9⑨：月度 Token 预算（80% 提醒）与本地占用（后端 settings / 文件系统统计）
   const [budget, setBudget] = useState<Awaited<ReturnType<typeof m9Api.tokenBudget>> | null>(null);
@@ -2108,10 +2392,15 @@ function MeTab() {
 
   useEffect(() => {
     if (!active) return;
-    void socialApi.meProfileGet().then((p) => setProfile(p ?? { name: "我", avatar: null, signature: "" })).catch(() => undefined);
+    void socialApi.meProfileGet().then((p) => {
+      const next = p ?? { name: "我", avatar: null, signature: "" };
+      tabDataCache.me = { profile: next, stats: tabDataCache.me?.stats ?? null };
+      setProfile(next);
+    }).catch(() => undefined);
     void socialApi
       .globalStats()
       .then((st) => {
+        tabDataCache.me = { profile: tabDataCache.me?.profile ?? null, stats: st };
         setStats(st);
         setStatsError(false);
       })
@@ -2134,6 +2423,10 @@ function MeTab() {
     <>
             <div className="page-scroll" data-testid="scroll-me" data-scroll-key="me">
         <PageHeader title="我的" testId="header-me" right={<PluginSlot id="topbar.slot" />} />
+        {!profile && !stats && !statsError ? (
+          <TabSkeleton tab="me" rows={3} />
+        ) : (
+        <>
         <div
           className="profile-card"
           data-testid="me-profile"
@@ -2249,6 +2542,8 @@ function MeTab() {
             ) : null}
           </div>
         </section>
+        </>
+        )}
 
         <div className="entry-grid" data-testid="me-entry-grid" data-plugin-slot="me-entry-grid">
           {ME_ENTRIES.map((e) => (
@@ -2268,7 +2563,7 @@ function MeTab() {
           ))}
         </div>
 
-        {/* 插件宿主：我的页入口槽（仅启用插件时呈现，见 PluginSlot） */}
+        {/* 插件宿主：我的页入口槽；标题/空态由 PluginSlot（A 组）决定，本处不留常驻标题 */}
         <PluginSlot id="mine.entries" />
 
         <section className="stats-section" data-testid="me-stats">

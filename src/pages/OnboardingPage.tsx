@@ -1,11 +1,12 @@
 /**
  * 首次启动引导（定版 Demo onboarding 屏）：一屏三步
- * 建朋友 → 绑模型 → 开始聊天。仅首次启动展示（localStorage 标记）。
+ * 建朋友 → 绑模型 → 开始聊天。仅全新安装展示（标记双写
+ * localStorage + 后端 settings，随备份；见 lib/onboarding）。
  */
 import type { ReactElement } from "react";
 import { PageHeader } from "../components/ShellParts";
 import { goBack, navigate } from "../lib/router";
-import { ONBOARDING_FLAG as FLAG } from "../lib/onboarding";
+import { markOnboardingDone } from "../lib/onboarding";
 
 export { onboardingDone } from "../lib/onboarding";
 
@@ -27,11 +28,7 @@ const STEPS: Array<{ title: string; line: string }> = [
 
 export function OnboardingPage(): ReactElement {
   const finish = (path: string) => {
-    try {
-      localStorage.setItem(FLAG, "1");
-    } catch {
-      // 忽略
-    }
+    markOnboardingDone();
     navigate(path);
   };
 

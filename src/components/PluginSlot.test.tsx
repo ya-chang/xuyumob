@@ -119,12 +119,13 @@ describe("PluginSlot 定版接线", () => {
     expect(item.textContent).not.toContain("日记");
   });
 
-  it("mine.entries 标题+空态；有入口点按进已安装详情，启用范围可切换", async () => {
-    const { rerender } = render(<PluginSlot id="mine.entries" />);
-    expect(screen.getByText("插件入口")).toBeTruthy();
-    const empty = await screen.findByTestId("plugin-slot-empty-mine.entries");
-    fireEvent.click(empty);
-    expect(navigate).toHaveBeenCalledWith("/plugins");
+  it("mine.entries 无入口整区不渲染；有入口点按进已安装详情，启用范围可切换", async () => {
+    const { rerender, container } = render(<PluginSlot id="mine.entries" />);
+    // 1.0.14 demo 定版：无插件时整区不渲染（无常驻标题/空态行）
+    await vi.waitFor(() => expect(pluginApiMock.list).toHaveBeenCalled());
+    expect(screen.queryByText("插件入口")).toBeNull();
+    expect(screen.queryByTestId("plugin-slot-empty-mine.entries")).toBeNull();
+    expect(container.firstChild).toBeNull();
 
     pluginApiMock.list.mockResolvedValue([plugin()]);
     rerender(<PluginSlot id="mine.entries" key="with-plugin" />);

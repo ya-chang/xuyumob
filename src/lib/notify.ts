@@ -3,11 +3,13 @@
 // 提示音用 WebAudio 合成（不依赖音频文件）；合成不可用时回退默认提示音文件。
 import { playNotifySound } from "./api";
 
-export type SoundChoice = "dingdong" | "muyu" | "fengling" | "silent";
+// 1.0.14：提示音总开关（notify.sound，默认关）与音色分离；音色不再含「无声」
+// 旧值 silent 在此归一为叮咚——旧版选无声时总开关已被写成关，沉默由总开关保留。
+export type SoundChoice = "dingdong" | "muyu" | "fengling";
 export type TtsVoice = "default" | "warm" | "bright";
 
 export function normalizeSoundChoice(v: string | null | undefined): SoundChoice {
-  return v === "muyu" || v === "fengling" || v === "silent" ? v : "dingdong";
+  return v === "muyu" || v === "fengling" ? v : "dingdong";
 }
 
 export function normalizeTtsVoice(v: string | null | undefined): TtsVoice {
@@ -43,7 +45,7 @@ interface Tone {
 
 // 三种音色各有可辨识的合成配方，而非只换一个频率：
 // 叮咚=双音下行门铃；木鱼=短促低频敲击（滑音下沉+快衰减）；风铃=高频多音错落长衰减。
-const RECIPES: Record<Exclude<SoundChoice, "silent">, Tone[]> = {
+const RECIPES: Record<SoundChoice, Tone[]> = {
   dingdong: [
     { freq: 784, at: 0, dur: 0.45, type: "sine", gain: 0.16 },
     { freq: 587, at: 0.18, dur: 0.6, type: "sine", gain: 0.16 },
@@ -61,11 +63,10 @@ const RECIPES: Record<Exclude<SoundChoice, "silent">, Tone[]> = {
 };
 
 /**
- * 按所选音色播放提示音。silent 直接成功（无声是预期行为，不是失败）。
- * 合成失败/无 AudioContext 时回退默认提示音文件；返回是否已出声（silent 返回 true）。
+ * 按所选音色播放提示音。是否播放由调用方先判总开关（notify.sound，默认关），
+ * 本函数被调用即出声。合成失败/无 AudioContext 时回退默认提示音文件；返回是否已出声。
  */
 export async function playChoiceSound(choice: SoundChoice): Promise<boolean> {
-  if (choice === "silent") return true;
   const ctx = audioCtx();
   if (ctx) {
     try {

@@ -156,6 +156,7 @@ describe("ChatPage", () => {
     // 审计⑦：占用=上一轮真实 usage 输入 Token，首轮无数据明示「发送后显示」，不做本地估算
     expect(bar.textContent).toContain("发送后显示");
     expect(bar.textContent).not.toContain("粗略估算");
+    expect(bar.textContent).not.toContain("上一轮"); // 1.0.14：本轮口径，不再标注上一轮
   });
 
   it("发送走 chat_send，停止按钮在生成中出现", async () => {
@@ -249,6 +250,22 @@ describe("M3 审计④⑥ 回归", () => {
     const detail = await screen.findByTestId("turn-usage-detail");
     expect(detail.textContent).toContain("缓存命中：256");
     expect(detail.textContent).toContain("输入 Token：980");
+  });
+
+  it("1.0.14：思考挂回复组首正文上方（不夹分条之间）；上下文条本轮输入与本条消耗对账", async () => {
+    chatApiMock.init.mockResolvedValue(baseInit({ showThinking: true, contextWindow: 262144 }));
+    chatApiMock.messages.mockResolvedValue([
+      { id: "a1", friendId: "f1", conversationId: "c1", role: "assistant", content: "第一条", status: "done", replyGroupId: "g1", usageInput: null, usageOutput: null, usageTotal: null, usageSource: null, model: "m", meta: null, createdAt: 2 },
+      { id: "a2", friendId: "f1", conversationId: "c1", role: "assistant", content: "第二条", status: "done", replyGroupId: "g1", usageInput: 457, usageOutput: 96, usageTotal: 553, usageSource: "api", model: "m", meta: JSON.stringify({ thinking: "真实推理" }), createdAt: 3 },
+    ]);
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    // 思考在组首行（a1）渲染，组末行（a2）不再挂思考
+    expect(await screen.findByTestId("thinking-a1")).toBeTruthy();
+    expect(screen.queryByTestId("thinking-a2")).toBeNull();
+    // 条上：本轮输入 457 · 窗口 256K（1024 进制）；输入+输出=本条消耗 553
+    const bar = screen.getByTestId("chat-context-bar");
+    expect(bar.textContent).toContain("本轮输入 457 · 窗口 256K");
+    expect(screen.getByTestId("msg-usage-a2").textContent).toContain("本条消耗 553 Token");
   });
 
   it("上翻后 finished 不拉回：nearBottom=false 时不触发滚动（审计⑥）", async () => {
@@ -503,7 +520,7 @@ describe("定版收口：上限/阈值/面板/抽屉/语音/自己头像", () =>
     render(<ChatPage parentTab="messages" friendId="f1" />);
     fireEvent.click(await screen.findByTestId("msg-usage-a1"));
     const detail = await screen.findByTestId("turn-usage-detail");
-    expect(detail.textContent).toContain("12.5K");
+    expect(detail.textContent).toContain("12.2K"); // 1.0.14：1024 进制（12480/1024≈12.2K）
     expect(detail.textContent).not.toContain("其中思考"); // 1.0.13：假字段已删
     expect(detail.textContent).not.toContain("缓存命中"); // 无 cached 时不显示该行
     fireEvent.click(screen.getByText("关闭"));

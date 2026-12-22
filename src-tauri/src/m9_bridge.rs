@@ -176,8 +176,13 @@ pub fn moment_comment_list(state: State<'_, AppState>, moment_id: String) -> Res
 }
 
 #[tauri::command]
-pub fn moment_comment_add(state: State<'_, AppState>, moment_id: String, content: String) -> Result<m9_ops::MomentComment, String> {
-    with_db(&state, |conn| m9_ops::add_comment(conn, &moment_id, &content))
+pub fn moment_comment_add(
+    state: State<'_, AppState>,
+    moment_id: String,
+    content: String,
+    reply_to: Option<m9_ops::CommentReplyTo>,
+) -> Result<m9_ops::MomentComment, String> {
+    with_db(&state, |conn| m9_ops::add_comment(conn, &moment_id, &content, reply_to.as_ref()))
 }
 
 #[tauri::command]

@@ -4,8 +4,8 @@ import { useKeyboardWatcher } from "./hooks/useKeyboardWatcher";
 import { api, backupApi } from "./lib/api";
 import { HOME_PATH, TABS, navigate, useNav } from "./lib/router";
 import { applyCustomCss, applyTheme, loadTheme, saveTheme } from "./lib/theme";
-import { onboardingDone } from "./lib/onboarding";
-import { SecondaryPage } from "./pages/SecondaryPage";
+import { backfillOnboardingFlag, onboardingDone, shouldSkipOnboarding } from "./lib/onboarding";
+import { SecondaryPage, preloadSecondaryPages } from "./pages/SecondaryPage";
 import { TAB_CONTENT } from "./pages/TabPages";
 
 export default function App() {
@@ -21,12 +21,30 @@ export default function App() {
     }
   }, [route]);
 
-  // M8：首次启动引导（Demo onboarding 屏）——未完成过引导且落在首页时直达引导页
+  // 首次启动引导（Demo onboarding 屏）：本地标记为同步快路径——已完成直达消息，
+  // 并把完成态回填后端 settings（旧版只写 localStorage，备份带不走）；
+  // 本地无标记时再查 settings/已有数据（重装恢复备份、老数据均跳过引导），
+  // 仅全新安装（无标记、仅种子朋友、无服务商）才进引导；读取失败默认不打扰。
   useEffect(() => {
-    if (route.kind === "tab" && route.tab === "messages" && window.location.pathname === HOME_PATH && !onboardingDone()) {
-      navigate("/onboarding");
+    if (route.kind !== "tab" || route.tab !== "messages" || window.location.pathname !== HOME_PATH) return;
+    if (onboardingDone()) {
+      void backfillOnboardingFlag();
+      return;
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅冷启动首帧判定一次引导，route 变化不重复触发
+    let alive = true;
+    void shouldSkipOnboarding().then((skip) => {
+      // 判定期间用户已离开首页则不抢导航
+      if (alive && !skip && window.location.pathname === HOME_PATH) navigate("/onboarding");
+    });
+    return () => {
+      alive = false;
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅冷启动判定一次引导，route 变化不重复触发
+  }, []);
+
+  // 二级页 chunk 空闲预加载：首次点开模块不再白屏等懒加载（见 SecondaryPage）
+  useEffect(() => {
+    preloadSecondaryPages();
   }, []);
 
   useEffect(() => {

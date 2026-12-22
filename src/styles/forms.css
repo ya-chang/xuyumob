@@ -1661,7 +1661,7 @@ input[type="range"].field__input {
 .worldbook-add:active { background: var(--surface-2); }
 .worldbook-add--block { width: 100%; margin-top: var(--sp-3); }
 
-/* —— C组复刻审计修复段（外观/插件/服务商/备份/设置/关于/Tokenspec）—— */
+/* —— C组复刻审计修复段（外观/插件/服务商/备份/设置/关于）—— */
 /* 外观预览气泡跟随气泡形状/边框变量，与聊天页同源 */
 .theme-preview__bubble { border-radius: var(--bubble-radius, 18px); border: var(--bubble-border-width, 0px) solid var(--bubble-border-color, transparent); }
 .theme-preview__bubble--mine { border-radius: var(--bubble-radius-me, 18px); color: var(--bubble-self-text, var(--ink)); }
@@ -1673,11 +1673,77 @@ input[type="range"].field__input {
 /* 关于页版本两行行高 */
 .about-hero__version { line-height: 1.6; }
 
-/* 1.0.12 新建抽屉密度：四行收紧一屏舒适（原行高过大），图标块/字号统一 */
-.sheet .plus-sheet-actions > button {
-  min-height: 52px; padding: 6px 0 6px 46px; gap: 0;
-  font-size: var(--fs-body); line-height: 1.35;
+/* —— 1.0.14 通知与声音（SettingsPage 通知组专属类名）——
+   整区纵列整行，不用 .detail-actions：social.css 的
+   .secondary-page .detail-actions > * { flex:1 1 0 } 会把权限文案挤成竖排。
+   本段类名 social.css 无同名规则，不受加载顺序影响。 */
+.notify-block {
+  display: flex;
+  flex-direction: column;
 }
-.sheet .plus-sheet-actions > button::before { width: 32px; height: 32px; border-radius: 9px; }
-.sheet .plus-sheet-actions > button > .icon { left: 7px; width: 18px; height: 18px; }
-.sheet .plus-sheet-actions .menu-item__hint { font-size: var(--fs-cap); line-height: 1.4; margin-top: 0; }
+.notify-block .switch-row {
+  padding-left: 0;
+  padding-right: 0;
+}
+/* 音色选择在总开关下：关时整块置灰、按钮 disabled */
+.notify-sound-choice {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin: var(--sp-2) 0 var(--sp-3);
+}
+.notify-sound-choice .form-label small {
+  display: block;
+  margin-top: 1px;
+  color: var(--ink-3);
+  font-size: var(--fs-cap);
+  line-height: 1.5;
+}
+.notify-sound-choice .segmented {
+  margin: 0;
+}
+.notify-sound-choice.is-disabled {
+  opacity: 0.45;
+}
+.notify-sound-choice .segmented__item:disabled {
+  cursor: default;
+}
+/* 试听 + 权限横排整行：按钮不收缩，权限文案占剩余宽自然换行（不竖排） */
+.notify-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: var(--sp-2) var(--sp-3);
+  padding: var(--sp-2) 0;
+}
+.notify-actions .ghost-button {
+  flex: none;
+  white-space: nowrap;
+}
+.notify-actions .ghost-button:disabled {
+  opacity: 0.45;
+}
+.notify-permission {
+  flex: 1 1 160px;
+  min-width: 0;
+  font-size: var(--fs-sub);
+  color: var(--ink-2);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+/* 免打扰：一行两时间框等分，不留大空白 */
+.notify-quiet {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  margin-top: var(--sp-2);
+}
+.notify-quiet__row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+}
+.notify-quiet__row .text-input {
+  flex: 1 1 0;
+  min-width: 0;
+}

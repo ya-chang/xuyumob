@@ -664,36 +664,42 @@
   margin: 0;
 }
 
-/* 顶栏（二级页/一级页统一复用 .page-header，视觉=06 Demo .topbar） */
+/* 顶栏（二级页/一级页/引导页统一复用 .page-header，视觉=06 Demo .topbar：
+   52 纯白平铺、无底边无毛玻璃、标题 17/500）。
+   安全区只在此叠一次：padding-top var(--safe-top)，总高 calc(52px + safe-top)——
+   无论页头在滚动区内（Tab 页 sticky）还是滚动区外（二级页/引导页），
+   都不钻状态栏。social.css .page-scroll > .page-header 的同值 padding-top
+   是同一声明的重复（后加载同值覆盖，不叠加）；其余顶栏形态
+   （base .topbar / chat .chat-topbar / social .detail-topbar）已同口径。 */
 .page-header {
   flex-shrink: 0;
   position: relative;
   z-index: 6;
-  background: var(--glass);
-  -webkit-backdrop-filter: blur(var(--glass-blur));
-  backdrop-filter: blur(var(--glass-blur));
-  border-bottom: 0.5px solid var(--hairline);
+  padding-top: var(--safe-top);
+  background: var(--bg);
+  border-bottom: none;
 }
 
 .page-header__row {
-  height: var(--topbar-h);
-  padding: 0 var(--page-pad);
+  height: var(--top-h);
+  padding: 0 var(--page-x);
   display: flex;
   align-items: center;
-  gap: var(--space-2);
+  gap: var(--sp-2);
 }
 
-.page-header--secondary .page-header__row {
-  padding-left: var(--space-2);
+.page-header--secondary .page-header__row .icon-button[aria-label="返回"] {
+  margin-left: -12px;
 }
 
 .page-header__title {
   flex: 1;
   min-width: 0;
   margin: 0;
-  font-size: var(--font-xl);
-  font-weight: 600;
-  color: var(--text);
+  font-size: var(--fs-title);
+  font-weight: var(--fw-medium);
+  line-height: var(--lh-title);
+  color: var(--ink);
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -702,12 +708,121 @@
 .page-header__right {
   display: flex;
   align-items: center;
-  gap: var(--space-1);
+  gap: 0;
   flex-shrink: 0;
 }
 
 .page-header__extra {
-  padding: 0 var(--page-pad) var(--space-3);
+  padding: 0;
+  background: var(--bg);
+}
+
+/* Tab 首次数据骨架（1.0.14）：与二级页骨架同灰块微光，边距对齐页面 --page-x。 */
+.tab-skeleton { padding-left: var(--page-x); padding-right: var(--page-x); }
+
+/* 二级页骨架屏（SecondaryPage lazy 回退）：纯白底、发丝线 --line(#eceef1)
+   分组卡、灰块微光；与真实页同骨架（顶栏真实渲染，正文卡/行同位）。 */
+.page-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding-top: var(--sp-3);
+  background: var(--bg);
+}
+.page-skeleton__card {
+  border: 1px solid var(--line);
+  border-radius: var(--r-lg);
+  padding: var(--sp-2) var(--sp-4);
+}
+.page-skeleton__row {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  min-height: var(--row-h-sm);
+}
+.page-skeleton__row + .page-skeleton__row {
+  border-top: 1px solid var(--line);
+}
+.page-skeleton__avatar {
+  flex: none;
+  width: 40px;
+  height: 40px;
+  border-radius: 50%;
+}
+.page-skeleton__lines {
+  flex: 1;
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-2);
+  min-width: 0;
+}
+.page-skeleton__line {
+  height: 12px;
+  width: 42%;
+  border-radius: var(--r-pill);
+}
+.page-skeleton__line--wide {
+  width: 68%;
+}
+.page-skeleton--chat {
+  min-height: 60vh;
+  justify-content: space-between;
+}
+.page-skeleton__msgs {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  padding-top: var(--sp-4);
+}
+.page-skeleton__bubble {
+  height: 40px;
+  width: 58%;
+  border-radius: var(--r-lg);
+}
+.page-skeleton__bubble--self {
+  align-self: flex-end;
+  width: 46%;
+}
+.page-skeleton__bubble--short {
+  width: 36%;
+}
+.page-skeleton__composer {
+  height: 44px;
+  border-radius: var(--r-pill);
+}
+.page-skeleton__avatar,
+.page-skeleton__line,
+.page-skeleton__bubble,
+.page-skeleton__composer {
+  background: linear-gradient(100deg, var(--surface-2) 40%, var(--line) 50%, var(--surface-2) 60%);
+  background-size: 200% 100%;
+  animation: page-skeleton-shimmer 1.4s ease-in-out infinite;
+}
+@keyframes page-skeleton-shimmer {
+  from { background-position: 120% 0; }
+  to { background-position: -80% 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .page-skeleton__avatar,
+  .page-skeleton__line,
+  .page-skeleton__bubble,
+  .page-skeleton__composer {
+    animation: none;
+  }
+}
+
+/* 我的页插件入口区（PluginSlot mine.entries，有入口才渲染）：
+   整区 page-x 边距，标题不再贴屏幕左缘；行内边距与 stats-section 同口径。 */
+.plugin-slot-mine {
+  padding: 0 var(--page-x);
+}
+.plugin-slot-mine .section-title {
+  margin: 0;
+  padding: var(--sp-5) 0 var(--sp-2);
+  font-size: var(--fs-sub);
+  font-weight: 400;
+  color: var(--ink-3);
+  letter-spacing: 0;
 }
 
 .page-id-badge {
@@ -931,78 +1046,13 @@ textarea.text-input {
   background: var(--danger);
 }
 
-/* —— M8 新屏：设计规格 / 新手引导 / 插件挂点 —— */
-.spec-row {
-  display: flex;
-  align-items: center;
-  gap: var(--space-3);
-  padding: var(--space-2) var(--space-4);
-  min-height: 44px;
-  border-bottom: 0.5px solid var(--hairline);
-}
-
-.spec-row:last-child {
-  border-bottom: none;
-}
-
-.spec-row__swatch {
-  width: 24px;
-  height: 24px;
-  border-radius: var(--radius-xs);
-  border: 1px solid var(--hairline);
-  flex-shrink: 0;
-}
-
-.spec-row__swatch--bar {
-  height: var(--space-3);
-}
-
-.spec-row__name {
-  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
-  font-size: var(--font-sm);
-  color: var(--text-2);
-  flex-shrink: 0;
-}
-
-.spec-row__use {
-  margin-left: auto;
-  font-size: var(--font-xs);
-  color: var(--text-3);
-  text-align: right;
-}
-
-.spec-row__font {
-  color: var(--text);
-  flex-shrink: 0;
-  min-width: 48px;
-}
-
-.layer-bar {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-1);
-  margin: 0 var(--page-pad);
-}
-
-.layer-bar__cell {
-  padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-sm);
-  background: var(--surface-2);
-  font-size: var(--font-sm);
-  color: var(--text-2);
-}
-
-.layer-bar__cell[data-level="4"] {
-  background: var(--accent-soft);
-  color: var(--accent);
-  font-weight: 600;
-}
-
+/* —— M8 新屏：新手引导 / 插件挂点 —— */
 .onboarding {
   flex: 1;
   display: flex;
   flex-direction: column;
-  padding: var(--space-8) var(--page-pad) calc(var(--space-6) + var(--safe-bottom));
+  /* 顶部安全区由 .page-header 统一承担，容器不再叠加（旧 space-8 顶距已删） */
+  padding: 0 var(--page-x) calc(var(--sp-6) + var(--safe-bottom));
   background: var(--bg);
 }
 
@@ -1143,38 +1193,7 @@ textarea.text-input {
    作用域提高特异性（0,3,x），只压四 Tab 屏，不动二级页同名类。
    ======================================================================== */
 
-/* —— 顶栏：52 纯白平铺、无底边无毛玻璃、标题 17/500 —— */
-.app-shell .page-header {
-  background: var(--bg);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
-  border-bottom: none;
-}
-.app-shell .page-header__row {
-  height: var(--top-h);
-  padding: 0 var(--page-x);
-  gap: var(--sp-2);
-}
-.app-shell .page-header--secondary .page-header__row {
-  padding-left: var(--page-x);
-}
-.app-shell .page-header__row .icon-button[aria-label="返回"] {
-  margin-left: -12px;
-}
-.app-shell .page-header__title {
-  font-size: var(--fs-title);
-  font-weight: var(--fw-medium);
-  line-height: var(--lh-title);
-  color: var(--ink);
-}
-.app-shell .page-header__right {
-  gap: 0;
-  margin-right: 0;
-}
-.app-shell .page-header__extra {
-  padding: 0;
-  background: var(--bg);
-}
+/* 顶栏规则已合并到上方 .page-header 一处（含安全区），此处不再重复定义 */
 .app-shell .tab-panel .icon-button {
   width: 44px;
   height: 44px;

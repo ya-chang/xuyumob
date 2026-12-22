@@ -1,7 +1,8 @@
 // 插件 UI 挂点宿主（Demo 定版 12 slot，注册表见 src/lib/theme.ts PLUGIN_SLOT_IDS）。
 // 定版规格（06-定版Demo 插件扩展位表）：
 // - 已安装且启用（且作用域覆盖当前朋友）才渲染真实入口；未装/停用不占位、不留空洞。
-//   例外发现入口保留克制空态：chat.emoji、mine.entries（标题+空态行→插件中心）。
+//   mine.entries 无入口整区不渲染（宫格已有插件中心，不再重复空态）；
+//   例外发现入口保留克制空态：chat.emoji。
 // - 上限：tabbar.slot / topbar.slot 各最多 1 个；chat.attach 最多 4 个，超出折叠「更多插件」。
 // - 形状与内置项一致：底栏 Tab 形（图标+字，位于「我的」之前由 TabBar 排位）、
 //   顶栏纯图标钮、附件面板网格格、消息/设置菜单行、我的页入口行。
@@ -29,7 +30,6 @@ const OPEN_ROUTES = [
   "/plugins",
   "/backup",
   "/about",
-  "/tokenspec",
   "/market",
 ];
 
@@ -660,28 +660,19 @@ export function PluginSlot({
     }
   };
 
-  // 我的页插件区：标题常驻（定版 group-h「插件入口」），无入口保留克制空态行
-  if (id === "mine.entries") {
+  // 我的页插件区：有启用插件入口才渲染（标题+入口行，page-x 边距见
+  // shell.css .plugin-slot-mine）；无入口整区不渲染——宫格已有「插件中心」，
+  // 不再留常驻标题与空态行。扩展点语义保留：装了插件入口自动出现。
+  // 扩展位标注（marks）开时落到下方通用虚线占位，核对口径与其它 slot 一致。
+  if (id === "mine.entries" && items.length > 0) {
     return (
-      <section data-plugin-slot={id} data-testid={`plugin-slot-${id}`}>
+      <section className="plugin-slot-mine" data-plugin-slot={id} data-testid={`plugin-slot-${id}`}>
         <h3 className="section-title">插件入口</h3>
         {visible.map((item) => (
           <PluginEntryBoundary key={item.uid} pluginId={item.plugin.id} onRollback={rollback}>
             {entryButton(item)}
           </PluginEntryBoundary>
         ))}
-        {loaded && items.length === 0 ? (
-          <button
-            type="button"
-            className="list-row plugin-slot__empty"
-            style={{ width: "100%" }}
-            data-testid="plugin-slot-empty-mine.entries"
-            onClick={() => navigate("/plugins")}
-          >
-            <span style={{ flex: 1, textAlign: "left" }}>暂无插件入口，去插件中心看看</span>
-            <span aria-hidden="true">›</span>
-          </button>
-        ) : null}
         {sheets}
       </section>
     );

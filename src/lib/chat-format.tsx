@@ -20,7 +20,7 @@ export function fmtTime(ms: number): string {
   return `${d.getMonth() + 1}月${d.getDate()}日 ${hh}:${mm}`;
 }
 
-/** 表情包内联：文本中的包内表情字符映射为 GIF（28px，随行基线）。 */
+/** 表情包内联：文本中的包内表情字符映射为 GIF（20px 行内小尺寸，随行基线，不撑行高）。 */
 function renderTextWithStickers(text: string, keyPrefix: string): ReactNode[] {
   const out: ReactNode[] = [];
   let buf = "";
@@ -38,8 +38,8 @@ function renderTextWithStickers(text: string, keyPrefix: string): ReactNode[] {
           className="msg-sticker-inline"
           src={url}
           alt={ch}
-          width={28}
-          height={28}
+          width={20}
+          height={20}
           loading="lazy"
           decoding="async"
         />,
@@ -81,6 +81,38 @@ export function renderRich(text: string): ReactNode[] {
   return nodes;
 }
 
+/**
+ * 段落处理（1.0.14）：模型常把表情单独成行/成段，行内小图不独占段——
+ * 纯表情行并入上一行（首行则并入下一行）；首尾空行去掉，连续空行压成一行。
+ */
+function mergeStickerOnlyLines(raw: string[]): string[] {
+  const isStickerOnly = (line: string) => {
+    const t = line.trim();
+    return t.length > 0 && [...t].every((ch) => ch === " " || STICKER_BY_CHAR.has(ch));
+  };
+  const out: string[] = [];
+  let pendingPrefix = "";
+  for (const line of raw) {
+    if (isStickerOnly(line)) {
+      const t = line.trim();
+      if (out.length > 0 && out[out.length - 1].trim() !== "") out[out.length - 1] += t;
+      else pendingPrefix += t;
+      continue;
+    }
+    out.push(pendingPrefix ? pendingPrefix + line : line);
+    pendingPrefix = "";
+  }
+  if (pendingPrefix) out.push(pendingPrefix);
+  // 首尾空行去掉；连续空行压成一行
+  const trimmed: string[] = [];
+  for (const line of out) {
+    if (line.trim() === "" && (trimmed.length === 0 || trimmed[trimmed.length - 1].trim() === "")) continue;
+    trimmed.push(line);
+  }
+  while (trimmed.length > 0 && trimmed[trimmed.length - 1].trim() === "") trimmed.pop();
+  return trimmed;
+}
+
 function parseRich(text: string): ReactNode[] {
   const nodes: ReactNode[] = [];
   const segments = text.split(/```/);
@@ -93,7 +125,7 @@ function parseRich(text: string): ReactNode[] {
       );
       return;
     }
-    const lines = seg.split("\n");
+    const lines = mergeStickerOnlyLines(seg.split("\n"));
     lines.forEach((line, j) => {
       const parts: ReactNode[] = [];
       let rest = line;

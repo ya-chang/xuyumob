@@ -7,11 +7,12 @@ const socialApiMock = vi.hoisted(() => ({
   momentList: vi.fn(),
   momentDelete: vi.fn().mockResolvedValue(true),
   momentSave: vi.fn(),
+  meProfileGet: vi.fn().mockResolvedValue({ name: "我", avatar: null, signature: "" }),
 }));
 const m9ApiMock = vi.hoisted(() => ({
   momentCommentList: vi.fn().mockResolvedValue([]),
   momentCommentAdd: vi.fn(),
-  momentCommentDelete: vi.fn(),
+  momentCommentDelete: vi.fn().mockResolvedValue(true),
   momentLikeToggle: vi.fn().mockResolvedValue(true),
   momentSocial: vi.fn(),
 }));
@@ -35,14 +36,19 @@ vi.mock("./TabPages", () => ({
   LongPressable: ({
     children,
     onClick,
+    onLongPress,
     testId,
   }: {
     children: React.ReactNode;
     onClick: () => void;
+    onLongPress?: () => void;
     testId?: string;
   }) => (
     <div data-testid={testId} onClick={onClick}>
       {children}
+      <button type="button" data-testid={`${testId}-longpress`} onClick={(e) => { e.stopPropagation(); onLongPress?.(); }}>
+        长按
+      </button>
     </div>
   ),
 }));
@@ -70,6 +76,11 @@ describe("MomentPages 批次A", () => {
       likeCount: 3,
       likedByMe: false,
       visibility: "all",
+      likers: [
+        { kind: "friend", friendId: "f2", name: "小暖", avatar: null },
+        { kind: "friend", friendId: "f3", name: "阿澈", avatar: null },
+        { kind: "friend", friendId: "f4", name: "林晚", avatar: null },
+      ],
     });
     m9ApiMock.momentCommentList.mockResolvedValue([]);
   });
@@ -78,17 +89,60 @@ describe("MomentPages 批次A", () => {
     vi.clearAllMocks();
   });
 
-  it("详情：点赞心形+计数可切换，⋯抽屉含复制/减少这类/删除", async () => {
+  it("详情：微信式··浮动条点赞/取消、互动区点赞行、底部评论条发送追加，⋯抽屉含复制/减少这类/删除", async () => {
     render(<MomentDetailPage momentId="m1" />);
+    // 互动区点赞行：后端 likers 真名名单（1.0.14），不再「N人点赞」
+    const likes = await screen.findByTestId("moment-likes-m1");
+    expect(likes.textContent).toContain("小暖，阿澈，林晚");
+    // 点 ·· 左侧滑出深色浮动条，点赞后变取消
+    fireEvent.click(screen.getByTestId("moment-dots"));
     const like = await screen.findByTestId("moment-like");
-    await waitFor(() => expect(like.textContent).toContain("3"));
+    expect(like.textContent).toContain("赞");
     expect(like.getAttribute("aria-pressed")).toBe("false");
     m9ApiMock.momentSocial.mockResolvedValue({
       commentCount: 0, likeCount: 4, likedByMe: true, visibility: "all",
+      likers: [
+        { kind: "friend", friendId: "f2", name: "小暖", avatar: null },
+        { kind: "friend", friendId: "f3", name: "阿澈", avatar: null },
+        { kind: "friend", friendId: "f4", name: "林晚", avatar: null },
+        { kind: "me", friendId: null, name: "我", avatar: null },
+      ],
     });
     fireEvent.click(like);
     await waitFor(() => expect(m9ApiMock.momentLikeToggle).toHaveBeenCalledWith("m1"));
-    await waitFor(() => expect(screen.getByTestId("moment-like").getAttribute("aria-pressed")).toBe("true"));
+    await waitFor(() => expect(screen.getByTestId("moment-likes-m1").textContent).toContain("小暖，阿澈，林晚，我"));
+    fireEvent.click(screen.getByTestId("moment-dots"));
+    expect((await screen.findByTestId("moment-like")).textContent).toContain("取消");
+    expect(screen.getByTestId("moment-like").getAttribute("aria-pressed")).toBe("true");
+
+    // 浮动条点评论 → 底部评论条（placeholder 评论）→ 发送后追加到互动区
+    const created = {
+      id: "c1", momentId: "m1", authorKind: "me", authorFriendId: null,
+      authorName: "我", content: "好看", createdAt: Date.now(),
+    };
+    m9ApiMock.momentCommentAdd.mockResolvedValue(created);
+    m9ApiMock.momentCommentList.mockResolvedValue([created]);
+    fireEvent.click(screen.getByTestId("moment-comment-btn"));
+    const input = await screen.findByTestId("moment-comment-text");
+    expect(input.getAttribute("placeholder")).toBe("评论");
+    fireEvent.change(input, { target: { value: "好看" } });
+    fireEvent.click(screen.getByTestId("moment-comment-send"));
+    await waitFor(() => expect(m9ApiMock.momentCommentAdd).toHaveBeenCalledWith("m1", "好看", null));
+    expect((await screen.findByTestId("moment-comment-c1")).textContent).toContain("我: 好看");
+    // 点评论回复：placeholder 变「回复 昵称」
+    fireEvent.click(screen.getByTestId("moment-comment-c1"));
+    const replyInput = await screen.findByTestId("moment-comment-text");
+    expect(replyInput.getAttribute("placeholder")).toBe("回复 我");
+    // 回复发送带 reply_to 对象落库（1.0.14），互动区显「我 回复 我」
+    const replied = { ...created, id: "c2", content: "同感", replyToKind: "me", replyToFriendId: null, replyToName: "我" };
+    m9ApiMock.momentCommentAdd.mockResolvedValue(replied);
+    m9ApiMock.momentCommentList.mockResolvedValue([created, replied]);
+    fireEvent.change(replyInput, { target: { value: "同感" } });
+    fireEvent.click(screen.getByTestId("moment-comment-send"));
+    await waitFor(() => expect(m9ApiMock.momentCommentAdd).toHaveBeenCalledWith(
+      "m1", "同感", { kind: "me", friendId: null, name: "我" },
+    ));
+    expect((await screen.findByTestId("moment-comment-c2")).textContent).toContain("我 回复 我: 同感");
 
     fireEvent.click(screen.getByTestId("moment-detail-more"));
     expect(await screen.findByTestId("moment-actions")).toBeTruthy();
@@ -110,10 +164,12 @@ describe("MomentPages 批次A", () => {
     await waitFor(() => expect(screen.queryByTestId("moment-preview")).toBeNull());
   });
 
-  it("列表：点赞/点图预览/⋯减少这类后隐藏且可恢复", async () => {
+  it("列表：微信式··浮动条点赞/点图预览/长按减少这类后隐藏且可恢复", async () => {
     render(<MomentListPage author="f1" />);
+    expect((await screen.findByTestId("moment-list-likes-m1")).textContent).toContain("小暖，阿澈，林晚");
+    fireEvent.click(screen.getByTestId("moment-list-dots-m1"));
     const like = await screen.findByTestId("moment-list-like-m1");
-    await waitFor(() => expect(like.textContent).toContain("3"));
+    expect(like.textContent).toContain("赞");
     fireEvent.click(like);
     await waitFor(() => expect(m9ApiMock.momentLikeToggle).toHaveBeenCalledWith("m1"));
 
@@ -122,7 +178,7 @@ describe("MomentPages 批次A", () => {
     expect(screen.getByTestId("moment-preview-counter").textContent).toContain("2 / 2");
     fireEvent.click(screen.getByTestId("moment-preview-close"));
 
-    fireEvent.click(screen.getByTestId("moment-list-more-m1"));
+    fireEvent.click(screen.getByTestId("moment-list-m1-longpress"));
     fireEvent.click(await screen.findByTestId("moment-list-action-reduce"));
     await waitFor(() => expect(screen.queryByTestId("moment-list-m1")).toBeNull());
     expect(reducedAuthors()).toEqual(["f1"]);

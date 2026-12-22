@@ -154,10 +154,11 @@ export const DEFAULT_CHAT_PREFS: ChatPrefs = {
   ttsRate: 1,
   ttsVoice: "default",
   notifyEnabled: true,
-  notifySound: true,
+  // 1.0.14：提示音总开关默认关（设置页同口径）；振动默认开（设置页文案明示）
+  notifySound: false,
   soundChoice: "dingdong",
   vibrate: true,
-  quietStart: "22:00",
+  quietStart: "23:00",
   quietEnd: "08:00",
 };
 
@@ -306,6 +307,8 @@ interface MessageBubbleProps {
   myAvatar: string | null;
   friendName: string;
   showThinking: boolean;
+  /** 整组思考（后端记在组末行 meta）：只在组首行、正文上方渲染，不夹在分条之间 */
+  groupThinking: string | null;
   isGroupLast: boolean;
   isGroupFirst: boolean;
   timeShown: boolean;
@@ -328,6 +331,7 @@ const MessageBubble = memo(function MessageBubble({
   myAvatar,
   friendName,
   showThinking,
+  groupThinking,
   isGroupLast,
   isGroupFirst,
   timeShown,
@@ -454,7 +458,7 @@ const MessageBubble = memo(function MessageBubble({
       )}
       <div className="msg-bubble-wrap">
         {row.contentType === "emoji" ? quoteEl : null}
-        {bubble.thinking && showThinking ? (
+        {isGroupFirst && groupThinking && showThinking ? (
           <div className="msg-thinking" data-testid={`thinking-${row.id}`}>
             <button
               type="button"
@@ -464,7 +468,7 @@ const MessageBubble = memo(function MessageBubble({
               <Icon name={thinkOpen ? "chevron-down" : "chevron-right"} size={14} />
               模型思考（非朋友发言）
             </button>
-            {thinkOpen ? <p className="msg-thinking__body"><span className="msg-thinking__note">以下为模型内部推理，不是朋友说的话</span>{bubble.thinking}</p> : null}
+            {thinkOpen ? <p className="msg-thinking__body"><span className="msg-thinking__note">以下为模型内部推理，不是朋友说的话</span>{groupThinking}</p> : null}
           </div>
         ) : null}
         {row.contentType === "emoji" ? (
@@ -599,6 +603,7 @@ const MessageBubble = memo(function MessageBubble({
   a.myAvatar === b.myAvatar &&
   a.friendName === b.friendName &&
   a.showThinking === b.showThinking &&
+  a.groupThinking === b.groupThinking &&
   a.isGroupLast === b.isGroupLast &&
   a.isGroupFirst === b.isGroupFirst &&
   a.timeShown === b.timeShown &&
@@ -1075,10 +1080,10 @@ export function ChatPage({
             g(SETTING_KEYS.ttsRate, "1"),
             g("tts.voice", "default"),
             g(SETTING_KEYS.notifyEnabled, "1"),
-            g(SETTING_KEYS.notifySound, "1"),
+            g(SETTING_KEYS.notifySound, "0"),
             g("notify.sound_choice", "dingdong"),
             g("notify.vibrate", "1"),
-            g(SETTING_KEYS.notifyQuietStart, "22:00"),
+            g(SETTING_KEYS.notifyQuietStart, "23:00"),
             g(SETTING_KEYS.notifyQuietEnd, "08:00"),
           ]);
         setPrefs({
@@ -1087,7 +1092,8 @@ export function ChatPage({
           ttsRate: Number(ttsRate) || 1,
           ttsVoice: normalizeTtsVoice(ttsVoice),
           notifyEnabled: notifyEnabled === "1" || notifyEnabled === "true",
-          notifySound: notifySound === "1" || notifySound === "true",
+          // 旧版音色「无声」残值兜底判关（归一音色后不误播）；总开关开启时设置页清残值
+          notifySound: (notifySound === "1" || notifySound === "true") && soundChoice !== "silent",
           soundChoice: normalizeSoundChoice(soundChoice),
           vibrate: vibrate === "1" || vibrate === "true",
           quietStart,
@@ -1231,24 +1237,27 @@ export function ChatPage({
       setStreamReasoning("");
       // P14（M4 审计① P1）：提示音与系统通知真实消费（开关/免打扰/权限共同决定行为）。
       const p = prefsRef.current;
-      if (e.status === "done" && p.notifyEnabled && !inQuietHours(new Date(), p.quietStart, p.quietEnd)) {
+      if (e.status === "done" && !inQuietHours(new Date(), p.quietStart, p.quietEnd)) {
         const last = [...e.rows].reverse().find((r) => r.role === "assistant");
         const preview = (last?.content ?? "回复完成").slice(0, 40);
-        // 提示音按 notify.sound_choice 合成所选音色（与设置页试听同一函数）；
-        // silent 只振动；振动按 notify.vibrate。免打扰时段内整块不触发（上层已判）。
-        if (p.notifySound && p.soundChoice !== "silent") void playChoiceSound(p.soundChoice);
+        // 1.0.14 三开关正交、各管一段：提示音总开关（默认关）管页内播放与系统通知声音，
+        // 振动开关（默认开）管振动，新消息提示（默认开）只管系统通知栏推送。
+        // 免打扰时段内整块不触发（上层已判）。
+        if (p.notifySound) void playChoiceSound(p.soundChoice);
         vibrateIfEnabled(p.vibrate);
-        void appApi
-          .notifyPost(
-            `${displayName({
-              name: initRef.current?.name,
-              remark: (initRef.current as { remark?: string | null } | null)?.remark ?? null,
-            })} 回复了你`,
-            preview,
-            // 系统通知声音/振动与页内提示同口径（Kotlin 四渠道选一）
-            { sound: p.notifySound && p.soundChoice !== "silent", vibrate: p.vibrate },
-          )
-          .catch(() => undefined);
+        if (p.notifyEnabled) {
+          void appApi
+            .notifyPost(
+              `${displayName({
+                name: initRef.current?.name,
+                remark: (initRef.current as { remark?: string | null } | null)?.remark ?? null,
+              })} 回复了你`,
+              preview,
+              // 系统通知声音/振动与页内提示同口径（Kotlin 四渠道选一）
+              { sound: p.notifySound, vibrate: p.vibrate },
+            )
+            .catch(() => undefined);
+        }
       }
       // 审计⑥（M3）：finished 不强制拉回——仅用户近底时才滚到底。
       void load()
@@ -1732,20 +1741,26 @@ export function ChatPage({
     return () => clearTimeout(timer);
   }, [searchOpen, searchQuery, runSearch]);
 
-  // ---- 上下文条口径（审计⑦ M3：占用 = 上一轮真实 usage 输入 Token，T5B 不做本地估算） ----
-  // 取最后一组回复组末 assistant 行的 usageInput（后端把 usage 记在组末行）。
-  // 首轮无数据时显示「发送后显示」；窗口取朋友绑定 contextWindow，未知只显示占用并标注。
+  // ---- 上下文条口径（1.0.14）：本轮输入 = 最近一轮回复组末行的真实 usageInput，
+  // 与气泡下「本条消耗」同源对账（输入 + 输出 = 消耗），不做本地估算。
+  // 首轮无数据时显示「发送后显示」；窗口取朋友绑定 contextWindow，未知只显示本轮输入并标注。
   const contextEstimate = useMemo(() => {
     let used: number | null = null;
+    let output: number | null = null;
+    let total: number | null = null;
     for (let i = bubbles.length - 1; i >= 0; i--) {
       const row = bubbles[i].row;
       if (row.role === "assistant" && row.usageInput != null) {
         used = row.usageInput;
+        output = row.usageOutput;
+        total = row.usageTotal;
         break;
       }
     }
     return {
       used,
+      output,
+      total,
       window: init?.contextWindow ?? null,
     };
   }, [bubbles, init]);
@@ -1877,6 +1892,11 @@ export function ChatPage({
                 onUsageClick={(row) => { setPanel("none"); setTurnUsageFor(row); }}
                 onTombstoneClick={() => showToast("原消息已删除")}
                 showThinking={showThinkingOn}
+                groupThinking={
+                  isGroupFirst(bubbles, i)
+                    ? (bubbles.find((x) => (b.row.replyGroupId ? x.row.replyGroupId === b.row.replyGroupId : x.row.id === b.row.id) && x.thinking)?.thinking ?? null)
+                    : null
+                }
                 isGroupLast={isGroupLast(bubbles, i)}
                 isGroupFirst={isGroupFirst(bubbles, i)}
                 timeShown={showTime}
@@ -1998,8 +2018,8 @@ export function ChatPage({
       ) : null}
 
       {/* 未绑模型：定版无常驻条，输入可打字，点发送才弹绑定引导（guardBound） */}
-      {/* 上下文条（06 Demo 规格栏：常驻输入框上方，一行明示 朋友 · 模型 · Token · 占比；
-          审计⑦ M3 口径不变：占用=上一轮真实 usage 输入 Token，70% 黄 90% 红） */}
+      {/* 上下文条（常驻输入框上方）：本轮输入 = 最近一轮真实 usageInput，
+          与本条消耗对账（输入+输出=消耗）；70% 黄 90% 红 */}
       <button
         type="button"
         className="chat-ctxbar"
@@ -2039,7 +2059,7 @@ export function ChatPage({
         </span>
         <span className="chat-ctxbar__cap">
           <span className="chat-ctxbar__text">
-            上下文占用（上一轮真实输入）
+            上下文占用
             {init.promptPackTokens > 0 ? ` · 提示词包约 ${formatTokens(init.promptPackTokens)}` : ""}
             {contextEstimate.used != null && contextLevel(contextEstimate.used, contextEstimate.window) === "danger"
               ? " · 建议压缩"
@@ -2057,12 +2077,12 @@ export function ChatPage({
             {contextEstimate.used == null
               ? "发送后显示"
               : contextEstimate.window
-                ? `${formatTokens(contextEstimate.used)} / ${formatTokens(contextEstimate.window)} · ${
+                ? `本轮输入 ${formatTokens(contextEstimate.used)} · 窗口 ${formatTokens(contextEstimate.window)} · ${
                     contextEstimate.used / contextEstimate.window < 0.01
                       ? "<1"
                       : Math.min(100, Math.round((contextEstimate.used / contextEstimate.window) * 100))
                   }%`
-                : `${formatTokens(contextEstimate.used)} Token / 窗口未知`}
+                : `本轮输入 ${formatTokens(contextEstimate.used)} Token · 窗口未知`}
           </span>
         </span>
       </button>
@@ -2505,7 +2525,7 @@ export function ChatPage({
               </div>
             ) : null}
             <label className="switch-row" data-testid="chat-show-thinking">
-              <span>显示思考过程</span>
+              <span>显示思考过程<small>默认关；与「设置 → 聊天 → 显示模型思考」是同一个开关，改一处两处同步</small></span>
               <input type="checkbox" checked={showThinkingOn}
                 onChange={(e) => {
                   const on = e.target.checked;
@@ -2603,7 +2623,10 @@ export function ChatPage({
             {ctxLoadError ? <p className="form-error" role="alert">分层用量读取失败，关掉重开再试；累计与今日用量仍为真实值。</p> : null}
             <ul className="usage-list" data-testid="usage-detail">
               <li>
-                上一轮真实输入 {formatTokens(contextEstimate.used)} Token
+                本轮输入 {formatTokens(contextEstimate.used)} Token
+                {contextEstimate.output != null && contextEstimate.total != null
+                  ? ` + 输出 ${formatTokens(contextEstimate.output)} = 本条消耗 ${formatTokens(contextEstimate.total)} Token（与气泡下一致）`
+                  : ""}
                 {contextEstimate.window && contextEstimate.used != null
                   ? `，占模型窗口 ${formatTokens(contextEstimate.window)} 的 ${Math.min(100, Math.round((contextEstimate.used / contextEstimate.window) * 100))}%`
                   : "（窗口未知，服务商未标注，不做推测）"}
@@ -2617,10 +2640,10 @@ export function ChatPage({
               <li>提示词包（已启用 {packList.length} 个）：约 {formatTokens(init.promptPackTokens)} Token（已计入上方人设项与三项合计，不重复加；不占记忆的 {formatTokens(MEMORY_INJECT_CAP)}）</li>
               <li>对话历史与摘要（估算，与发送同窗口）：{ctxUsage ? `${formatTokens(ctxUsage.historyTokens)} Token` : ctxLoadError ? "读取失败" : "加载中…"}</li>
               <li>思考过程（估算，历史消息内）：{ctxUsage ? `${formatTokens(ctxUsage.thinkingTokens)} Token` : ctxLoadError ? "读取失败" : "加载中…"}（不随请求发送，不计入下方合计）</li>
-              <li>三项合计（估算，人设含提示词包＋记忆＋历史{ctxUsage?.fromLastRound ? "，按上一轮真实组装" : ""}）：{ctxUsage ? `${formatTokens(ctxUsage.personaTokens + ctxUsage.memoryTokens + ctxUsage.historyTokens)} Token` : "—"}{ctxUsage?.contextWindow ? ` / 模型窗口 ${formatTokens(ctxUsage.contextWindow)}` : "（窗口未知）"}</li>
+              <li>三项合计（估算，人设含提示词包＋记忆＋历史{ctxUsage?.fromLastRound ? "，按最近一轮真实组装" : ""}）：{ctxUsage ? `${formatTokens(ctxUsage.personaTokens + ctxUsage.memoryTokens + ctxUsage.historyTokens)} Token` : "—"}{ctxUsage?.contextWindow ? ` / 模型窗口 ${formatTokens(ctxUsage.contextWindow)}` : "（窗口未知）"}</li>
               {ctxUsage && contextEstimate.used != null ? (
                 <li>
-                  与上一轮真实输入的差额：估算{ctxUsage.personaTokens + ctxUsage.memoryTokens + ctxUsage.historyTokens >= contextEstimate.used ? "多" : "少"}约 {formatTokens(Math.abs(ctxUsage.personaTokens + ctxUsage.memoryTokens + ctxUsage.historyTokens - contextEstimate.used))} Token
+                  与本轮输入的差额：估算{ctxUsage.personaTokens + ctxUsage.memoryTokens + ctxUsage.historyTokens >= contextEstimate.used ? "多" : "少"}约 {formatTokens(Math.abs(ctxUsage.personaTokens + ctxUsage.memoryTokens + ctxUsage.historyTokens - contextEstimate.used))} Token
                   （分层是本地粗估、真实输入以服务商计数为准，两者口径不同，差额只作参考）
                 </li>
               ) : null}
@@ -2641,7 +2664,7 @@ export function ChatPage({
             </ul>
             <p className="sheet__hint">
               {formatTokens(MEMORY_INJECT_CAP)} 只管记忆注入：人设与世界设定、已启用提示词包、对话历史与摘要另行计入。
-              压缩把旧对话压成摘要，记忆锚点不受影响。累计/今日/上一轮输入只来自接口真实用量；
+              压缩把旧对话压成摘要，记忆锚点不受影响。累计/今日/本轮输入只来自接口真实用量；
               上面三项分层是估算，只作占比参考，不计量；思考过程不发送、不在合计内。
             </p>
             <div className="leave-actions">
