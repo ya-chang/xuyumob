@@ -1,8 +1,8 @@
 {
-  "version": "1.0.3",
-  "versionCode": 1000011,
-  "apkUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.3/xuyu-1.0.3-arm64.apk",
+  "version": "1.0.4",
+  "versionCode": 1000014,
+  "apkUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.4/xuyu-1.0.4-arm64.apk",
   "sha256": "",
   "minSystem": "Android 10 (API 29)",
-  "releaseNotes": "絮语 Xuyu 移动端 1.0.3 正式版：柳枝柳絮新图标、全盘优化修复（应用锁、闪退治理、裁剪、动态背景、Token K/M 显示、更新可用模型、回复上限不限）。sha256 上传 Release 后回填。"
+  "releaseNotes": "絮语 Xuyu 移动端 1.0.4：修复人设被默认规则冲淡、思考过程与正文分离、发消息滚动贴底、输入框蓝框、引用裁切；动态封面不再发灰、自己发的动态同步昵称与头像；版本号全仓同步 versionCode 1000014。sha256 上传 Release 后回填。"
 }

@@ -497,16 +497,37 @@ fn moment_author(
 ) -> Result<(String, Option<String>)> {
     if author_kind == "friend" {
         if let Some(fid) = author_friend_id {
-            let row: Option<(String, Option<String>)> = conn
+            let row: Option<(String, Option<String>, Option<String>)> = conn
                 .query_row(
-                    "SELECT name, avatar_path FROM friends WHERE id = ?1 AND deleted_at IS NULL",
+                    "SELECT name, remark, avatar_path FROM friends WHERE id = ?1 AND deleted_at IS NULL",
                     params![fid],
-                    |row| Ok((row.get(0)?, row.get(1)?)),
+                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
                 )
                 .optional()?;
-            if let Some((name, avatar)) = row {
-                return Ok((name, Some(avatar.unwrap_or_default()).filter(|a| !a.is_empty())));
+            if let Some((name, remark, avatar)) = row {
+                // 备注优先显示（与消息/通讯录/详情一致），空备注回退网名。
+                let display = remark.filter(|r| !r.trim().is_empty()).unwrap_or(name);
+                return Ok((display, avatar.filter(|a| !a.is_empty())));
             }
+        }
+        return Ok(("我".to_string(), None));
+    }
+    // 我的动态：读 settings me.profile（与封面头/我的页/聊天自己头像同一数据源），
+    // 此前写死 ("我", None)，导致动态条目永远默认头像、不跟资料同步。
+    if let Ok(Some(raw)) = crate::db::ops::get_setting(conn, "me.profile") {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+            let name = v
+                .get("name")
+                .and_then(|n| n.as_str())
+                .filter(|n| !n.trim().is_empty())
+                .unwrap_or("我")
+                .to_string();
+            let avatar = v
+                .get("avatar")
+                .and_then(|a| a.as_str())
+                .filter(|a| !a.is_empty())
+                .map(|a| a.to_string());
+            return Ok((name, avatar));
         }
     }
     Ok(("我".to_string(), None))

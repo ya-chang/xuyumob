@@ -262,6 +262,17 @@ fn moments_crud_and_author_isolation() {
     let mine = social_ops::list_moments(db.conn(), Some("me"), 20, None).unwrap();
     assert_eq!(mine.len(), 1);
     assert_eq!(mine[0].content, "我的日常");
+    // 我的动态作者同步资料：me.profile 的名字/头像进 author 字段（此前写死 我/None）。
+    xuyu_engine::db::ops::set_setting(
+        db.conn(),
+        "me.profile",
+        r#"{"name":"kk","avatar":"data:image/png;base64,AAA","signature":""}"#,
+        now,
+    )
+    .unwrap();
+    let mine = social_ops::list_moments(db.conn(), Some("me"), 20, None).unwrap();
+    assert_eq!(mine[0].author_name, "kk");
+    assert_eq!(mine[0].author_avatar.as_deref(), Some("data:image/png;base64,AAA"));
     // 作者隔离：只看朋友 a 的动态。
     let hers = social_ops::list_moments(db.conn(), Some(&a), 20, None).unwrap();
     assert_eq!(hers.len(), 1);

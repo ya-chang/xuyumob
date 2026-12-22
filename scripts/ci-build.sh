@@ -9,6 +9,9 @@ fail() {
 }
 trap fail ERR
 set -e
+# 版本号全仓一致性闸门：1.0.2/1.0.3 曾因 sed 改版漏同步 tauri.android.conf.json，
+# APK versionCode 没递增。以后不一致直接构建失败，不再带病出包。
+node scripts/version.mjs check
 SDK="$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager"
 yes | "$SDK" --licenses >/dev/null || true
 "$SDK" "platforms;android-37.0" "build-tools;37.0.0" "ndk;28.2.13676358" || \

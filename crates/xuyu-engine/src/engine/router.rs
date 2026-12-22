@@ -543,10 +543,9 @@ mod tests {
         while let Ok(delta) = rx.try_recv() {
             deltas.push(delta);
         }
-        assert_eq!(
-            deltas,
-            vec![ModelDelta::Content("你".into()), ModelDelta::Content("好".into())]
-        );
+        // ThinkSplitter 会扣住尾部 6 字节防 <think> 跨 chunk 截断，
+        // 短增量因此合并在 finish 时一次发出；全文必须完整无损。
+        assert_eq!(deltas, vec![ModelDelta::Content("你好".into())]);
         assert_eq!(full, "你好");
     }
 

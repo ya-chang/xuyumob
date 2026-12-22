@@ -1173,7 +1173,7 @@
 .moments-cover__bg {
   position: absolute; inset: 0;
   background: linear-gradient(135deg, var(--color-accent-soft), var(--color-surface-2));
-  background-size: cover; background-position: center; filter: blur(0px); opacity: .55;
+  background-size: cover; background-position: center; filter: none; opacity: 1;
 }
 .moments-cover__who { position: relative; display: flex; align-items: center; gap: var(--space-3); padding: var(--space-4); }
 .moments-cover__name { font-size: calc(var(--font-title) * var(--font-scale, 1)); font-weight: var(--font-weight-bold); color: var(--color-text); }
@@ -2907,8 +2907,8 @@ img.avatar { display: block; }
   left: 0;
   right: 0;
   bottom: 0;
-  height: 96px;
-  background: linear-gradient(to top, rgba(20, 24, 28, 0.32), transparent);
+  height: 56px;
+  background: linear-gradient(to top, rgba(20, 24, 28, 0.18), transparent);
   pointer-events: none;
   z-index: 1;
 }

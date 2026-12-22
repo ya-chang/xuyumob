@@ -12,6 +12,19 @@ fn uuid_v4() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
+/// 我的显示名：读 settings me.profile（与动态条目/封面头同一数据源），
+/// 没设资料时回退「我」。此前评论作者写死「我」，改了昵称评论区不跟。
+fn me_display_name(conn: &Connection) -> String {
+    if let Ok(Some(raw)) = crate::db::ops::get_setting(conn, "me.profile") {
+        if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
+            if let Some(name) = v.get("name").and_then(|n| n.as_str()).filter(|n| !n.trim().is_empty()) {
+                return name.to_string();
+            }
+        }
+    }
+    "我".to_string()
+}
+
 /// 粗略 token 估算（与 memory_store::est_tokens / 前端 roughTokens 同口径）。
 pub fn est_tokens(text: &str) -> i64 {
     let mut cjk = 0i64;
@@ -451,15 +464,17 @@ pub fn list_comments(conn: &Connection, moment_id: &str) -> Result<Vec<MomentCom
                 .as_deref()
                 .and_then(|fid| {
                     conn.query_row(
-                        "SELECT name FROM friends WHERE id = ?1 AND deleted_at IS NULL",
+                        "SELECT name, remark FROM friends WHERE id = ?1 AND deleted_at IS NULL",
                         params![fid],
-                        |r| r.get::<_, String>(0),
+                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
                     )
                     .ok()
                 })
+                // 备注优先，与动态条目/消息/通讯录一致；空备注回退网名。
+                .map(|(name, remark)| remark.filter(|r| !r.trim().is_empty()).unwrap_or(name))
                 .unwrap_or_else(|| "朋友".to_string())
         } else {
-            "我".to_string()
+            me_display_name(conn)
         };
         out.push(MomentComment {
             id,
@@ -510,7 +525,7 @@ pub fn add_comment(conn: &Connection, moment_id: &str, content: &str) -> Result<
         moment_id: moment_id.to_string(),
         author_kind: "me".to_string(),
         author_friend_id: None,
-        author_name: "我".to_string(),
+        author_name: me_display_name(conn),
         content: content.to_string(),
         created_at: now,
     })
