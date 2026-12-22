@@ -110,7 +110,24 @@ fn write_images(
 ) -> Result<Vec<String>, String> {
     let dir = moments_dir(data_dir);
     std::fs::create_dir_all(&dir).map_err(|e| format!("创建动态图片目录失败: {e}"))?;
-    let mut names = Vec::new();
+    let mut names: Vec<String> = Vec::new();
+    let result = write_images_inner(&dir, moment_id, images, thumbs, &mut names);
+    if result.is_err() {
+        for name in &names {
+            let _ = std::fs::remove_file(dir.join(name));
+            let _ = std::fs::remove_file(dir.join(thumb_name(name)));
+        }
+    }
+    result
+}
+
+fn write_images_inner(
+    dir: &PathBuf,
+    moment_id: &str,
+    images: &[String],
+    thumbs: &[String],
+    names: &mut Vec<String>,
+) -> Result<Vec<String>, String> {
     for (i, data_url) in images.iter().enumerate() {
         // 审计⑪：格式与单图大小校验（只收 jpeg/png/webp，≤10MB）
         let (meta, b64) = data_url
@@ -119,6 +136,9 @@ fn write_images(
         let meta = meta.to_ascii_lowercase();
         if !(meta.contains("image/jpeg") || meta.contains("image/png") || meta.contains("image/webp")) {
             return Err(format!("第 {} 张图片格式不支持（仅 JPG/PNG/WebP）", i + 1));
+        }
+        if b64.len() > 14 * 1024 * 1024 {
+            return Err(format!("第 {} 张图片超过 10MB 上限", i + 1));
         }
         let bytes = B64
             .decode(b64.trim())
@@ -130,20 +150,27 @@ fn write_images(
         std::fs::write(dir.join(&name), &bytes).map_err(|e| format!("保存第 {} 张图片失败: {e}", i + 1))?;
         // 缩略图同步落盘（列表渲染用，不全量读回大图）
         if let Some(t) = thumbs.get(i) {
-            if let Some(tb) = t.split(',').nth(1) {
-                if let Ok(bytes) = B64.decode(tb.trim()) {
-                    let _ = std::fs::write(dir.join(thumb_name(&name)), &bytes);
+            if t.len() <= 2 * 1024 * 1024 {
+                if let Some(tb) = t.split(',').nth(1) {
+                    if let Ok(bytes) = B64.decode(tb.trim()) {
+                        if bytes.len() <= 1024 * 1024 {
+                            let _ = std::fs::write(dir.join(thumb_name(&name)), &bytes);
+                        }
+                    }
                 }
             }
         }
         names.push(name);
     }
-    Ok(names)
+    Ok(names.clone())
 }
 
 fn read_image_data_url(dir: &PathBuf, name: &str) -> Option<String> {
     // M5 修复轮 P1-22：图片文件名防路径穿越（DB/导入数据可含 ../），非法名不读。
     let path = xuyu_engine::paths::safe_join(dir, name)?;
+    if std::fs::metadata(&path).map(|m| m.len()).unwrap_or(u64::MAX) > 12 * 1024 * 1024 {
+        return None;
+    }
     let bytes = std::fs::read(path).ok()?;
     Some(format!("data:image/jpeg;base64,{}", B64.encode(bytes)))
 }
@@ -216,6 +243,27 @@ pub fn moment_save(
     if content.trim().is_empty() && images.is_empty() {
         return Err("动态内容不能为空".to_string());
     }
+    if content.chars().count() > 5000 {
+        return Err("动态内容最多 5000 字".to_string());
+    }
+    if location.as_deref().map(|l| l.chars().count()).unwrap_or(0) > 200 {
+        return Err("位置名称过长".to_string());
+    }
+    if let Some(fid) = author_friend_id.as_deref() {
+        let exists = with_db(&state, |conn| {
+            let row: Option<String> = conn
+                .query_row(
+                    "SELECT id FROM friends WHERE id = ?1 AND deleted_at IS NULL",
+                    rusqlite::params![fid],
+                    |r| r.get(0),
+                )
+                .ok();
+            Ok(row.is_some())
+        })?;
+        if !exists {
+            return Err("动态作者朋友不存在".to_string());
+        }
+    }
     let id = new_id();
     let names = write_images(&state.data_dir, &id, &images, thumbs.as_deref().unwrap_or(&[]))?;
     let author_kind = if author_friend_id.is_some() { "friend" } else { "me" };
@@ -228,7 +276,14 @@ pub fn moment_save(
         location: location.as_deref(),
         visibility: visibility.as_deref(),
     };
-    with_db(&state, |conn| social_ops::insert_moment(conn, &moment))?;
+    if let Err(e) = with_db(&state, |conn| social_ops::insert_moment(conn, &moment)) {
+        let dir = moments_dir(&state.data_dir);
+        for name in &names {
+            let _ = std::fs::remove_file(dir.join(name));
+            let _ = std::fs::remove_file(dir.join(thumb_name(name)));
+        }
+        return Err(e);
+    }
     let data_dir = state.data_dir.clone();
     let row = with_db(&state, |conn| social_ops::get_moment(conn, &id))?
         .ok_or_else(|| "动态保存后读取失败".to_string())?;
@@ -269,23 +324,32 @@ pub fn data_wipe_all(state: State<'_, AppState>) -> Result<(), String> {
         let db = crate::state::lock_recover(&state.db);
         xuyu_engine::db::ops::wipe_all_data(db.conn()).map_err(|e| e.to_string())?;
     }
-    // 动态图片文件（目录整体删除，含缩略图）
-    let _ = std::fs::remove_dir_all(moments_dir(&state.data_dir));
-    // M5 修复轮 P0-8：密钥保管后端全清——Android 侧连同 SharedPreferences 密文与
-    // AndroidKeyStore 主密钥一起清；桌面 FileVault 条目与主密钥文件一并删除。
-    if let Ok(backend) = crate::keystore_bridge::backend() {
-        let _ = backend.wipe_all();
+    let mut failures: Vec<String> = Vec::new();
+    for sub in [
+        "moments", "keystore", "backups", "snapshots", "exports", "plugins",
+        "chat-bg", "emotions", "updates", "logs",
+    ] {
+        let dir = state.data_dir.join(sub);
+        if dir.exists() {
+            if let Err(e) = std::fs::remove_dir_all(&dir) {
+                failures.push(format!("{sub}: {e}"));
+            }
+        }
     }
-    let _ = std::fs::remove_dir_all(state.data_dir.join("keystore"));
-    // M5 修复轮 P0-8：备份与快照、导出包含全量聊天与人设，wipe 必须一并清除。
-    let _ = std::fs::remove_dir_all(state.data_dir.join("backups"));
-    let _ = std::fs::remove_dir_all(state.data_dir.join("snapshots"));
-    let _ = std::fs::remove_dir_all(state.data_dir.join("exports"));
-    // M4 审计⑥ 遗留⑤：已装插件目录一并清除（含主题/表情/提示词包）
-    let _ = std::fs::remove_dir_all(state.data_dir.join("plugins"));
-    // M5 修复轮 P0-6：清库后记忆缓存全失效。
+    match crate::keystore_bridge::backend() {
+        Ok(backend) => {
+            if let Err(e) = backend.wipe_all() {
+                failures.push(format!("keystore: {e}"));
+            }
+        }
+        Err(e) => failures.push(format!("keystore: {e}")),
+    }
     state.engine.memory.invalidate_all();
-    Ok(())
+    if failures.is_empty() {
+        Ok(())
+    } else {
+        Err(format!("数据库已清空，但以下内容删除失败：{}", failures.join("；")))
+    }
 }
 
 #[tauri::command]
@@ -324,8 +388,14 @@ pub fn me_profile_get(state: State<'_, AppState>) -> Result<Option<serde_json::V
 
 #[tauri::command]
 pub fn me_profile_set(state: State<'_, AppState>, profile: serde_json::Value) -> Result<(), String> {
+    if !profile.is_object() {
+        return Err("资料格式错误".to_string());
+    }
+    let raw = serde_json::to_string(&profile).map_err(|e| e.to_string())?;
+    if raw.len() > 4 * 1024 * 1024 {
+        return Err("资料过大（头像请压缩后保存）".to_string());
+    }
     with_db(&state, |conn| {
-        let raw = serde_json::to_string(&profile).unwrap_or_else(|_| "{}".to_string());
         xuyu_engine::db::ops::set_setting(conn, ME_PROFILE_KEY, &raw, now_ms())
     })
 }

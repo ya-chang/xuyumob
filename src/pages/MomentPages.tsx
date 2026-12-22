@@ -255,7 +255,7 @@ export function MomentPublishPage(): ReactElement {
 
         <div className="moment-grid moment-grid--editable">
           {draft.images.map((img, i) => (
-            <div className="moment-grid__cell" key={i}>
+            <div className="moment-grid__cell" key={`draft-img-${i}-${img.thumb.slice(0, 32)}`}>
               <img src={img.thumb} alt="" className="moment-grid__img" onError={hideBrokenImg} />
               <button
                 type="button"
@@ -499,7 +499,7 @@ export function MomentPreview({
         </button>
         <span className="moment-preview__dots" aria-hidden="true">
           {images.map((_, i) => (
-            <i key={i} style={{
+            <i key={`preview-dot-${i}`} style={{
               display: "inline-block", width: 7, height: 7, borderRadius: "50%", marginRight: 6,
               background: i === index ? "#fff" : "rgba(255,255,255,.35)",
             }} />
@@ -589,7 +589,7 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
               <div className={`moment-grid moment-grid--${Math.min(moment.images.length, 9)}`}>
                 {moment.images.map((img, i) => (
                   <button
-                    key={i}
+                    key={`img-${i}-${img.slice(0, 32)}`}
                     type="button"
                     className="moment-grid__imgbtn"
                     aria-label={`查看第 ${i + 1} 张图片`}
@@ -892,7 +892,7 @@ export function MomentListPage({ author }: { parentTab?: string; author: string 
                     <div className={`moment-grid moment-grid--${Math.min((m.thumbs.length ? m.thumbs : m.images).length, 9)}`}>
                       {(m.thumbs.length ? m.thumbs : m.images).slice(0, 9).map((img, i) => (
                         <button
-                          key={i}
+                          key={`img-${i}-${img.slice(0, 32)}`}
                           type="button"
                           className="moment-grid__imgbtn"
                           aria-label={`查看第 ${i + 1} 张图片`}

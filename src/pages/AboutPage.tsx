@@ -11,8 +11,7 @@ import { PageHeader } from "../components/ShellParts";
 import { appInfo, logTail, updateApi, type AppInfoView } from "../lib/api";
 import { goBack, type TabKey } from "../lib/router";
 
-const UPDATE_MANIFEST = "https://xuyu.lxi.be/mobile/version.json";
-void UPDATE_MANIFEST; // 清单真源由 Rust update_check 维护（xuyu.lxi.be 镜像 + 仓库 raw 兜底）
+// 更新清单真源由 Rust update_check 维护（xuyu.lxi.be 镜像 + 仓库 raw 兜底），前端不留副本常量。
 
 /** 更新包来源白名单（M4 审计②）：仅 https + 官方域名，其余一律拒绝下载。 */
 const TRUSTED_APK_HOSTS = [
@@ -144,7 +143,7 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
         </div>
 
         <div className="entry-list">
-          <a className="provider-row" href="https://xuyu.lxi.be" target="_blank" rel="noreferrer" data-testid="p15-site">
+          <a className="provider-row" href="https://xuyu.lxi.be" target="_blank" rel="noopener noreferrer" data-testid="p15-site">
             <Icon name="globe" size={20} />
             <span className="provider-row__text">
               <span className="provider-row__name">官网</span>
@@ -156,7 +155,7 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
             className="provider-row"
             href="https://github.com/ya-chang/xuyumob/issues"
             target="_blank"
-            rel="noreferrer"
+            rel="noopener noreferrer"
             data-testid="p15-issues"
           >
             <Icon name="message-square" size={20} />
@@ -197,7 +196,7 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
                 <pre className="diag-preview" data-testid="p15-release-notes">{update.releaseNotes}</pre>
               ) : null}
               <div className="form-actions">
-                <a className="ghost-button" href={update.changelogUrl} target="_blank" rel="noreferrer" data-testid="p15-changelog">
+                <a className="ghost-button" href={update.changelogUrl} target="_blank" rel="noopener noreferrer" data-testid="p15-changelog">
                   查看更新日志（网页）
                 </a>
                 <button

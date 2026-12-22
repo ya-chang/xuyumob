@@ -42,10 +42,15 @@ pub const MIGRATIONS: &[Migration] = &[
         name: "0005_m9_backend",
         sql: include_str!("../../migrations/0005_m9_backend.sql"),
     },
+    Migration {
+        version: 6,
+        name: "0006_perf_indexes",
+        sql: include_str!("../../migrations/0006_perf_indexes.sql"),
+    },
 ];
 
 /// 当前代码支持的最新 schema 版本。
-pub const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct MigrationReport {

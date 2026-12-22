@@ -178,11 +178,43 @@ interface BubbleQuote {
   deleted: boolean;
 }
 
+/** 附件标记（后端 meta.attach）：image/camera/file/location/voice 专用气泡渲染数据源。 */
+export interface AttachMeta {
+  kind: string;
+  name?: string;
+  size?: number;
+  durationSecs?: number | null;
+}
+
+export function parseAttachMeta(metaJson: string | null): AttachMeta | null {
+  if (!metaJson) return null;
+  try {
+    const a = (JSON.parse(metaJson) as { attach?: AttachMeta }).attach;
+    return a && typeof a.kind === "string" ? a : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 附件/语音消息的文本标签（引用、长按预览、复制口径）：不把 data URL 摆上屏。 */
+export function attachLabel(row: Pick<ChatMessageRow, "content" | "contentType" | "meta">): string | null {
+  const a = parseAttachMeta(row.meta);
+  const kind = row.contentType === "voice" ? "voice" : row.contentType === "image" ? "image" : a?.kind;
+  switch (kind) {
+    case "voice": return `[语音]${a?.durationSecs ? ` ${Math.round(a.durationSecs)} 秒` : ""}`;
+    case "image": case "camera": return "[图片]";
+    case "file": return `[文件] ${a?.name ?? ""}`.trim();
+    case "location": return `[位置] ${a?.name ?? ""}`.trim();
+    default: return null;
+  }
+}
+
 interface Bubble {
   row: ChatMessageRow;
   chunks: string[];
   thinking: string | null;
   quote: BubbleQuote | null;
+  attach: AttachMeta | null;
 }
 
 function toBubble(row: ChatMessageRow): Bubble {
@@ -212,7 +244,7 @@ function toBubble(row: ChatMessageRow): Bubble {
     thinking = null;
     quote = null;
   }
-  return { row, chunks: [row.content], thinking, quote };
+  return { row, chunks: [row.content], thinking, quote, attach: parseAttachMeta(row.meta) };
 }
 
 /** 拍一拍后缀即时镜像（后端 schedule.patSuffix 为准，init 校准、失焦落库）。 */
@@ -298,6 +330,21 @@ const MessageBubble = memo(function MessageBubble({
   const mine = row.role === "user";
   const cachedTokens = cachedOf(row.meta);
   const [thinkOpen, setThinkOpen] = useState(false);
+  // 语音气泡播放：单气泡 Audio 实例，点按播放/暂停，结束/卸载复位
+  const [playing, setPlaying] = useState(false);
+  const audioRef = useRef<HTMLAudioElement | null>(null);
+  useEffect(() => () => { audioRef.current?.pause(); audioRef.current = null; }, []);
+  const toggleVoice = () => {
+    if (!audioRef.current) {
+      const audio = new Audio(row.content);
+      audio.onended = () => setPlaying(false);
+      audio.onerror = () => setPlaying(false);
+      audioRef.current = audio;
+    }
+    const audio = audioRef.current;
+    if (playing) { audio.pause(); setPlaying(false); return; }
+    void audio.play().then(() => setPlaying(true)).catch(() => setPlaying(false));
+  };
   const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pressStart = useRef<{ x: number; y: number } | null>(null);
   const clearPress = () => { if (pressTimer.current) clearTimeout(pressTimer.current); pressTimer.current = null; };
@@ -409,11 +456,62 @@ const MessageBubble = memo(function MessageBubble({
           >
             <img src={row.content} alt="[表情]" onError={hideBrokenImg} />
           </div>
+        ) : row.contentType === "voice" || bubble.attach?.kind === "voice" ? (
+          <>
+            {quoteEl}
+            <button
+              type="button"
+              className={`msg-bubble msg-bubble--voice ${mine ? "msg-bubble--mine" : "msg-bubble--friend"}${playing ? " is-playing" : ""}`}
+              data-testid={`voice-${row.id}`}
+              aria-label={playing ? "暂停语音" : "播放语音"}
+              aria-pressed={playing}
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={toggleVoice}
+            >
+              <span className="voice-bubble__play" aria-hidden="true">{playing ? "❚❚" : "▶"}</span>
+              <span className="voice-bubble__wave" aria-hidden="true">
+                {[8, 14, 20, 12, 18, 10, 16, 9].map((h, i) => (
+                  <i key={`wave-${row.id}-${i}`} style={{ height: h }} />
+                ))}
+              </span>
+              <span className="voice-bubble__duration">
+                {bubble.attach?.durationSecs ? `${Math.max(1, Math.round(bubble.attach.durationSecs))}″` : "语音"}
+              </span>
+            </button>
+          </>
+        ) : row.contentType === "image" || bubble.attach?.kind === "image" || bubble.attach?.kind === "camera" ? (
+          <>
+            {quoteEl}
+            <div
+              className={`msg-bubble msg-bubble--image ${mine ? "msg-bubble--mine" : "msg-bubble--friend"}`}
+              data-testid={`image-${row.id}`}
+            >
+              <img src={row.content} alt="[图片]" onError={hideBrokenImg} />
+            </div>
+          </>
+        ) : bubble.attach?.kind === "file" || bubble.attach?.kind === "location" ? (
+          <>
+            {quoteEl}
+            <div
+              className={`msg-bubble msg-bubble--${bubble.attach.kind} ${mine ? "msg-bubble--mine" : "msg-bubble--friend"}`}
+              data-testid={`${bubble.attach.kind}-${row.id}`}
+            >
+              <span className="msg-attach__ic" aria-hidden="true">
+                {bubble.attach.kind === "file" ? <InlineIcon kind="file" size={20} /> : <InlineIcon kind="pin" size={20} />}
+              </span>
+              <span className="msg-attach__text">
+                <span className="msg-attach__name">{bubble.attach.name ?? row.content}</span>
+                <small>{bubble.attach.kind === "file"
+                  ? `文件${bubble.attach.size ? ` · ${bubble.attach.size >= 1048576 ? `${(bubble.attach.size / 1048576).toFixed(1)} MB` : `${Math.max(1, Math.round(bubble.attach.size / 1024))} KB`}` : ""}`
+                  : "位置"}</small>
+              </span>
+            </div>
+          </>
         ) : (
           bubble.chunks.map((chunk, ci) => (
             <div
               className={`msg-bubble ${mine ? "msg-bubble--mine" : "msg-bubble--friend"}`}
-              key={ci}
+              key={`${row.id}-chunk-${ci}`}
             >
               {ci === 0 ? quoteEl : null}
               {chunk.startsWith(FRIEND_CARD_PREFIX) ? (
@@ -655,6 +753,10 @@ export function ChatPage({
   const [voiceSecs, setVoiceSecs] = useState(0);
   const [voiceInterim, setVoiceInterim] = useState("");
   const voiceRef = useRef<SpeechRecognitionLike | null>(null);
+  // 附件「语音」录制发送语音消息（MediaRecorder 真录音，区别于胶囊麦克风转文字）
+  const [recOn, setRecOn] = useState(false);
+  const [recSecs, setRecSecs] = useState(0);
+  const recRef = useRef<{ recorder: MediaRecorder; stream: MediaStream; chunks: Blob[]; startedAt: number } | null>(null);
   const inputRef = useRef<HTMLTextAreaElement | null>(null);
   // 防连点：一次性动作 800ms 锁（发送/停止/重试/删除/清空/压缩/表情发送）
   const actionLockRef = useRef<Map<string, number>>(new Map());
@@ -708,6 +810,12 @@ export function ChatPage({
     setPacksOpen(false); setSearchOpen(false); setClearConfirm(false);
     if (voiceRef.current) { try { voiceRef.current.abort(); } catch { /* 已停 */ } voiceRef.current = null; }
     setVoiceOn(false); setVoiceInterim("");
+    if (recRef.current) {
+      try { recRef.current.recorder.stop(); } catch { /* 已停 */ }
+      recRef.current.stream.getTracks().forEach((tr) => tr.stop());
+      recRef.current = null;
+    }
+    setRecOn(false); setRecSecs(0);
     // 切朋友重读即时值（后端校准在 load 的 init 返回后）
     setScheduleOnState(scheduleOnOverride(friendId) ?? true);
     setRestModeState(restReplyOverride(friendId) ?? "normal");
@@ -779,13 +887,13 @@ export function ChatPage({
 
   // M9⑪：附件发送（图片/拍照走前端压缩后上行；文件/位置走后端 meta.attach 标记）。
   // load 在下方定义，回调体延迟执行安全；依赖不列 load（列出即触发 TDZ）。
-  // eslint-disable-next-line react-hooks/exhaustive-deps
+  // eslint-disable-next-line react-hooks/exhaustive-deps -- load 在下方定义，列入依赖触发 TDZ；回调延迟执行读最新 load
   const sendAttachment = useCallback(
-    async (kind: "image" | "camera" | "file" | "location", data: string, name?: string) => {
+    async (kind: "image" | "camera" | "file" | "location" | "voice", data: string, name?: string) => {
       if (!lockAction(`attach-${kind}`)) return;
       try {
         await m9Api.sendAttachment(friendId, kind, data, name);
-        showToast(kind === "location" ? "位置已发送" : "附件已发送");
+        showToast(kind === "location" ? "位置已发送" : kind === "voice" ? "语音已发送" : "附件已发送");
         await load();
         requestAnimationFrame(() => scrollToBottom(true));
       } catch (e) {
@@ -807,7 +915,7 @@ export function ChatPage({
     if (typeof el.scrollIntoView === "function") el.scrollIntoView({ block: "center" });
     el.classList.add("msg-anchored");
     setTimeout(() => el.classList.remove("msg-anchored"), 1700);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅 bubbles.length 变化时重试定位锚点，jump 逻辑读 DOM
   }, [bubbles.length]);
 
   /** 滚动定位到某条已渲染消息并高亮闪烁（.msg-anchored，约 1.6s），焦点同步落过去。 */
@@ -907,7 +1015,7 @@ export function ChatPage({
         }
       })
       .catch(() => { setLoadError(true); showToast("加载失败，请重试"); });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- friendId 变化时加载会话，load 闭包已捕获当次 friendId
   }, [load, showToast]);
   useEffect(() => {
     let alive = true;
@@ -989,7 +1097,7 @@ export function ChatPage({
         // 插件读取失败不阻塞聊天
       }
     })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 挂载/切朋友时预载插件条目，闭包读当次 friendId
   }, [friendId]);
 
   // M5 修复轮 P1-18：表情包 base64 按需加载——打开表情面板时才读取
@@ -1011,7 +1119,7 @@ export function ChatPage({
         setEmojiLoaded(true);
       }
     })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 挂载/切朋友时预载表情包，闭包读当次 friendId
   }, [panel, emojiLoaded]);
 
   // ---- 流式事件（分条打字节奏：index/total 逐条呈现） ----
@@ -1126,7 +1234,7 @@ export function ChatPage({
       void un1.then((u) => u());
       void un2.then((u) => u());
     };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 按 friendId 订阅事件，闭包经 ref 读最新偏好/会话
   }, [friendId]);
 
   // ---- 草稿持久化（审计⑧：500ms 防抖） ----
@@ -1170,7 +1278,7 @@ export function ChatPage({
   // 贴底跟随：新消息落库/流式增量/思考行变化时滚底；用户上滑看历史不拉回
   useEffect(() => {
     if (pinnedRef.current) scrollToBottom(false);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 贴底跟随只看消息/流式变化，scrollToBottom 为稳定回调
   }, [bubbles.length, streamBubbles, streamReasoning, busy]);
 
   // 键盘弹起/收起（visualViewport 变化）时贴底保持最新消息可见
@@ -1180,7 +1288,7 @@ export function ChatPage({
     const onResize = () => { if (pinnedRef.current) scrollToBottom(false); };
     vv.addEventListener("resize", onResize);
     return () => vv.removeEventListener("resize", onResize);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 键盘监听只挂一次，回调经 ref 读贴底状态
   }, []);
 
   // P14（M4 审计① P1）：「分条回复节奏」消费——按 pace 间隔逐条呈现分条。
@@ -1488,6 +1596,57 @@ export function ChatPage({
   }, [voiceOn]);
   const voiceClock = `${Math.floor(voiceSecs / 60)}:${String(voiceSecs % 60).padStart(2, "0")}`;
 
+  // ---- 附件语音：真录音发送语音消息（后端 kind=voice，name=时长秒数）----
+  const stopRecord = useCallback((send: boolean) => {
+    const rec = recRef.current;
+    recRef.current = null;
+    setRecOn(false);
+    if (!rec) return;
+    const durationSecs = Math.max(1, Math.round((Date.now() - rec.startedAt) / 1000));
+    rec.recorder.onstop = () => {
+      rec.stream.getTracks().forEach((tr) => tr.stop());
+      if (!send) { showToast("已取消语音"); return; }
+      const blob = new Blob(rec.chunks, { type: rec.recorder.mimeType || "audio/webm" });
+      if (blob.size === 0) { showToast("没录到声音，再试一次"); return; }
+      const reader = new FileReader();
+      reader.onload = () => void sendAttachment("voice", String(reader.result), String(durationSecs));
+      reader.onerror = () => showToast("语音读取失败，请重试");
+      reader.readAsDataURL(blob);
+    };
+    try { rec.recorder.stop(); } catch { rec.stream.getTracks().forEach((tr) => tr.stop()); }
+  }, [sendAttachment, showToast]);
+  const startRecord = async () => {
+    if (typeof MediaRecorder === "undefined" || !navigator.mediaDevices?.getUserMedia) {
+      showToast("当前设备不支持录音，可打字发送");
+      return;
+    }
+    if (voiceOn) stopVoice(false);
+    setPanel("none");
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+      const mimeType = ["audio/webm;codecs=opus", "audio/webm", "audio/mp4", "audio/ogg"]
+        .find((m) => MediaRecorder.isTypeSupported?.(m));
+      const recorder = new MediaRecorder(stream, mimeType ? { mimeType } : undefined);
+      const chunks: Blob[] = [];
+      recorder.ondataavailable = (e) => { if (e.data.size > 0) chunks.push(e.data); };
+      recRef.current = { recorder, stream, chunks, startedAt: Date.now() };
+      setRecSecs(0);
+      setRecOn(true);
+      recorder.start();
+    } catch {
+      showToast("麦克风权限被拒绝，无法录音；可到系统设置开启后重试");
+    }
+  };
+  useEffect(() => {
+    if (!recOn) return;
+    const timer = setInterval(() => setRecSecs((v) => {
+      if (v + 1 >= 60) { stopRecord(true); return 60; } // 单条语音上限 60 秒，到时自动发送
+      return v + 1;
+    }), 1000);
+    return () => clearInterval(timer);
+  }, [recOn, stopRecord]);
+  const recClock = `${Math.floor(recSecs / 60)}:${String(recSecs % 60).padStart(2, "0")}`;
+
   // ---- 聊天设置动作：重新生成 / 清空 / 查找（只搜当前朋友）----
   const regenerateLast = () => {
     const last = [...bubbles].reverse().find((b) => b.row.role === "assistant" && b.row.replyGroupId);
@@ -1528,7 +1687,7 @@ export function ChatPage({
     } finally {
       if (seq === searchSeqRef.current) setSearchState("done");
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- runSearch 只随 searchQuery/friendId 变；bubbles 仅后端失败时兜底读当次快照，showToast 稳定
   }, [searchQuery, friendId]);
 
   // 查找聊天记录实时过滤：输入即搜（250ms 防抖），不必点「查找」；清空即清结果。
@@ -1727,7 +1886,7 @@ export function ChatPage({
               {streamBubbles
                 .slice(0, Math.min(revealCount + 1, streamBubbles.length))
                 .map((chunk, ci) => (
-                  <div className="msg-bubble msg-bubble--friend" key={ci}>
+                  <div className="msg-bubble msg-bubble--friend" key={`stream-${ci}-${chunk.slice(0, 24)}`}>
                     {renderRich(chunk)}
                     {ci === Math.min(revealCount + 1, streamBubbles.length) - 1 && ci === streamBubbles.length - 1 ? (
                       <span className="msg-cursor" aria-hidden="true" />
@@ -1971,7 +2130,7 @@ export function ChatPage({
               onClick={() => stopVoice(false)}>取消</button>
             <span className="chat-voice-bar__wave" aria-hidden="true">
               {[8, 16, 24, 14, 20, 10].map((h, i) => (
-                <i key={i} style={{ display: "inline-block", width: 3, height: h, marginRight: 3, borderRadius: 2, background: "var(--accent)", verticalAlign: "middle" }} />
+                <i key={`voice-wave-${i}`} style={{ display: "inline-block", width: 3, height: h, marginRight: 3, borderRadius: 2, background: "var(--accent)", verticalAlign: "middle" }} />
               ))}
             </span>
             <span className="chat-voice-bar__dot" aria-hidden="true" />
@@ -1982,6 +2141,28 @@ export function ChatPage({
           </div>
           <p style={{ fontSize: "var(--fs-cap)", color: "var(--ink-3)", margin: "8px 0 0", textAlign: "center" }}>
             系统语音识别，本地转文字，不消耗 Token；转出的文字可改再发。
+          </p>
+        </div>
+      ) : null}
+
+      {recOn ? (
+        <div className="chat-voice-panel" data-testid="chat-record-panel">
+          <div className="chat-voice-bar" data-testid="chat-record-bar" role="status" aria-live="polite">
+            <button type="button" className="ghost-button ghost-button--sm" data-testid="chat-record-cancel"
+              onClick={() => stopRecord(false)}>取消</button>
+            <span className="chat-voice-bar__wave" aria-hidden="true">
+              {[8, 16, 24, 14, 20, 10].map((h, i) => (
+                <i key={`rec-wave-${i}`} style={{ display: "inline-block", width: 3, height: h, marginRight: 3, borderRadius: 2, background: "var(--accent)", verticalAlign: "middle" }} />
+              ))}
+            </span>
+            <span className="chat-voice-bar__dot" aria-hidden="true" />
+            <span className="chat-voice-bar__time">{recClock}</span>
+            <span className="chat-voice-bar__text">正在录音…</span>
+            <button type="button" className="primary-button chat-voice-bar__done" data-testid="chat-record-send"
+              onClick={() => stopRecord(true)}>发送语音</button>
+          </div>
+          <p style={{ fontSize: "var(--fs-cap)", color: "var(--ink-3)", margin: "8px 0 0", textAlign: "center" }}>
+            录音只保存在本机，作为语音消息发送；最长 60 秒，到时自动发送。
           </p>
         </div>
       ) : null}
@@ -2109,7 +2290,7 @@ export function ChatPage({
               <span className="chat-attach-panel__ic"><InlineIcon kind="file" /></span>文件
             </button>
             <button type="button" className="chat-attach-panel__item" data-testid="attach-voice"
-              onClick={() => startVoice()}>
+              onClick={() => void startRecord()}>
               <span className="chat-attach-panel__ic"><InlineIcon kind="mic" /></span>语音
             </button>
             <button type="button" className="chat-attach-panel__item" data-testid="attach-location"
@@ -2127,10 +2308,7 @@ export function ChatPage({
             </button>
             {/* 插件宿主 chat.attach：内置项之后的网格位（定版位置，最多 4 个，超出折叠） */}
             <PluginSlot id="chat.attach" friendId={friendId} onAction={() => setPanel("none")} />
-            <button type="button" className="chat-attach-panel__item" data-testid="attach-packs"
-              onClick={() => { setPanel("none"); setPacksOpen(true); }}>
-              <span className="chat-attach-panel__ic"><Icon name="puzzle" size={22} /></span>提示词包
-            </button>
+            {/* 定版附件九宫格内置 7 项到此为止：提示词包入口在聊天设置/表情芯片，不进附件面板增项 */}
           </div>
           <button type="button" className="ghost-button chat-attach-panel__cancel"
             data-testid="attach-cancel" onClick={() => setPanel("none")}>取消</button>
@@ -2139,17 +2317,18 @@ export function ChatPage({
 
       {menuFor ? (
         <Sheet onClose={() => setMenuFor(null)} title={<>消息操作</>}>
-            <p className="sheet__hint chat-menu-preview">{menuFor.contentType === "emoji" ? "[表情]" : menuFor.content.slice(0, 80)}</p>
+            <p className="sheet__hint chat-menu-preview">{menuFor.contentType === "emoji" ? "[表情]" : attachLabel(menuFor) ?? menuFor.content.slice(0, 80)}</p>
             <div className="leave-actions chat-menu-actions">
               <button
                 type="button"
                 className="ghost-button"
                 data-testid="msg-action-quote"
                 onClick={() => {
-                  setQuote(menuFor.content.slice(0, 60));
+                  const quoteText = (attachLabel(menuFor) ?? menuFor.content).slice(0, 60);
+                  setQuote(quoteText);
                   setQuoteId(menuFor.id);
                   setQuoteRole(menuFor.role);
-                  persistDraft(input, menuFor.content.slice(0, 60));
+                  persistDraft(input, quoteText);
                   setMenuFor(null);
                 }}
               >
@@ -2160,7 +2339,7 @@ export function ChatPage({
                 className="ghost-button"
                 data-testid="msg-action-copy"
                 onClick={() => {
-                  const text = menuFor.content;
+                  const text = attachLabel(menuFor) ?? menuFor.content;
                   setMenuFor(null);
                   if (!navigator.clipboard) { showToast("这台设备不支持复制"); return; }
                   void navigator.clipboard.writeText(text).then(
@@ -2171,6 +2350,7 @@ export function ChatPage({
               >
                 <span className="chat-menu-item__ic"><InlineIcon kind="copy" size={20} /></span>复制
               </button>
+              {attachLabel(menuFor) ? null : (
               <button
                 type="button"
                 className="ghost-button"
@@ -2182,8 +2362,9 @@ export function ChatPage({
               >
                 <span className="chat-menu-item__ic"><InlineIcon kind="volume" size={20} /></span>朗读
               </button>
+              )}
               {/* 定版：重新发送仅自己消息（对方消息重生成走聊天设置）；表情消息不重发文本 */}
-              {menuFor.role === "user" && menuFor.contentType !== "emoji" ? (
+              {menuFor.role === "user" && menuFor.contentType === "text" && !attachLabel(menuFor) ? (
                 <button type="button" className="ghost-button" data-testid="msg-action-retry"
                   onClick={() => { const row = menuFor; setMenuFor(null); void sendText(row.content, false); }}>
                   <span className="chat-menu-item__ic"><Icon name="rotate-ccw" size={20} /></span>重新发送（会再消耗一轮 Token）

@@ -110,12 +110,29 @@ pub fn save_prompt_pack(
             "提示词包作用域仅支持 global/friend".into(),
         ));
     }
-    if scope == "friend" && friend_id.is_none() {
+    let friend_id = match scope {
+        // global 不留 friend_id 残值（切回全局后旧归属不得幽灵生效/进备份误导）。
+        "global" => None,
+        _ => match friend_id.map(str::trim).filter(|f| !f.is_empty()) {
+            Some(f) => Some(f),
+            None => {
+                return Err(crate::error::EngineError::InvalidInput(
+                    "friend 作用域的提示词包必须指定朋友".into(),
+                ))
+            }
+        },
+    };
+    if content.len() > 200_000 {
         return Err(crate::error::EngineError::InvalidInput(
-            "friend 作用域的提示词包必须指定朋友".into(),
+            "提示词包内容过长（上限 200KB）".into(),
         ));
     }
     let name = name.trim();
+    if name.chars().count() > 80 {
+        return Err(crate::error::EngineError::InvalidInput(
+            "提示词包名称最多 80 字".into(),
+        ));
+    }
     if name.is_empty() {
         return Err(crate::error::EngineError::InvalidInput(
             "提示词包名称不能为空".into(),
@@ -164,6 +181,14 @@ pub fn delete_prompt_pack(conn: &Connection, id: &str) -> Result<bool> {
 
 /// 排序：按传入 id 顺序重写 order_index（未列出的保持原相对顺序排到后面）。
 pub fn reorder_prompt_packs(conn: &Connection, ids: &[String]) -> Result<()> {
+    // 去重保序；id 一律参数绑定（旧实现把 id 拼进 SQL 字符串，含引号即注入/报错）。
+    let mut seen = std::collections::HashSet::new();
+    let ids: Vec<&String> = ids.iter().filter(|id| seen.insert(id.as_str())).collect();
+    if ids.len() > 1000 {
+        return Err(crate::error::EngineError::InvalidInput(
+            "提示词包排序条目过多".into(),
+        ));
+    }
     let now = now_ms();
     conn.execute("BEGIN IMMEDIATE", [])?;
     let result = (|| -> Result<()> {
@@ -173,18 +198,24 @@ pub fn reorder_prompt_packs(conn: &Connection, ids: &[String]) -> Result<()> {
                 params![id, i as i64, now],
             )?;
         }
-        let listed = ids
-            .iter()
-            .map(|id| format!("'{id}'"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        if !listed.is_empty() {
+        if !ids.is_empty() {
+            let placeholders = (3..3 + ids.len())
+                .map(|i| format!("?{i}"))
+                .collect::<Vec<_>>()
+                .join(", ");
+            let mut args: Vec<Box<dyn rusqlite::ToSql>> =
+                vec![Box::new(ids.len() as i64), Box::new(now)];
+            for id in &ids {
+                args.push(Box::new((*id).clone()));
+            }
+            let params_ref: Vec<&dyn rusqlite::ToSql> =
+                args.iter().map(|b| b.as_ref()).collect();
             conn.execute(
                 &format!(
                     "UPDATE prompt_packs SET order_index = order_index + ?1, updated_at = ?2
-                     WHERE deleted_at IS NULL AND id NOT IN ({listed})"
+                     WHERE deleted_at IS NULL AND id NOT IN ({placeholders})"
                 ),
-                params![ids.len() as i64, now],
+                params_ref.as_slice(),
             )?;
         }
         Ok(())
@@ -223,12 +254,15 @@ pub fn prompt_pack_block_for(
                 || (p.scope == "friend" && p.friend_id.as_deref() == Some(friend_id)))
     };
     let mut picked: Vec<(&str, &str)> = Vec::new();
+    let mut picked_ids = std::collections::HashSet::new();
     for id in order {
         if let Some(p) = packs.iter().find(|p| &p.id == id && scope_ok(p)) {
-            picked.push((p.name.as_str(), p.content.as_str()));
+            if picked_ids.insert(p.id.as_str()) {
+                picked.push((p.name.as_str(), p.content.as_str()));
+            }
         }
     }
-    for p in packs.iter().filter(|p| scope_ok(p) && !order.contains(&p.id)) {
+    for p in packs.iter().filter(|p| scope_ok(p) && !picked_ids.contains(p.id.as_str())) {
         picked.push((p.name.as_str(), p.content.as_str()));
     }
     if picked.is_empty() {
@@ -275,9 +309,9 @@ pub fn list_groups(conn: &Connection) -> Result<Vec<FriendGroup>> {
 /// 新建（或按名返回已有）分组；空名报错。空组也持久化。
 pub fn ensure_group(conn: &Connection, name: &str) -> Result<FriendGroup> {
     let name = name.trim();
-    if name.is_empty() {
+    if name.is_empty() || name.chars().count() > 40 {
         return Err(crate::error::EngineError::InvalidInput(
-            "分组名不能为空".into(),
+            "分组名须为 1-40 字".into(),
         ));
     }
     let existing: Option<(String, String, i64, i64)> = conn
@@ -318,9 +352,9 @@ pub fn ensure_group(conn: &Connection, name: &str) -> Result<FriendGroup> {
 /// 改名：同时迁移 friends.group_name 引用；重名报错。
 pub fn rename_group(conn: &Connection, id: &str, new_name: &str) -> Result<()> {
     let new_name = new_name.trim();
-    if new_name.is_empty() {
+    if new_name.is_empty() || new_name.chars().count() > 40 {
         return Err(crate::error::EngineError::InvalidInput(
-            "分组名不能为空".into(),
+            "分组名须为 1-40 字".into(),
         ));
     }
     let old: Option<String> = conn
@@ -439,12 +473,17 @@ pub struct MomentComment {
     pub created_at: i64,
 }
 
-/// 评论列表（升序）。
+/// 评论列表（升序，最多 1000 条）。作者名 JOIN 一次取齐：
+/// 旧实现逐条查朋友 + 逐条读 settings（N+1）。
 pub fn list_comments(conn: &Connection, moment_id: &str) -> Result<Vec<MomentComment>> {
+    let me_name = me_display_name(conn);
     let mut stmt = conn.prepare(
-        "SELECT id, moment_id, author_kind, author_friend_id, content, created_at
-         FROM moment_comments WHERE moment_id = ?1 AND deleted_at IS NULL
-         ORDER BY created_at ASC",
+        "SELECT c.id, c.moment_id, c.author_kind, c.author_friend_id, c.content, c.created_at,
+                f.name, f.remark
+         FROM moment_comments c
+         LEFT JOIN friends f ON f.id = c.author_friend_id AND f.deleted_at IS NULL
+         WHERE c.moment_id = ?1 AND c.deleted_at IS NULL
+         ORDER BY c.created_at ASC LIMIT 1000",
     )?;
     let rows = stmt.query_map(params![moment_id], |row| {
         Ok((
@@ -454,27 +493,22 @@ pub fn list_comments(conn: &Connection, moment_id: &str) -> Result<Vec<MomentCom
             row.get::<_, Option<String>>(3)?,
             row.get::<_, String>(4)?,
             row.get::<_, i64>(5)?,
+            row.get::<_, Option<String>>(6)?,
+            row.get::<_, Option<String>>(7)?,
         ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (id, moment_id, author_kind, author_friend_id, content, created_at) = row?;
+        let (id, moment_id, author_kind, author_friend_id, content, created_at, fname, remark) =
+            row?;
         let author_name = if author_kind == "friend" {
-            author_friend_id
-                .as_deref()
-                .and_then(|fid| {
-                    conn.query_row(
-                        "SELECT name, remark FROM friends WHERE id = ?1 AND deleted_at IS NULL",
-                        params![fid],
-                        |r| Ok((r.get::<_, String>(0)?, r.get::<_, Option<String>>(1)?)),
-                    )
-                    .ok()
-                })
+            match fname {
                 // 备注优先，与动态条目/消息/通讯录一致；空备注回退网名。
-                .map(|(name, remark)| remark.filter(|r| !r.trim().is_empty()).unwrap_or(name))
-                .unwrap_or_else(|| "朋友".to_string())
+                Some(name) => remark.filter(|r| !r.trim().is_empty()).unwrap_or(name),
+                None => "朋友".to_string(),
+            }
         } else {
-            me_display_name(conn)
+            me_name.clone()
         };
         out.push(MomentComment {
             id,
@@ -542,6 +576,16 @@ pub fn delete_comment(conn: &Connection, id: &str) -> Result<bool> {
 
 /// 点赞切换（限「我」）：返回切换后的点赞状态。
 pub fn toggle_like(conn: &Connection, moment_id: &str) -> Result<bool> {
+    let exists: Option<String> = conn
+        .query_row(
+            "SELECT id FROM moments WHERE id = ?1 AND deleted_at IS NULL",
+            params![moment_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if exists.is_none() {
+        return Err(crate::error::EngineError::InvalidInput("动态不存在".into()));
+    }
     let now = now_ms();
     let existing: Option<String> = conn
         .query_row(
@@ -576,32 +620,34 @@ pub struct MomentSocial {
 }
 
 pub fn moment_social(conn: &Connection, moment_id: &str) -> Result<MomentSocial> {
-    let comment_count: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM moment_comments WHERE moment_id = ?1 AND deleted_at IS NULL",
-        params![moment_id],
-        |r| r.get(0),
-    )?;
-    let like_count: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM moment_likes WHERE moment_id = ?1",
-        params![moment_id],
-        |r| r.get(0),
-    )?;
-    let liked_by_me: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM moment_likes WHERE moment_id = ?1 AND liker_kind = 'me'",
-        params![moment_id],
-        |r| r.get(0),
-    )?;
-    let visibility: String = conn
+    // 单查询取齐；动态不存在明确报错（旧实现 visibility 静默回退 "all" 假数据）。
+    let row = conn
         .query_row(
-            "SELECT visibility FROM moments WHERE id = ?1",
+            "SELECT m.visibility,
+                    (SELECT COUNT(*) FROM moment_comments c
+                      WHERE c.moment_id = m.id AND c.deleted_at IS NULL),
+                    (SELECT COUNT(*) FROM moment_likes l WHERE l.moment_id = m.id),
+                    (SELECT COUNT(*) FROM moment_likes l
+                      WHERE l.moment_id = m.id AND l.liker_kind = 'me')
+             FROM moments m WHERE m.id = ?1 AND m.deleted_at IS NULL",
             params![moment_id],
-            |r| r.get(0),
+            |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                ))
+            },
         )
-        .unwrap_or_else(|_| "all".to_string());
+        .optional()?;
+    let (visibility, comment_count, like_count, liked) = row.ok_or_else(|| {
+        crate::error::EngineError::InvalidInput("动态不存在".into())
+    })?;
     Ok(MomentSocial {
         comment_count,
         like_count,
-        liked_by_me: liked_by_me > 0,
+        liked_by_me: liked > 0,
         visibility,
     })
 }
@@ -626,17 +672,14 @@ pub struct MemoryLayerStats {
 }
 
 pub fn memory_stats(conn: &Connection, friend_id: &str) -> Result<MemoryLayerStats> {
-    let count_layer = |layer: i64| -> Result<i64> {
-        Ok(conn.query_row(
-            "SELECT COUNT(*) FROM memories WHERE friend_id = ?1 AND layer = ?2 AND deleted_at IS NULL",
-            params![friend_id, layer],
-            |r| r.get(0),
-        )?)
-    };
-    let summary_count: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM summaries WHERE friend_id = ?1 AND deleted_at IS NULL",
+    let (anchor_count, active_count, ephemeral_count, summary_count) = conn.query_row(
+        "SELECT
+           (SELECT COUNT(*) FROM memories WHERE friend_id=?1 AND layer=0 AND deleted_at IS NULL),
+           (SELECT COUNT(*) FROM memories WHERE friend_id=?1 AND layer=1 AND deleted_at IS NULL),
+           (SELECT COUNT(*) FROM memories WHERE friend_id=?1 AND layer=2 AND deleted_at IS NULL),
+           (SELECT COUNT(*) FROM summaries WHERE friend_id=?1 AND deleted_at IS NULL)",
         params![friend_id],
-        |r| r.get(0),
+        |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)),
     )?;
     // 注入记忆关时本轮注入量恒 0（不显示关闭前的旧落库值）。
     let last_inject_tokens: i64 = if memory_inject_enabled(conn, friend_id)? {
@@ -650,21 +693,31 @@ pub fn memory_stats(conn: &Connection, friend_id: &str) -> Result<MemoryLayerSta
         0
     };
     Ok(MemoryLayerStats {
-        anchor_count: count_layer(0)?,
-        active_count: count_layer(1)?,
-        ephemeral_count: count_layer(2)?,
+        anchor_count,
+        active_count,
+        ephemeral_count,
         summary_count,
-        last_inject_tokens,
+        last_inject_tokens: last_inject_tokens.clamp(0, 600),
     })
 }
 
 /// 锚点增（layer 0 核心锚点，不衰减）。
 pub fn add_anchor(conn: &Connection, friend_id: &str, content: &str) -> Result<String> {
     let content = content.trim();
-    if content.is_empty() {
+    if content.is_empty() || content.chars().count() > 2000 {
         return Err(crate::error::EngineError::InvalidInput(
-            "锚点内容不能为空".into(),
+            "锚点内容须为 1-2000 字".into(),
         ));
+    }
+    let friend_exists: Option<String> = conn
+        .query_row(
+            "SELECT id FROM friends WHERE id = ?1 AND deleted_at IS NULL",
+            params![friend_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if friend_exists.is_none() {
+        return Err(crate::error::EngineError::InvalidInput("朋友不存在".into()));
     }
     let now = now_ms();
     let id = uuid_v4();
@@ -713,10 +766,17 @@ pub fn list_memory_entries(
     friend_id: &str,
     layer: Option<i64>,
 ) -> Result<Vec<MemoryEntryView>> {
+    if let Some(l) = layer {
+        if !(0..=2).contains(&l) {
+            return Err(crate::error::EngineError::InvalidInput(
+                "记忆层级仅支持 0/1/2".into(),
+            ));
+        }
+    }
     let mut stmt = conn.prepare(
         "SELECT id, layer, content, category, importance, created_at FROM memories
          WHERE friend_id = ?1 AND deleted_at IS NULL AND (?2 IS NULL OR layer = ?2)
-         ORDER BY layer ASC, created_at DESC",
+         ORDER BY layer ASC, created_at DESC LIMIT 1000",
     )?;
     let rows = stmt.query_map(params![friend_id, layer], |row| {
         Ok(MemoryEntryView {
@@ -736,7 +796,7 @@ pub fn record_inject_tokens(conn: &Connection, friend_id: &str, tokens: i64) -> 
     crate::db::ops::set_setting(
         conn,
         &format!("memory.last_inject_tokens.{friend_id}"),
-        &tokens.to_string(),
+        &tokens.clamp(0, 600).to_string(),
         now_ms(),
     )
 }
@@ -764,7 +824,7 @@ pub struct RegenerateSummaryResult {
 pub fn regenerate_summary(conn: &Connection, friend_id: &str) -> Result<RegenerateSummaryResult> {
     let conversation_id: Option<String> = conn
         .query_row(
-            "SELECT id FROM conversations WHERE friend_id = ?1 ORDER BY updated_at DESC LIMIT 1",
+            "SELECT id FROM conversations WHERE friend_id = ?1 AND deleted_at IS NULL ORDER BY updated_at DESC LIMIT 1",
             params![friend_id],
             |r| r.get(0),
         )
@@ -800,6 +860,9 @@ pub fn regenerate_summary(conn: &Connection, friend_id: &str) -> Result<Regenera
         return Ok(RegenerateSummaryResult { summary_count: 0, message_count });
     }
     let now = now_ms();
+    // 整批替换同事务：中途失败旧摘要不丢（旧实现先软删后逐条插，失败即摘要全失）。
+    conn.execute("BEGIN IMMEDIATE", [])?;
+    let replace = (|| -> Result<()> {
     conn.execute(
         "UPDATE summaries SET deleted_at = ?2, updated_at = ?2
          WHERE friend_id = ?1 AND deleted_at IS NULL",
@@ -825,6 +888,15 @@ pub fn regenerate_summary(conn: &Connection, friend_id: &str) -> Result<Regenera
             ],
         )?;
     }
+    Ok(())
+    })();
+    match replace {
+        Ok(()) => conn.execute("COMMIT", [])?,
+        Err(e) => {
+            let _ = conn.execute("ROLLBACK", []);
+            return Err(e);
+        }
+    };
     Ok(RegenerateSummaryResult { summary_count: summaries.len(), message_count })
 }
 
@@ -843,6 +915,21 @@ pub struct ClearMemoryLayersResult {
 /// 清空该朋友记忆三层 + 摘要 + raw，保留人设（friends 行不动）。
 /// 本轮注入量同步归零，避免用量条继续显示旧值。
 pub fn clear_memory_layers(conn: &Connection, friend_id: &str) -> Result<ClearMemoryLayersResult> {
+    conn.execute("BEGIN IMMEDIATE", [])?;
+    let result = clear_memory_layers_inner(conn, friend_id);
+    match result {
+        Ok(v) => {
+            conn.execute("COMMIT", [])?;
+            Ok(v)
+        }
+        Err(e) => {
+            let _ = conn.execute("ROLLBACK", []);
+            Err(e)
+        }
+    }
+}
+
+fn clear_memory_layers_inner(conn: &Connection, friend_id: &str) -> Result<ClearMemoryLayersResult> {
     let now = now_ms();
     let memory_count = conn.execute(
         "UPDATE memories SET deleted_at = ?2, updated_at = ?2
@@ -873,10 +960,12 @@ pub fn search_moments(conn: &Connection, query: &str, limit: u32) -> Result<Vec<
         return Ok(Vec::new());
     }
     let limit = limit.clamp(1, 50) as i64;
-    let pattern = format!("%{}%", q.replace('%', "").replace('_', ""));
+    // LIKE 元字符转义：搜 "%" 旧实现剥成 "%%" 匹配全部动态。
+    let escaped = q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+    let pattern = format!("%{escaped}%");
     let mut stmt = conn.prepare(
         "SELECT id, content, created_at FROM moments
-         WHERE deleted_at IS NULL AND content LIKE ?1
+         WHERE deleted_at IS NULL AND content LIKE ?1 ESCAPE char(92)
          ORDER BY created_at DESC LIMIT ?2",
     )?;
     let rows = stmt.query_map(params![pattern, limit], |row| {
@@ -930,13 +1019,20 @@ pub fn token_budget_status(conn: &Connection, month_start_ms: i64) -> Result<Tok
 
 /// 本地占用（递归目录求和）：数据库文件 + 数据目录全部文件字节。
 pub fn local_usage_bytes(data_dir: &std::path::Path, db_path: &std::path::Path) -> (u64, u64) {
-    fn dir_size(dir: &std::path::Path) -> u64 {
+    fn dir_size(dir: &std::path::Path, depth: u32) -> u64 {
+        if depth == 0 {
+            return 0;
+        }
         let mut total = 0u64;
         if let Ok(rd) = std::fs::read_dir(dir) {
             for entry in rd.flatten() {
-                let p = entry.path();
-                if p.is_dir() {
-                    total += dir_size(&p);
+                // 不跟随符号链接（防链接环递归爆栈/把外部目录算进占用）。
+                let Ok(ft) = entry.file_type() else { continue };
+                if ft.is_symlink() {
+                    continue;
+                }
+                if ft.is_dir() {
+                    total += dir_size(&entry.path(), depth - 1);
                 } else if let Ok(meta) = entry.metadata() {
                     total += meta.len();
                 }
@@ -945,7 +1041,7 @@ pub fn local_usage_bytes(data_dir: &std::path::Path, db_path: &std::path::Path) 
         total
     }
     let db_bytes = std::fs::metadata(db_path).map(|m| m.len()).unwrap_or(0);
-    let total = dir_size(data_dir);
+    let total = dir_size(data_dir, 8);
     (db_bytes, total)
 }
 

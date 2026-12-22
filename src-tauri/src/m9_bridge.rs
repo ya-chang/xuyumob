@@ -263,6 +263,9 @@ pub fn message_send_attachment(
     name: Option<String>,
 ) -> Result<AttachmentSent, String> {
     let file_name = name.unwrap_or_default().trim().to_string();
+    if file_name.chars().count() > 200 {
+        return Err("附件名称过长".to_string());
+    }
     let (content_type, content, meta): (&str, String, Option<String>) = match kind.as_str() {
         "image" | "camera" => {
             if !data.starts_with("data:image/") {
@@ -289,10 +292,24 @@ pub fn message_send_attachment(
                 .to_string();
             ("text", format!("[文件] {file_name}"), Some(meta))
         }
+        "voice" => {
+            // 语音消息：content_type='voice'（DB CHECK 已含），content=data URL；
+            // name 可传时长秒数（数字字符串）→ meta.durationSecs。
+            if !data.starts_with("data:audio/") {
+                return Err("语音附件必须是音频 data URL".to_string());
+            }
+            if data.len() > 8 * 1024 * 1024 {
+                return Err("语音附件过大（上限 8MB）".to_string());
+            }
+            let duration = file_name.parse::<f64>().ok().filter(|d| *d > 0.0 && *d <= 3600.0);
+            let meta = serde_json::json!({ "attach": { "kind": "voice", "durationSecs": duration } })
+                .to_string();
+            ("voice", data, Some(meta))
+        }
         "location" => {
             let place = data.trim().to_string();
-            if place.is_empty() {
-                return Err("位置附件缺少地点名称".to_string());
+            if place.is_empty() || place.chars().count() > 200 {
+                return Err("位置附件缺少地点名称或过长".to_string());
             }
             let meta = serde_json::json!({ "attach": { "kind": "location", "name": place } }).to_string();
             ("text", format!("[位置] {place}"), Some(meta))
@@ -311,16 +328,17 @@ pub fn message_send_attachment(
         params![id, friend_id, conv, content, content_type, meta.as_deref().unwrap_or("{}"), now],
     )
     .map_err(|e| format!("附件消息写入失败: {e}"))?;
-    let preview = content.clone();
-    let _ = xuyu_engine::db::social_ops::conversation_touch(
+    // 预览由 conversation_touch 统一净化（data URL → [图片]/[语音]）。
+    xuyu_engine::db::social_ops::conversation_touch(
         conn,
         &friend_id,
         "user",
-        &preview,
+        &content,
         "done",
         now,
         false,
-    );
+    )
+    .map_err(|e| format!("附件已保存，但会话摘要更新失败: {e}"))?;
     Ok(AttachmentSent { id })
 }
 
@@ -416,6 +434,14 @@ pub fn friend_pack_import(
     password: Option<String>,
     mode: String,
 ) -> Result<xuyu_engine::backup::ImportReport, String> {
+    if b64.len() > 700 * 1024 * 1024 {
+        return Err("数据包过大".to_string());
+    }
+    let import_mode = match mode.as_str() {
+        "merge" => xuyu_engine::backup::ImportMode::Merge,
+        "overwrite" => xuyu_engine::backup::ImportMode::Overwrite,
+        other => return Err(format!("不支持的导入模式：{other}")),
+    };
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(b64.trim())
         .map_err(|e| format!("数据包解码失败: {e}"))?;
@@ -426,11 +452,7 @@ pub fn friend_pack_import(
             &state.data_dir,
             &bytes,
             password.as_deref(),
-            if mode == "overwrite" {
-                xuyu_engine::backup::ImportMode::Overwrite
-            } else {
-                xuyu_engine::backup::ImportMode::Merge
-            },
+            import_mode,
             env!("CARGO_PKG_VERSION"),
         )
         .map_err(|e| e.to_string())?

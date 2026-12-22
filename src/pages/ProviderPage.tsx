@@ -421,7 +421,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
         {state === "loading" ? (
           <div className="skeleton-list" data-testid="p12-loading" aria-label="加载中">
             {[0, 1, 2].map((i) => (
-              <div className="skeleton-row" key={i} />
+              <div className="skeleton-row" key={`skeleton-${i}`} />
             ))}
           </div>
         ) : null}

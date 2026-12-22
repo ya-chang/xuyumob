@@ -124,29 +124,35 @@ pub fn provider_save(state: State<'_, AppState>, input: ProviderInput) -> Result
     ));
     xuyu_engine::providers::check_base_url(&base_url, input.allow_private_http.unwrap_or(false))
         .map_err(|e| format!("{}（{}）", e.kind().message(), e.detail()))?;
-    if input.name.trim().is_empty() {
-        return Err("服务商名称不能为空".to_string());
+    if input.name.trim().is_empty() || input.name.chars().count() > 80 {
+        return Err("服务商名称须为 1-80 字".to_string());
+    }
+    if input.model.as_deref().map(|m| m.chars().count()).unwrap_or(0) > 256 {
+        return Err("模型名过长".to_string());
+    }
+    if let Some(cw) = input.context_window {
+        if cw <= 0 || cw > 100_000_000 {
+            return Err("上下文窗口须为正数".to_string());
+        }
+    }
+    if input.api_key.as_deref().map(|k| k.len()).unwrap_or(0) > 8192 {
+        return Err("API Key 过长".to_string());
     }
     let now = now_ms();
     let id = input.id.clone().filter(|s| !s.is_empty()).unwrap_or_else(new_id);
-
-    // Key 写入 / 清除（明文不落 DB、不写日志）
-    if let Some(key) = &input.api_key {
-        let backend = keystore_bridge::backend()?;
-        let kref = key_ref_for(&id);
-        if key.is_empty() {
-            backend.delete(&kref).map_err(|e| e.to_string())?;
-        } else {
-            validate_key_ref(&kref).map_err(|e| e.to_string())?;
-            backend.put(&kref, key).map_err(|e| e.to_string())?;
-        }
+    // id 进 key_ref（provider:{id}）：字符白名单与长度校验，防非法 ref 落库。
+    if id.len() > 128
+        || !id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+    {
+        return Err("服务商 id 含非法字符".to_string());
     }
+    validate_key_ref(&key_ref_for(&id)).map_err(|e| e.to_string())?;
 
     let meta = serde_json::to_string(&ProviderMeta {
         allow_private_http: input.allow_private_http.unwrap_or(false),
         last_test: None,
     })
-    .unwrap_or_else(|_| "{}".into());
+    .map_err(|e| e.to_string())?;
 
     let db = crate::state::lock_recover(&state.db);
     let existing = get_provider(db.conn(), &id).map_err(|e| e.to_string())?;
@@ -171,13 +177,28 @@ pub fn provider_save(state: State<'_, AppState>, input: ProviderInput) -> Result
             meta_keep.last_test = parse_meta(&prev.meta).last_test;
         }
         let row = Provider {
-            meta: serde_json::to_string(&meta_keep).unwrap_or_else(|_| "{}".into()),
+            meta: serde_json::to_string(&meta_keep).map_err(|e| e.to_string())?,
             ..row
         };
         update_provider(db.conn(), &row).map_err(|e| e.to_string())?;
     } else {
         insert_provider(db.conn(), &row).map_err(|e| e.to_string())?;
     }
+    drop(db);
+    // 先落 DB 再写 Key：旧顺序 DB 失败会留下已变更/孤儿 Key；
+    // 现在 Key 写失败明确报错（服务商已保存、Key 未保存），不静默。
+    if let Some(key) = &input.api_key {
+        let backend = keystore_bridge::backend()
+            .map_err(|e| format!("服务商已保存，但密钥保管不可用：{e}"))?;
+        let kref = key_ref_for(&id);
+        let key_result = if key.is_empty() {
+            backend.delete(&kref).map(|_| ())
+        } else {
+            backend.put(&kref, key)
+        };
+        key_result.map_err(|e| format!("服务商已保存，但 API Key 保存失败：{e}"))?;
+    }
+    let db = crate::state::lock_recover(&state.db);
     let saved = get_provider(db.conn(), &id)
         .map_err(|e| e.to_string())?
         .ok_or_else(|| "保存后读取失败".to_string())?;
@@ -202,9 +223,12 @@ pub fn provider_delete(state: State<'_, AppState>, id: String) -> Result<(), Str
     if n == 0 {
         return Err("服务商不存在或已删除".to_string());
     }
-    if let Ok(backend) = keystore_bridge::backend() {
-        let _ = backend.delete(&key_ref_for(&id));
-    }
+    // Key 删除失败必须明示（旧实现静默吞，Key 残留保管库却报删除成功）。
+    let backend = keystore_bridge::backend()
+        .map_err(|e| format!("服务商已删除，但密钥保管不可用，Key 可能残留：{e}"))?;
+    backend
+        .delete(&key_ref_for(&id))
+        .map_err(|e| format!("服务商已删除，但 API Key 清除失败：{e}"))?;
     state.log("INFO", &format!("provider delete id={id}"));
     Ok(())
 }
@@ -318,7 +342,7 @@ pub async fn provider_test(state: State<'_, AppState>, id: String) -> Result<Tes
             model_count: result.models.len(),
         });
         let row = Provider {
-            meta: serde_json::to_string(&meta).unwrap_or_else(|_| "{}".into()),
+            meta: serde_json::to_string(&meta).map_err(|e| e.to_string())?,
             updated_at: now,
             ..p
         };
@@ -467,6 +491,21 @@ pub fn friend_bind_model(
         }
     };
     let db = crate::state::lock_recover(&state.db);
+    if let Some(raw) = binding_json.as_deref() {
+        if let Some(binding) = xuyu_engine::db::ops::parse_model_binding(Some(raw)) {
+            let exists = get_provider(db.conn(), &binding.provider_id)
+                .map_err(|e| e.to_string())?
+                .is_some();
+            if !exists {
+                return Err("绑定的服务商不存在".to_string());
+            }
+            if let Some(cw) = binding.context_window {
+                if cw <= 0 {
+                    return Err("上下文窗口须为正数".to_string());
+                }
+            }
+        }
+    }
     let n = set_friend_model_binding(db.conn(), &friend_id, normalized.as_deref(), now_ms())
         .map_err(|e| e.to_string())?;
     if n == 0 {
@@ -486,12 +525,26 @@ pub fn friends_unbound(state: State<'_, AppState>) -> Result<Vec<FriendHit>, Str
 
 #[tauri::command]
 pub fn setting_get(state: State<'_, AppState>, key: String) -> Result<Option<String>, String> {
+    if key.is_empty() || key.len() > 200 {
+        return Err("设置键非法".to_string());
+    }
     let db = crate::state::lock_recover(&state.db);
     xuyu_engine::db::ops::get_setting(db.conn(), &key).map_err(|e| e.to_string())
 }
 
 #[tauri::command]
 pub fn setting_set(state: State<'_, AppState>, key: String, value: String) -> Result<(), String> {
+    if key.is_empty() || key.len() > 200 {
+        return Err("设置键非法".to_string());
+    }
+    if value.len() > 4 * 1024 * 1024 {
+        return Err("设置值过大".to_string());
+    }
+    if key.starts_with("plugin.scope.")
+        && !xuyu_engine::plugin::valid_plugin_scope(&value)
+    {
+        return Err("插件范围格式非法".to_string());
+    }
     let db = crate::state::lock_recover(&state.db);
     set_setting(db.conn(), &key, &value, now_ms()).map_err(|e| e.to_string())
 }

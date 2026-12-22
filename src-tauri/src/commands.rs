@@ -57,6 +57,19 @@ pub fn system_set_appearance(dark: bool) -> Result<(), String> {
     crate::system_ui_bridge::set_appearance(dark)
 }
 
+fn theme_bg_key(friend_id: Option<String>) -> Result<String, String> {
+    let key = friend_id
+        .map(|k| k.trim().to_string())
+        .filter(|k| !k.is_empty())
+        .unwrap_or_else(|| "global".to_string());
+    if key.len() > 128
+        || !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err("背景图归属标识非法".to_string());
+    }
+    Ok(key)
+}
+
 /// M4 审计④ P10：聊天背景落文件存储（localStorage data URL 会静默失败）。
 /// 写入 data_dir/chat-bg/<key>.img（临时文件+rename 原子写），返回绝对路径。
 #[tauri::command]
@@ -76,10 +89,15 @@ pub fn theme_bg_save(
     if bytes.is_empty() {
         return Err("背景图内容为空".to_string());
     }
-    let key = friend_id.unwrap_or_else(|| "global".to_string());
-    if !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-        return Err("背景图归属标识非法".to_string());
+    // 内容魔数校验：只收 JPEG/PNG/WebP/GIF（扩展名 .img 不代表是图片）。
+    let is_image = bytes.starts_with(&[0xFF, 0xD8, 0xFF])
+        || bytes.starts_with(&[0x89, b'P', b'N', b'G'])
+        || bytes.starts_with(b"GIF8")
+        || (bytes.len() > 12 && &bytes[0..4] == b"RIFF" && &bytes[8..12] == b"WEBP");
+    if !is_image {
+        return Err("背景图格式不支持（仅 JPG/PNG/WebP/GIF）".to_string());
     }
+    let key = theme_bg_key(friend_id)?;
     let dir = state.data_dir.join("chat-bg");
     std::fs::create_dir_all(&dir).map_err(|e| format!("背景目录创建失败: {e}"))?;
     let path = dir.join(format!("{key}.img"));
@@ -92,10 +110,7 @@ pub fn theme_bg_save(
 /// 删除聊天背景文件（清空背景）。
 #[tauri::command]
 pub fn theme_bg_remove(state: State<'_, AppState>, friend_id: Option<String>) -> Result<(), String> {
-    let key = friend_id.unwrap_or_else(|| "global".to_string());
-    if !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-        return Err("背景图归属标识非法".to_string());
-    }
+    let key = theme_bg_key(friend_id)?;
     let path = state.data_dir.join("chat-bg").join(format!("{key}.img"));
     let _ = std::fs::remove_file(path);
     Ok(())
@@ -109,10 +124,7 @@ pub fn theme_bg_load(
     friend_id: Option<String>,
 ) -> Result<Option<String>, String> {
     use base64::Engine;
-    let key = friend_id.unwrap_or_else(|| "global".to_string());
-    if !key.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-        return Err("背景图归属标识非法".to_string());
-    }
+    let key = theme_bg_key(friend_id)?;
     let path = state.data_dir.join("chat-bg").join(format!("{key}.img"));
     let bytes = match std::fs::read(&path) {
         Ok(b) => b,
@@ -198,6 +210,7 @@ pub fn keystore_store(
 /// Keystore 取：只返回是否存在与掩码，明文永不离开 Rust 层。
 #[tauri::command]
 pub fn keystore_get(key_ref: String) -> Result<SecretStatus, String> {
+    validate_key_ref(&key_ref).map_err(|e| e.to_string())?;
     let backend = keystore_bridge::backend()?;
     status_of(backend.as_ref(), &key_ref).map_err(|e| e.to_string())
 }
@@ -233,6 +246,7 @@ pub fn log_line(state: State<'_, AppState>, level: String, message: String) -> R
         "ERROR" => "ERROR",
         _ => "INFO",
     };
+    let message: String = message.chars().take(8192).collect();
     append_log(Path::new(&state.log_dir), level, &message).map_err(|e| e.to_string())
 }
 

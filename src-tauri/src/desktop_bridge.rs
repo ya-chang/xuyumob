@@ -20,6 +20,7 @@ pub struct DesktopExportResult {
 /// 桌面数据包预览：内容构成 + 丢字段清单（apiKey 等）。
 #[tauri::command]
 pub fn desktop_preview(b64: String) -> Result<DesktopPreviewView, String> {
+    if b64.len() > 700 * 1024 * 1024 { return Err("桌面数据包过大".to_string()); }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(b64.trim())
         .map_err(|e| format!("桌面数据包解码失败: {e}"))?;
@@ -86,10 +87,11 @@ pub fn desktop_import(state: State<'_, AppState>, b64: String, mode: String) -> 
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(b64.trim())
         .map_err(|e| format!("桌面数据包解码失败: {e}"))?;
-    let import_mode = if mode == "overwrite" {
-        xuyu_engine::backup::ImportMode::Overwrite
-    } else {
-        xuyu_engine::backup::ImportMode::Merge
+    if b64.len() > 700 * 1024 * 1024 { return Err("桌面数据包过大".to_string()); }
+    let import_mode = match mode.as_str() {
+        "merge" => xuyu_engine::backup::ImportMode::Merge,
+        "overwrite" => xuyu_engine::backup::ImportMode::Overwrite,
+        other => return Err(format!("不支持的导入模式：{other}")),
     };
     let db = crate::state::lock_recover(&state.db);
     let report = desktop::import_desktop(

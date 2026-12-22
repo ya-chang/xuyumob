@@ -175,21 +175,43 @@ pub fn check_base_url(base_url: &str, allow_private_http: bool) -> Result<(), Pr
 /// `https://x/models` 302 到 `https://www.x/v1/models`，旧「仅同 host」会停在
 /// 3xx 被误报连接异常。
 pub fn same_host_redirect_policy(first_url: &str) -> reqwest::redirect::Policy {
-    let host = url::Url::parse(first_url)
-        .ok()
+    let parsed = url::Url::parse(first_url).ok();
+    let host = parsed
+        .as_ref()
         .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
         .unwrap_or_default();
+    let first_https = parsed.map(|u| u.scheme() == "https").unwrap_or(true);
     reqwest::redirect::Policy::custom(move |attempt| {
         let url = attempt.url();
         let target_host = url.host_str().unwrap_or("");
         let same_host = target_host.eq_ignore_ascii_case(&host);
         let https_public = url.scheme() == "https" && !is_private_host(target_host);
-        if https_public || same_host {
+        // 禁止 https→http 降级（同 host 也不行：reqwest 同 host 重定向保留
+        // Authorization，降级即 Key 明文上路）。首跳本就是私网 http 时同 host 放行。
+        let same_host_ok = same_host && (url.scheme() == "https" || !first_https);
+        if https_public || same_host_ok {
             attempt.follow()
         } else {
             attempt.stop()
         }
     })
+}
+
+/// 流式封顶读响应体：边读边累计，超限立即停。旧实现先 `bytes()/text()/json()`
+/// 整份进内存再查大小，无 Content-Length 的 chunked 大响应可耗尽内存。
+pub async fn read_body_capped(resp: reqwest::Response, max: usize) -> Result<Vec<u8>, String> {
+    if resp.content_length().map(|l| l as usize > max).unwrap_or(false) {
+        return Err("响应超出大小上限".to_string());
+    }
+    let mut resp = resp;
+    let mut buf: Vec<u8> = Vec::new();
+    while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
+        if buf.len() + chunk.len() > max {
+            return Err("响应超出大小上限".to_string());
+        }
+        buf.extend_from_slice(&chunk);
+    }
+    Ok(buf)
 }
 
 /// 用户没写协议时补齐：中转站地址常被粘成 `api.xxx.com/v1`。
@@ -393,7 +415,7 @@ async fn probe_models_inner(
         resp = Some(r);
         break;
     }
-    let resp = resp.expect("候选列表非空，循环必有响应或已返回错误");
+    let resp = resp.ok_or_else(|| api_err(ApiErrorKind::Address, "无可用候选地址"))?;
     let latency_ms = started.elapsed().as_millis() as u64;
     let status = resp.status();
     if status == reqwest::StatusCode::TOO_MANY_REQUESTS {
@@ -417,26 +439,9 @@ async fn probe_models_inner(
 
     // M5 修复轮 P1-29：响应限流——models 清单 4MB 封顶，防超大响应耗尽内存。
     const MAX_MODELS_BYTES: usize = 4 * 1024 * 1024;
-    if resp
-        .content_length()
-        .map(|l| l as usize > MAX_MODELS_BYTES)
-        .unwrap_or(false)
-    {
-        return Err(api_err(ApiErrorKind::Unknown, "模型清单响应超出大小上限"));
-    }
-    let raw = resp
-        .bytes()
+    let raw = read_body_capped(resp, MAX_MODELS_BYTES)
         .await
-        .map_err(|e| {
-            if e.is_timeout() {
-                api_err(ApiErrorKind::Timeout, "响应读取超时：服务商迟迟不返回完整响应")
-            } else {
-                api_err(classify_transport(&e), format!("响应读取失败：{e}"))
-            }
-        })?;
-    if raw.len() > MAX_MODELS_BYTES {
-        return Err(api_err(ApiErrorKind::Unknown, "模型清单响应超出大小上限"));
-    }
+        .map_err(|e| api_err(ApiErrorKind::Unknown, format!("响应读取失败：{e}")))?;
     let body: serde_json::Value = serde_json::from_slice(&raw)
         .map_err(|e| api_err(ApiErrorKind::Unknown, format!("响应解析失败：{e}")))?;
 
@@ -444,10 +449,10 @@ async fn probe_models_inner(
         .get("data")
         .and_then(|d| d.as_array())
         .ok_or_else(|| api_err(ApiErrorKind::Unknown, "响应格式异常：缺少 data 模型数组（非 OpenAI 兼容 /models 响应）"))?;
-    let mut models: Vec<ModelInfo> = Vec::with_capacity(list.len());
-    for item in list {
+    let mut models: Vec<ModelInfo> = Vec::with_capacity(list.len().min(10_000));
+    for item in list.iter().take(10_000) {
         let id = match item.get("id").and_then(|x| x.as_str()) {
-            Some(s) if !s.is_empty() => s.to_string(),
+            Some(s) if !s.is_empty() && s.len() <= 256 => s.to_string(),
             _ => continue,
         };
         models.push(ModelInfo {

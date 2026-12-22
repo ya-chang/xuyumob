@@ -222,9 +222,17 @@ fn parse_yaml_or_json<T: serde::de::DeserializeOwned>(name: &str, content: &str)
     }
 }
 
+fn safe_segment(id: &str) -> String {
+    let cleaned: String = id.chars().map(|c| {
+        if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }
+    }).collect();
+    if cleaned.is_empty() { "unknown".to_string() } else { cleaned }
+}
+
 /// 解析桌面数据包（zip：目录结构与桌面数据目录一致）。
 pub fn parse_desktop_zip(bytes: &[u8]) -> Result<DesktopBundle, EngineError> {
-    let entries = crate::plugin::read_zip_entries(bytes)?;
+    let entries =
+        crate::plugin::read_zip_entries_with_limits(bytes, &crate::plugin::BACKUP_ZIP_LIMITS)?;
     let mut bundle = DesktopBundle::default();
 
     let find_prefix = |prefix: &str| -> Vec<(String, Vec<u8>)> {
@@ -242,6 +250,7 @@ pub fn parse_desktop_zip(bytes: &[u8]) -> Result<DesktopBundle, EngineError> {
         }
         let content = String::from_utf8_lossy(&data);
         let Ok(mut cfg) = parse_yaml_or_json::<CharacterConfig>(&name, &content) else {
+            bundle.dropped.others.push(format!("角色配置解析失败已跳过：{name}"));
             continue;
         };
         if cfg.id.is_empty() {
@@ -264,8 +273,9 @@ pub fn parse_desktop_zip(bytes: &[u8]) -> Result<DesktopBundle, EngineError> {
         let Some(stem) = name.strip_prefix("messages/") else { continue };
         let Some(stem) = stem.strip_suffix(".json") else { continue };
         let content = String::from_utf8_lossy(&data);
-        if let Ok(list) = serde_json::from_str::<Vec<RawMessage>>(&content) {
-            bundle.messages.insert(stem.to_string(), list);
+        match serde_json::from_str::<Vec<RawMessage>>(&content) {
+            Ok(list) => { bundle.messages.insert(stem.to_string(), list); }
+            Err(_) => bundle.dropped.others.push(format!("消息文件解析失败已跳过：{name}")),
         }
     }
 
@@ -299,8 +309,9 @@ pub fn parse_desktop_zip(bytes: &[u8]) -> Result<DesktopBundle, EngineError> {
 
     // moments.json（images=dataUrl[]，导入时落盘换文件引用）
     if let Some((_, data)) = entries.iter().find(|(n, _)| n.ends_with("moments.json") || n == &"moments.json".to_string()) {
-        if let Ok(list) = serde_json::from_str::<Vec<MomentEntry>>(&String::from_utf8_lossy(data)) {
-            bundle.moments = list;
+        match serde_json::from_str::<Vec<MomentEntry>>(&String::from_utf8_lossy(data)) {
+            Ok(list) => bundle.moments = list,
+            Err(_) => bundle.dropped.others.push("moments.json 解析失败，动态未导入".to_string()),
         }
     }
 
@@ -502,6 +513,10 @@ pub fn import_desktop(
         if matches!(mode, ImportMode::Overwrite) {
             // M5 修复轮 P0 新增：删序按外键依赖反序——先删被引用侧（引用 friends 的表），
             // 最后删 friends；旧实现先删 friends 违反外键（lorebook_triggers/moments 引用它）。
+            conn.execute("DELETE FROM moment_comments", []).map_err(|e| err(e.to_string()))?;
+            conn.execute("DELETE FROM moment_likes", []).map_err(|e| err(e.to_string()))?;
+            conn.execute("DELETE FROM prompt_packs WHERE scope = 'friend'", [])
+                .map_err(|e| err(e.to_string()))?;
             for table in [
                 "messages",
                 "conversations",
@@ -691,7 +706,10 @@ pub fn import_desktop(
                                 file_errors.push(format!("dtm-{}-{i}-{j}.img: 目录创建失败 {e}", m.id));
                                 continue;
                             }
-                            let fname = format!("dtm-{}-{i}-{j}.img", m.id);
+                            let safe_id: String = m.id.chars().map(|c| {
+                                if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }
+                            }).collect();
+                            let fname = format!("dtm-{safe_id}-{i}-{j}.img");
                             match std::fs::write(moments_dir.join(&fname), &raw) {
                                 Ok(()) => image_refs.push(fname),
                                 Err(e) => file_errors.push(format!("{fname}: 写入失败 {e}")),
@@ -833,11 +851,21 @@ pub fn export_desktop(
             id: id.clone(),
             name,
             avatar,
-            persona: persona
-                .get("persona")
-                .and_then(|v| v.as_str())
-                .unwrap_or("")
-                .to_string(),
+            persona: {
+                let text = persona.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                if !text.trim().is_empty() {
+                    text.to_string()
+                } else if let Some(fields) = persona.get("fields").and_then(|v| v.as_object()) {
+                    ["personality", "background", "speaking", "relation", "bottomLine"]
+                        .iter()
+                        .filter_map(|k| fields.get(*k).and_then(|v| v.as_str()))
+                        .filter(|t| !t.trim().is_empty())
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                } else {
+                    persona.get("persona").and_then(|v| v.as_str()).unwrap_or("").to_string()
+                }
+            },
             traits: serde_json::from_value(tags).unwrap_or_default(),
             prompt_packs: persona
                 .get("promptPacks")
@@ -847,7 +875,10 @@ pub fn export_desktop(
                 .get("catchphrase")
                 .and_then(|v| v.as_str())
                 .map(|s| s.to_string()),
-            provider: binding.get("provider").and_then(|v| v.as_str()).unwrap_or("").to_string(),
+            provider: binding.get("providerId")
+                .or_else(|| binding.get("provider_id"))
+                .or_else(|| binding.get("provider"))
+                .and_then(|v| v.as_str()).unwrap_or("").to_string(),
             model: binding.get("model").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             api_key: None, // Key 永不出包
             base_url: persona.get("baseUrl").and_then(|v| v.as_str()).map(|s| s.to_string()),
@@ -872,7 +903,7 @@ pub fn export_desktop(
         };
         // JSON 是 YAML 子集：用 JSON 序列化写 config.yaml，桌面 serde_yaml 可直接读
         let yaml = serde_json::to_vec_pretty(&cfg).map_err(|e| err(e.to_string()))?;
-        files.push((format!("characters/{id}/config.yaml"), yaml));
+        files.push((format!("characters/{}/config.yaml", safe_segment(&id)), yaml));
     }
 
     // messages → messages/<id>.json（RawMessage[]）
@@ -913,14 +944,14 @@ pub fn export_desktop(
         }
         if !raws.is_empty() {
             let data = serde_json::to_vec(&raws).map_err(|e| err(e.to_string()))?;
-            files.push((format!("messages/{friend_id}.json"), data));
+            files.push((format!("messages/{}.json", safe_segment(friend_id)), data));
         }
     }
 
     // memories → memory/<id>/session.json（{sum: [], mem: [Entry…]}，NMAFC 全字段）
     for friend_id in &friend_ids {
         let mut stmt = conn
-            .prepare("SELECT layer, weight, importance, last_turn, last_used, source_message_ids, category, use_count, content, meta, created_at FROM memories WHERE friend_id = ?1")
+            .prepare("SELECT layer, weight, importance, last_turn, last_used, source_message_ids, category, use_count, content, meta, created_at FROM memories WHERE friend_id = ?1 AND deleted_at IS NULL")
             .map_err(|e| err(e.to_string()))?;
         let rows = stmt
             .query_map([friend_id], |r| {
@@ -978,13 +1009,13 @@ pub fn export_desktop(
         if !entries.is_empty() {
             let payload = json!({ "sum": [], "mem": entries });
             let data = serde_json::to_vec(&payload).map_err(|e| err(e.to_string()))?;
-            files.push((format!("memory/{friend_id}/session.json"), data));
+            files.push((format!("memory/{}/session.json", safe_segment(friend_id)), data));
         }
     }
 
     // moments → moments.json（dataUrl 由移动文件回填）
     let mut stmt = conn
-        .prepare("SELECT id, friend_id, content, images, created_at FROM moments WHERE deleted_at IS NULL ORDER BY created_at")
+        .prepare("SELECT m.id, m.friend_id, m.content, m.images, m.created_at, f.name FROM moments m LEFT JOIN friends f ON f.id = m.friend_id WHERE m.deleted_at IS NULL ORDER BY m.created_at")
         .map_err(|e| err(e.to_string()))?;
     let rows = stmt
         .query_map([], |r| {
@@ -994,12 +1025,13 @@ pub fn export_desktop(
                 r.get::<_, String>(2)?,
                 r.get::<_, String>(3)?,
                 r.get::<_, i64>(4)?,
+                r.get::<_, Option<String>>(5)?.unwrap_or_default(),
             ))
         })
         .map_err(|e| err(e.to_string()))?;
     let mut moments: Vec<MomentEntry> = Vec::new();
     for row in rows {
-        let (id, friend_id, content, images_json, created_at) = row.map_err(|e| err(e.to_string()))?;
+        let (id, _friend_id, content, images_json, created_at, author_name) = row.map_err(|e| err(e.to_string()))?;
         let refs: Vec<String> = serde_json::from_str(&images_json).unwrap_or_default();
         let mut images: Vec<String> = Vec::new();
         for name in &refs {
@@ -1022,13 +1054,6 @@ pub fn export_desktop(
                 }
             }
         }
-        let author_name = friend_id
-            .as_deref()
-            .map(|fid| {
-                conn.query_row("SELECT name FROM friends WHERE id = ?1", [fid], |r| r.get::<_, String>(0))
-                    .unwrap_or_default()
-            })
-            .unwrap_or_default();
         moments.push(MomentEntry {
             id,
             author_name,
@@ -1091,7 +1116,7 @@ pub fn export_desktop(
         .into_bytes(),
     ));
 
-    Ok(backup::write_zip_deflated(&files))
+    backup::try_write_zip_deflated(&files)
 }
 
 #[cfg(test)]

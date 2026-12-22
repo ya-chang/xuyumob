@@ -13,6 +13,16 @@ fn uuid_v4() -> String {
 
 /// 定位（或创建）朋友的当前会话。
 pub fn ensure_conversation(conn: &Connection, friend_id: &str) -> Result<String> {
+    let friend: Option<String> = conn
+        .query_row(
+            "SELECT id FROM friends WHERE id = ?1 AND deleted_at IS NULL",
+            params![friend_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if friend.is_none() {
+        return Err(crate::error::EngineError::InvalidInput("朋友不存在".into()));
+    }
     let existing: Option<String> = conn
         .query_row(
             "SELECT id FROM conversations WHERE friend_id = ?1 AND deleted_at IS NULL

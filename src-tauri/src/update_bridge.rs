@@ -63,9 +63,31 @@ pub async fn update_download(
     })
 }
 
+/// Rust 层强制：APK 必须位于 data_dir/updates/ 且扩展名 .apk
+/// （旧实现只靠注释与 Kotlin 侧，桥层可传任意路径进安装器）。
+fn validate_apk_path(state: &State<'_, AppState>, apk_path: &str) -> Result<String, String> {
+    let updates = state.data_dir.join("updates");
+    let canonical_dir = std::fs::canonicalize(&updates)
+        .map_err(|_| "更新目录不存在，请先下载更新包".to_string())?;
+    let canonical = std::fs::canonicalize(apk_path)
+        .map_err(|_| "更新包文件不存在".to_string())?;
+    if !canonical.starts_with(&canonical_dir) {
+        return Err("更新包路径非法（仅接受应用更新目录内的文件）".to_string());
+    }
+    if canonical.extension().map(|e| e != "apk").unwrap_or(true) {
+        return Err("更新包必须是 .apk 文件".to_string());
+    }
+    Ok(canonical.to_string_lossy().to_string())
+}
+
 /// 安装前签名校验（Kotlin：APK 证书指纹 vs 当前包证书指纹，不一致拒绝）。
 #[tauri::command]
-pub fn update_verify_signature(app: AppHandle<Wry>, apk_path: String) -> Result<serde_json::Value, String> {
+pub fn update_verify_signature(
+    app: AppHandle<Wry>,
+    state: State<'_, AppState>,
+    apk_path: String,
+) -> Result<serde_json::Value, String> {
+    let apk_path = validate_apk_path(&state, &apk_path)?;
     let plugins = app
         .try_state::<UpdatePluginHandle>()
         .ok_or_else(|| "更新插件未初始化".to_string())?;
@@ -78,7 +100,12 @@ pub fn update_verify_signature(app: AppHandle<Wry>, apk_path: String) -> Result<
 
 /// FileProvider 真安装（系统安装器；仅接受应用私有目录 updates/ 下的 APK）。
 #[tauri::command]
-pub fn update_install(app: AppHandle<Wry>, apk_path: String) -> Result<serde_json::Value, String> {
+pub fn update_install(
+    app: AppHandle<Wry>,
+    state: State<'_, AppState>,
+    apk_path: String,
+) -> Result<serde_json::Value, String> {
+    let apk_path = validate_apk_path(&state, &apk_path)?;
     let plugins = app
         .try_state::<UpdatePluginHandle>()
         .ok_or_else(|| "更新插件未初始化".to_string())?;

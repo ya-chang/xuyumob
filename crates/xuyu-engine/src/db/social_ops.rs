@@ -12,6 +12,22 @@ fn uuid_v4() -> String {
     uuid::Uuid::new_v4().to_string()
 }
 
+/// 会话预览净化：附件 data URL 绝不进预览（旧实现把整张图片 base64 写进
+/// last_message_preview，会话列表每次回传 MB 级字符串）；正文截断 80 字。
+pub fn sanitize_preview(preview: &str) -> String {
+    let t = preview.trim();
+    if t.starts_with("data:image/") {
+        return "[图片]".to_string();
+    }
+    if t.starts_with("data:audio/") {
+        return "[语音]".to_string();
+    }
+    if t.starts_with("data:") {
+        return "[附件]".to_string();
+    }
+    t.chars().take(80).collect()
+}
+
 fn safe_parse_schedule(raw: &str) -> ScheduleJson {
     serde_json::from_str(raw).unwrap_or_default()
 }
@@ -96,11 +112,20 @@ pub fn conversation_overview_list(conn: &Connection) -> Result<Vec<ConversationO
             unread,
             draft,
             draft_quote,
-            last_preview,
+            // 历史行可能已存 data URL 预览：读侧同样净化。
+            last_preview: last_preview.as_deref().map(sanitize_preview),
             last_role,
             last_status,
             last_message_at: last_at,
-            model_bound: binding.is_some(),
+            model_bound: binding
+                .as_deref()
+                .and_then(|b| serde_json::from_str::<serde_json::Value>(b).ok())
+                .map(|v| {
+                    ["providerId", "provider_id", "provider"].iter().any(|k| {
+                        v.get(k).and_then(|x| x.as_str()).map(|x| !x.is_empty()).unwrap_or(false)
+                    })
+                })
+                .unwrap_or(false),
         });
     }
     Ok(out)
@@ -164,12 +189,13 @@ pub fn conversation_touch(
     inc_unread: bool,
 ) -> Result<()> {
     ensure_conversation_row(conn, friend_id)?;
+    let preview = sanitize_preview(preview);
     conn.execute(
         "UPDATE conversations
          SET last_message_at = ?2, last_message_preview = ?3, last_role = ?4, last_status = ?5,
              unread_count = CASE WHEN ?6 = 1 THEN unread_count + 1 ELSE unread_count END
          WHERE friend_id = ?1 AND deleted_at IS NULL",
-        params![friend_id, at, preview, role, status, inc_unread as i64],
+        params![friend_id, at, preview.as_str(), role, status, inc_unread as i64],
     )?;
     Ok(())
 }
@@ -177,6 +203,15 @@ pub fn conversation_touch(
 /// 清空聊天记录（P06 ···菜单）：只删消息记录；
 /// 会话的置顶/免打扰/草稿状态保留（审计⑫：清空不连带删会话状态）。
 pub fn conversation_clear(conn: &Connection, friend_id: &str) -> Result<usize> {
+    conn.execute("BEGIN IMMEDIATE", [])?;
+    let result = conversation_clear_inner(conn, friend_id);
+    match result {
+        Ok(v) => { conn.execute("COMMIT", [])?; Ok(v) }
+        Err(e) => { let _ = conn.execute("ROLLBACK", []); Err(e) }
+    }
+}
+
+fn conversation_clear_inner(conn: &Connection, friend_id: &str) -> Result<usize> {
     let now = now_ms();
     let n = conn.execute(
         "UPDATE messages SET deleted_at = ?2, updated_at = ?2
@@ -195,6 +230,15 @@ pub fn conversation_clear(conn: &Connection, friend_id: &str) -> Result<usize> {
 /// 删除会话（P01 长按删除）：删聊天记录与会话状态（含草稿/未读/置顶），
 /// 朋友与记忆保留，可从通讯录重新发起。
 pub fn conversation_delete(conn: &Connection, friend_id: &str) -> Result<usize> {
+    conn.execute("BEGIN IMMEDIATE", [])?;
+    let result = conversation_delete_inner(conn, friend_id);
+    match result {
+        Ok(v) => { conn.execute("COMMIT", [])?; Ok(v) }
+        Err(e) => { let _ = conn.execute("ROLLBACK", []); Err(e) }
+    }
+}
+
+fn conversation_delete_inner(conn: &Connection, friend_id: &str) -> Result<usize> {
     let now = now_ms();
     let n = conn.execute(
         "UPDATE messages SET deleted_at = ?2, updated_at = ?2
@@ -212,6 +256,16 @@ pub fn conversation_delete(conn: &Connection, friend_id: &str) -> Result<usize> 
 
 /// 确保会话行存在（置顶/免打扰/草稿可能先于第一条消息被设置）。
 fn ensure_conversation_row(conn: &Connection, friend_id: &str) -> Result<()> {
+    let friend: Option<String> = conn
+        .query_row(
+            "SELECT id FROM friends WHERE id = ?1 AND deleted_at IS NULL",
+            params![friend_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    if friend.is_none() {
+        return Err(crate::error::EngineError::InvalidInput("朋友不存在".into()));
+    }
     let existing: Option<String> = conn
         .query_row(
             "SELECT id FROM conversations WHERE friend_id = ?1 AND deleted_at IS NULL LIMIT 1",
@@ -269,14 +323,15 @@ pub fn search_all(conn: &Connection, query: &str, limit: u32) -> Result<SearchHi
         return Ok(hits);
     }
     let limit = limit.clamp(1, 50) as i64;
-    let pattern = format!("%{}%", q.replace('%', "").replace('_', ""));
+    let escaped = q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
+    let pattern = format!("%{escaped}%");
 
     // 朋友：名字/备注/签名 LIKE 兜底（FTS trigram 对 1-2 字查询退化）。
     {
         let mut stmt = conn.prepare(
             "SELECT id, name, avatar_path FROM friends
              WHERE deleted_at IS NULL
-               AND (name LIKE ?1 OR IFNULL(remark, '') LIKE ?1 OR IFNULL(signature, '') LIKE ?1)
+               AND (name LIKE ?1 ESCAPE char(92) OR IFNULL(remark, '') LIKE ?1 ESCAPE char(92) OR IFNULL(signature, '') LIKE ?1 ESCAPE char(92))
              ORDER BY name LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![pattern, limit], |row| {
@@ -300,13 +355,15 @@ pub fn search_all(conn: &Connection, query: &str, limit: u32) -> Result<SearchHi
     }
 
     // 聊天记录：FTS 先行，短查询/标点用 LIKE 兜底。
-    let mut message_ids: Vec<(String, String, i64)> = Vec::new();
+    type MsgHit = (String, String, i64, String, String, Option<String>);
+    let mut message_ids: Vec<MsgHit> = Vec::new();
     if q.chars().count() >= 3 {
         let fts_query = format!("\"{}\"", q.replace('"', ""));
-        let found: Vec<(String, String, i64)> = {
+        let found: Vec<MsgHit> = {
             let mut stmt = conn.prepare(
-                "SELECT m.id, m.content, m.created_at
+                "SELECT m.id, m.content, m.created_at, m.friend_id, fr.name, fr.avatar_path
                  FROM messages_fts f JOIN messages m ON m.rowid = f.rowid
+                 JOIN friends fr ON fr.id = m.friend_id AND fr.deleted_at IS NULL
                  WHERE messages_fts MATCH ?1 AND m.deleted_at IS NULL AND m.role != 'system'
                  ORDER BY m.created_at DESC LIMIT ?2",
             )?;
@@ -315,6 +372,9 @@ pub fn search_all(conn: &Connection, query: &str, limit: u32) -> Result<SearchHi
                     row.get::<_, String>(0)?,
                     row.get::<_, String>(1)?,
                     row.get::<_, i64>(2)?,
+                    row.get::<_, String>(3)?,
+                    row.get::<_, String>(4)?,
+                    row.get::<_, Option<String>>(5)?,
                 ))
             });
             let mut v = Vec::new();
@@ -329,15 +389,20 @@ pub fn search_all(conn: &Connection, query: &str, limit: u32) -> Result<SearchHi
     }
     if message_ids.is_empty() {
         let mut stmt = conn.prepare(
-            "SELECT id, content, created_at FROM messages
-             WHERE deleted_at IS NULL AND role != 'system' AND content LIKE ?1
-             ORDER BY created_at DESC LIMIT ?2",
+            "SELECT m.id, m.content, m.created_at, m.friend_id, fr.name, fr.avatar_path
+             FROM messages m JOIN friends fr ON fr.id = m.friend_id AND fr.deleted_at IS NULL
+             WHERE m.deleted_at IS NULL AND m.role != 'system'
+               AND m.content LIKE ?1 ESCAPE char(92)
+             ORDER BY m.created_at DESC LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![pattern, limit], |row| {
             Ok((
                 row.get::<_, String>(0)?,
                 row.get::<_, String>(1)?,
                 row.get::<_, i64>(2)?,
+                row.get::<_, String>(3)?,
+                row.get::<_, String>(4)?,
+                row.get::<_, Option<String>>(5)?,
             ))
         })?;
         for row in rows {
@@ -345,35 +410,25 @@ pub fn search_all(conn: &Connection, query: &str, limit: u32) -> Result<SearchHi
         }
     }
 
-    for (id, content, created_at) in message_ids {
-        // M3 审计⑨：命中结果带 friend_id（点击定位 P05 需要；此前硬编码空串是 bug）。
-        let friend_info: Option<(String, String, Option<String>)> = conn
-            .query_row(
-                "SELECT m.friend_id, f.name, f.avatar_path FROM messages m
-                 JOIN friends f ON f.id = m.friend_id
-                 WHERE m.id = ?1 AND f.deleted_at IS NULL",
-                params![id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-            )
-            .optional()?;
-        if let Some((fid, name, avatar)) = friend_info {
-            hits.messages.push(SearchHit {
-                friend_id: fid,
-                friend_name: name,
-                avatar,
-                message_id: Some(id),
-                snippet: snippet_of(&content, 60),
-                created_at: Some(created_at),
-            });
-        }
+    for (id, content, created_at, fid, name, avatar) in message_ids {
+        hits.messages.push(SearchHit {
+            friend_id: fid,
+            friend_name: name,
+            avatar,
+            message_id: Some(id),
+            snippet: snippet_of(&sanitize_preview(&content), 60),
+            created_at: Some(created_at),
+        });
     }
 
     // M9⑨：动态内容搜索（全部本地 LIKE；动态无 friend_id 归属时 friend_name=「我的动态」）。
     {
         let mut stmt = conn.prepare(
-            "SELECT id, author_type, friend_id, content, created_at FROM moments
-             WHERE deleted_at IS NULL AND content LIKE ?1
-             ORDER BY created_at DESC LIMIT ?2",
+            "SELECT m.id, m.author_type, m.friend_id, m.content, m.created_at, f.name, f.avatar_path
+             FROM moments m
+             LEFT JOIN friends f ON f.id = m.friend_id AND f.deleted_at IS NULL
+             WHERE m.deleted_at IS NULL AND m.content LIKE ?1 ESCAPE char(92)
+             ORDER BY m.created_at DESC LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![pattern, limit], |row| {
             Ok((
@@ -382,23 +437,18 @@ pub fn search_all(conn: &Connection, query: &str, limit: u32) -> Result<SearchHi
                 row.get::<_, Option<String>>(2)?,
                 row.get::<_, String>(3)?,
                 row.get::<_, i64>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<String>>(6)?,
             ))
         })?;
         for row in rows {
-            let (id, author_type, friend_id_col, content, created_at) = row?;
+            let (id, author_type, friend_id_col, content, created_at, fname, avatar) = row?;
             let (friend_id, friend_name, avatar) = if author_type == "friend" {
-                if let Some(fid) = friend_id_col {
-                    let info: Option<(String, String, Option<String>)> = conn
-                        .query_row(
-                            "SELECT id, name, avatar_path FROM friends WHERE id = ?1 AND deleted_at IS NULL",
-                            params![fid],
-                            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                        )
-                        .optional()?;
-                    info.unwrap_or((fid, "朋友".to_string(), None))
-                } else {
-                    (String::new(), "朋友".to_string(), None)
-                }
+                (
+                    friend_id_col.unwrap_or_default(),
+                    fname.unwrap_or_else(|| "朋友".to_string()),
+                    avatar,
+                )
             } else {
                 (String::new(), "我的动态".to_string(), None)
             };
@@ -478,7 +528,7 @@ pub fn insert_moment(conn: &Connection, m: &NewMoment<'_>) -> Result<()> {
             m.author_kind,
             m.author_friend_id,
             m.content,
-            serde_json::to_string(m.images).unwrap_or_else(|_| "[]".to_string()),
+            serde_json::to_string(m.images)?,
             m.location,
             visibility,
             now,
@@ -487,50 +537,62 @@ pub fn insert_moment(conn: &Connection, m: &NewMoment<'_>) -> Result<()> {
     Ok(())
 }
 
-const MOMENT_COLS: &str =
-    "id, author_type, friend_id, content, images, location, created_at, visibility";
-
-fn moment_author(
-    conn: &Connection,
-    author_kind: &str,
-    author_friend_id: Option<&str>,
-) -> Result<(String, Option<String>)> {
-    if author_kind == "friend" {
-        if let Some(fid) = author_friend_id {
-            let row: Option<(String, Option<String>, Option<String>)> = conn
-                .query_row(
-                    "SELECT name, remark, avatar_path FROM friends WHERE id = ?1 AND deleted_at IS NULL",
-                    params![fid],
-                    |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-                )
-                .optional()?;
-            if let Some((name, remark, avatar)) = row {
-                // 备注优先显示（与消息/通讯录/详情一致），空备注回退网名。
-                let display = remark.filter(|r| !r.trim().is_empty()).unwrap_or(name);
-                return Ok((display, avatar.filter(|a| !a.is_empty())));
-            }
-        }
-        return Ok(("我".to_string(), None));
-    }
-    // 我的动态：读 settings me.profile（与封面头/我的页/聊天自己头像同一数据源），
-    // 此前写死 ("我", None)，导致动态条目永远默认头像、不跟资料同步。
+fn me_author(conn: &Connection) -> (String, Option<String>) {
     if let Ok(Some(raw)) = crate::db::ops::get_setting(conn, "me.profile") {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
-            let name = v
-                .get("name")
-                .and_then(|n| n.as_str())
-                .filter(|n| !n.trim().is_empty())
-                .unwrap_or("我")
-                .to_string();
-            let avatar = v
-                .get("avatar")
-                .and_then(|a| a.as_str())
-                .filter(|a| !a.is_empty())
-                .map(|a| a.to_string());
-            return Ok((name, avatar));
+            let name = v.get("name").and_then(|n| n.as_str())
+                .filter(|n| !n.trim().is_empty()).unwrap_or("我").to_string();
+            let avatar = v.get("avatar").and_then(|a| a.as_str())
+                .filter(|a| !a.is_empty()).map(|a| a.to_string());
+            return (name, avatar);
         }
     }
-    Ok(("我".to_string(), None))
+    ("我".to_string(), None)
+}
+
+const MOMENT_JOIN_COLS: &str =
+    "m.id, m.author_type, m.friend_id, m.content, m.images, m.location, m.created_at, m.visibility, f.name, f.remark, f.avatar_path";
+
+type MomentJoinRow = (
+    String, String, Option<String>, String, String, Option<String>, i64, String,
+    Option<String>, Option<String>, Option<String>,
+);
+
+fn moment_row_from_join(row: MomentJoinRow, me: &(String, Option<String>)) -> MomentRow {
+    let (id, author_type, friend_id, content, images_json, location, created_at, visibility,
+         fname, remark, favatar) = row;
+    let (author_name, author_avatar) = if author_type == "friend" {
+        match fname {
+            Some(name) => (
+                remark.filter(|r| !r.trim().is_empty()).unwrap_or(name),
+                favatar.filter(|a| !a.is_empty()),
+            ),
+            // 朋友已删/缺失：显示「朋友」，旧实现假装作者是「我」。
+            None => ("朋友".to_string(), None),
+        }
+    } else {
+        me.clone()
+    };
+    MomentRow {
+        id,
+        author_kind: author_type,
+        author_friend_id: friend_id,
+        author_name,
+        author_avatar,
+        content,
+        images: serde_json::from_str(&images_json).unwrap_or_default(),
+        thumbs: Vec::new(),
+        location,
+        created_at,
+        visibility,
+    }
+}
+
+fn read_moment_join_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<MomentJoinRow> {
+    Ok((
+        row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?, row.get(5)?,
+        row.get(6)?, row.get(7)?, row.get(8)?, row.get(9)?, row.get(10)?,
+    ))
 }
 
 /// 动态列表（倒序分页）；author 过滤：None=全部（动态流）、Some("me")=我的、Some(friend_id)=她的。
@@ -543,88 +605,39 @@ pub fn list_moments(
     let limit = limit.clamp(1, 100) as i64;
     let author_kind = author.map(|a| if a == "me" { "me" } else { "friend" });
     let friend_id = author.filter(|a| *a != "me");
+    // 作者 JOIN 一次取齐 + me.profile 只读一次（旧实现逐行查，N+1）。
+    let me = me_author(conn);
     let mut stmt = conn.prepare(&format!(
-        "SELECT {MOMENT_COLS} FROM moments
-         WHERE deleted_at IS NULL
-           AND (?1 IS NULL OR author_type = ?1)
-           AND (?2 IS NULL OR friend_id = ?2)
-           AND (?3 IS NULL OR created_at < ?3)
-         ORDER BY created_at DESC, rowid DESC LIMIT ?4"
+        "SELECT {MOMENT_JOIN_COLS} FROM moments m
+         LEFT JOIN friends f ON f.id = m.friend_id AND f.deleted_at IS NULL
+         WHERE m.deleted_at IS NULL
+           AND (?1 IS NULL OR m.author_type = ?1)
+           AND (?2 IS NULL OR m.friend_id = ?2)
+           AND (?3 IS NULL OR m.created_at < ?3)
+         ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?4"
     ))?;
-    let rows = stmt.query_map(params![author_kind, friend_id, before_ms, limit], |row| {
-        Ok((
-            row.get::<_, String>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, Option<String>>(2)?,
-            row.get::<_, String>(3)?,
-            row.get::<_, String>(4)?,
-            row.get::<_, Option<String>>(5)?,
-            row.get::<_, i64>(6)?,
-            row.get::<_, String>(7)?,
-        ))
-    })?;
+    let rows = stmt.query_map(params![author_kind, friend_id, before_ms, limit], read_moment_join_row)?;
     let mut out = Vec::new();
     for row in rows {
-        let (id, author_type, friend_id, content, images_json, location, created_at, visibility) = row?;
-        let (author_name, author_avatar) =
-            moment_author(conn, &author_type, friend_id.as_deref())
-                .unwrap_or_else(|_| ("我".to_string(), None));
-        out.push(MomentRow {
-            id,
-            author_kind: author_type,
-            author_friend_id: friend_id,
-            author_name,
-            author_avatar,
-            content,
-            images: serde_json::from_str(&images_json).unwrap_or_default(),
-            thumbs: Vec::new(),
-            location,
-            created_at,
-            visibility,
-        });
+        out.push(moment_row_from_join(row?, &me));
     }
     Ok(out)
 }
 
 pub fn get_moment(conn: &Connection, id: &str) -> Result<Option<MomentRow>> {
+    let me = me_author(conn);
     let row = conn
         .query_row(
-            &format!("SELECT {MOMENT_COLS} FROM moments WHERE id = ?1 AND deleted_at IS NULL"),
+            &format!(
+                "SELECT {MOMENT_JOIN_COLS} FROM moments m
+                 LEFT JOIN friends f ON f.id = m.friend_id AND f.deleted_at IS NULL
+                 WHERE m.id = ?1 AND m.deleted_at IS NULL"
+            ),
             params![id],
-            |row| {
-                Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, Option<String>>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
-                    row.get::<_, Option<String>>(5)?,
-                    row.get::<_, i64>(6)?,
-                    row.get::<_, String>(7)?,
-                ))
-            },
+            read_moment_join_row,
         )
         .optional()?;
-    if let Some((id, author_type, friend_id, content, images_json, location, created_at, visibility)) = row
-    {
-        let (author_name, author_avatar) =
-            moment_author(conn, &author_type, friend_id.as_deref())
-                .unwrap_or_else(|_| ("我".to_string(), None));
-        return Ok(Some(MomentRow {
-            id,
-            author_kind: author_type,
-            author_friend_id: friend_id,
-            author_name,
-            author_avatar,
-            content,
-            images: serde_json::from_str(&images_json).unwrap_or_default(),
-            thumbs: Vec::new(),
-            location,
-            created_at,
-            visibility,
-        }));
-    }
-    Ok(None)
+    Ok(row.map(|r| moment_row_from_join(r, &me)))
 }
 
 pub fn delete_moment(conn: &Connection, id: &str) -> Result<bool> {

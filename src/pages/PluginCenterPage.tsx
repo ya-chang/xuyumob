@@ -17,7 +17,7 @@ import {
 import { goBack, type TabKey } from "../lib/router";
 import { applyTheme, loadTheme, saveTheme } from "../lib/theme";
 import { hideBrokenImg } from "../lib/img-fallback";
-import { PluginSlot, effectivePluginScope, loadPluginPrefs, setPluginScopeOverride } from "../components/PluginSlot";
+import { PluginSlot, effectivePluginScope, loadPluginPrefs, setPluginScopeOverride, setSlotMarks, slotMarksOn } from "../components/PluginSlot";
 import { displayName } from "../lib/display";
 import type { FriendListItem } from "../lib/api";
 
@@ -47,15 +47,21 @@ interface MarketItem {
   sha256: string;
 }
 
-type Tab = "all" | "theme" | "prompt" | "emoji" | "installed";
-
-const TABS: Array<[Tab, string]> = [
-  ["all", "全部"],
-  ["theme", "主题"],
-  ["prompt", "提示词"],
-  ["emoji", "表情"],
-  ["installed", "已安装"],
+/** 定版分类（06 Demo P11）：市场/已安装分段 + 全部/聊天/外观/语音/高级 chips。
+ *  后端 kind 只有 theme/prompt/emoji，分类按 kind + 名称/描述关键词归类：
+ *  外观=theme；语音=语音/音色/朗读；高级=世界书/高级/编辑器；其余 prompt/emoji=聊天。 */
+type Seg = "market" | "installed";
+type Cat = "all" | "chat" | "appearance" | "voice" | "advanced";
+const CATS: Array<[Cat, string]> = [
+  ["all", "全部"], ["chat", "聊天"], ["appearance", "外观"], ["voice", "语音"], ["advanced", "高级"],
 ];
+export function pluginCategory(kind: string, name: string, description = ""): Exclude<Cat, "all"> {
+  const text = `${name} ${description}`;
+  if (/语音|音色|朗读|voice/i.test(text)) return "voice";
+  if (/世界书|高级|编辑器/.test(text)) return "advanced";
+  if (kind === "theme") return "appearance";
+  return "chat";
+}
 
 const KIND_LABEL: Record<string, string> = {
   theme: "主题",
@@ -162,7 +168,9 @@ async function syncThemePack(id: string, enabled: boolean): Promise<void> {
 }
 
 export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElement {
-  const [tab, setTab] = useState<Tab>("all");
+  const [seg, setSeg] = useState<Seg>("market");
+  const [cat, setCat] = useState<Cat>("all");
+  const [marks, setMarks] = useState<boolean>(slotMarksOn);
   const [search, setSearch] = useState("");
   const [market, setMarket] = useState<MarketItem[]>([]);
   const [marketAt, setMarketAt] = useState<number | null>(null);
@@ -242,14 +250,14 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
     void refreshInstalled();
     void loadMarket();
     void refreshOwnPacks();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 挂载时拉取一次市场/已安装/自建包，刷新走显式调用
   }, []);
 
   const installedIds = useMemo(() => new Set(installed.map((p) => p.id)), [installed]);
 
   const visibleMarket = useMemo(() => {
     let list = market;
-    if (tab !== "all" && tab !== "installed") list = list.filter((m) => m.kind === tab);
+    if (cat !== "all") list = list.filter((m) => pluginCategory(m.kind, m.name, m.description) === cat);
     const q = search.trim().toLowerCase();
     if (q) {
       list = list.filter(
@@ -260,15 +268,15 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
       );
     }
     return list;
-  }, [market, tab, search]);
+  }, [market, cat, search]);
 
   const visibleInstalled = useMemo(() => {
     let list = installed;
-    if (tab !== "installed" && tab !== "all") list = list.filter((p) => p.kind === tab);
+    if (cat !== "all") list = list.filter((p) => pluginCategory(p.kind, p.name, p.description) === cat);
     const q = search.trim().toLowerCase();
     if (q) list = list.filter((p) => p.name.toLowerCase().includes(q));
     return list;
-  }, [installed, tab, search]);
+  }, [installed, cat, search]);
 
   const doInstall = async (item: MarketItem) => {
     setBusy(item.id);
@@ -418,17 +426,23 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
           />
         </div>
 
-        <div className="segmented segmented--scroll" data-testid="p11-tabs">
-          {TABS.map(([v, label]) => (
-            <button
-              key={v}
-              type="button"
-              className={`segmented__item ${tab === v ? "is-active" : ""}`}
-              aria-pressed={tab === v}
-              onClick={() => setTab(v)}
-            >
-              {label}
-            </button>
+        <div className="segmented" data-testid="p11-seg">
+          {([["market", "市场"], ["installed", "已安装"]] as const).map(([v, label]) => (
+            <button key={v} type="button" className={`segmented__item ${seg === v ? "is-active" : ""}`}
+              aria-pressed={seg === v} data-testid={`p11-seg-${v}`} onClick={() => setSeg(v)}>{label}</button>
+          ))}
+        </div>
+        <div className="detail-actions detail-actions--switches">
+          <label className="switch-row" data-testid="p11-slot-marks">
+            <span>显示扩展位标注<small>核对用：虚线占位 + slot 名；关掉即生产样子（空槽不占位）</small></span>
+            <input type="checkbox" checked={marks} aria-label="显示扩展位标注"
+              onChange={(e) => { setMarks(e.target.checked); setSlotMarks(e.target.checked); }} />
+          </label>
+        </div>
+        <div className="segmented segmented--scroll" data-testid="p11-cats">
+          {CATS.map(([v, label]) => (
+            <button key={v} type="button" className={`segmented__item ${cat === v ? "is-active" : ""}`}
+              aria-pressed={cat === v} data-testid={`p11-cat-${v}`} onClick={() => setCat(v)}>{label}</button>
           ))}
         </div>
 
@@ -442,10 +456,10 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
         </div>
 
         {/* 插件宿主：主题市场 / 提示词包市场槽（按当前分类呈现，全部页两者都放） */}
-        {tab === "theme" || tab === "all" ? <PluginSlot id="market.theme-packs" /> : null}
-        {tab === "prompt" || tab === "all" ? <PluginSlot id="market.prompt-packs" /> : null}
+        {seg === "market" && (cat === "all" || cat === "appearance") ? <PluginSlot id="market.theme-packs" /> : null}
+        {seg === "market" && (cat === "all" || cat === "chat") ? <PluginSlot id="market.prompt-packs" /> : null}
 
-        {tab === "prompt" || tab === "all" ? (
+        {seg === "market" && (cat === "all" || cat === "chat") ? (
           <>
             <h3 className="section-title section-title--row">
               <span>我的提示词包</span>
@@ -506,18 +520,17 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
           </div>
         ) : null}
 
-        {tab === "installed" && visibleInstalled.length === 0 ? (
+        {seg === "installed" && visibleInstalled.length === 0 ? (
           <div className="empty-block" data-testid="p11-installed-empty">
-            <p>{installed.length === 0 ? "还没有已安装的插件。去「全部」看看官方市场，或本地导入插件包。" : "没有匹配的已安装插件。"}</p>
-            <button type="button" className="ghost-button" onClick={() => setTab("all")}>
+            <p>{installed.length === 0 ? "还没有已安装的插件。去「市场」看看官方市场，或本地导入插件包。" : "没有匹配的已安装插件。"}</p>
+            <button type="button" className="ghost-button" onClick={() => setSeg("market")}>
               去看市场
             </button>
           </div>
         ) : null}
-        {tab === "installed" || tab === "all" ? (
+        {seg === "installed" ? (
           visibleInstalled.length > 0 ? (
             <>
-              {tab === "all" ? (
                 <h3 className="section-title section-title--row">
                   <span>已安装</span>
                   <button
@@ -530,7 +543,6 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                     {busy === "update-all" ? "更新中…" : "一键更新全部"}
                   </button>
                 </h3>
-              ) : null}
               <div className="entry-list" data-testid="p11-installed-list">
                 {visibleInstalled.map((p) => {
                   const remote = market.find((m) => m.id === p.id);
@@ -624,7 +636,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
           ) : null
         ) : null}
 
-        {tab !== "installed" ? (
+        {seg === "market" ? (
           <>
             <h3 className="section-title section-title--row">
               <span>官方市场</span>

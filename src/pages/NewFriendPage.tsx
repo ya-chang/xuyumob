@@ -156,9 +156,11 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
     }
   };
 
-  // 审计⑨：「导入角色卡」入口直达导入面板（与「新建朋友」路由区分）。
+  // 新建抽屉四项直达对应分段：空白新建 / 从模板 / 导入（导入顺带打开选文件）。
   useEffect(() => {
-    if (takeFriendPageTab() === "import") { setSeg("import"); fileInput.current?.click(); return; }
+    const tab = takeFriendPageTab();
+    if (tab === "blank" || tab === "template") { setSeg(tab); return; }
+    if (tab === "import") { setSeg("import"); fileInput.current?.click(); return; }
     try {
       if (localStorage.getItem("xuyu.friendPage.scan") === "1") {
         localStorage.removeItem("xuyu.friendPage.scan");
@@ -166,7 +168,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
         void startScan();
       }
     } catch { /* 忽略 */ }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 挂载时消费一次导航提示/扫码标记，startScan 为当次闭包
   }, []);
 
   const pickFile = async (file: File) => {
@@ -393,7 +395,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
                   <summary>查看条目</summary>
                   <ul className="preview-list">
                     {preview.card.worldbook.map((w, i) => (
-                      <li key={i}>
+                      <li key={`wb-${i}-${w.title}-${w.keywords.join(",")}`}>
                         {w.title || "（未命名条目）"}
                         {w.keywords.length > 0 ? ` · 触发词：${w.keywords.join("、")}` : " · 常驻"}
                       </li>

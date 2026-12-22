@@ -199,7 +199,27 @@ fn crc32(data: &[u8]) -> u32 {
     c.sum()
 }
 
+/// zip32 格式边界：条目数/文件名长/单文件/总偏移超限时旧实现 u16/u32 截断，
+/// 产出静默损坏的包（导出「成功」导入才爆）。生产路径走 try_ 版明确报错。
+fn validate_zip_write(entries: &[(String, Vec<u8>)]) -> Result<(), EngineError> {
+    if entries.len() > u16::MAX as usize {
+        return Err(err("文件条目数超过 zip 格式上限（65535），请减少动态图片后重试"));
+    }
+    let mut total: u64 = 0;
+    for (name, data) in entries {
+        if name.len() > u16::MAX as usize || data.len() as u64 > u32::MAX as u64 {
+            return Err(err(format!("条目超出 zip 格式上限：{name}")));
+        }
+        total += data.len() as u64 + name.len() as u64 + 128;
+        if total > u32::MAX as u64 {
+            return Err(err("数据总量超过 4GB，超出 zip 格式上限，无法导出为单个备份包"));
+        }
+    }
+    Ok(())
+}
+
 pub fn write_zip_stored(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
+    validate_zip_write(entries).expect("zip 条目超出格式上限");
     let mut out = Vec::new();
     let mut central: Vec<(u32, String, usize, u32)> = Vec::new(); // (local_off, name, len, crc)
     for (name, data) in entries {
@@ -258,6 +278,11 @@ pub fn write_zip_stored(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
 /// M5 修复轮 P1-19：备份导出用 deflate 压缩（旧全 stored，备份包=原始文本总量，聊天越多越大）。
 /// 压缩后不小于原条目则回退 stored；解压端（read_zip_entries）两种 method 都兼容。
 pub fn write_zip_deflated(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
+    try_write_zip_deflated(entries).expect("zip 条目超出格式上限")
+}
+
+pub fn try_write_zip_deflated(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>, EngineError> {
+    validate_zip_write(entries)?;
     use std::io::Write as _;
     let mut out = Vec::new();
     // (local_off, name, uncompressed_len, compressed_len, crc, method)
@@ -268,8 +293,11 @@ pub fn write_zip_deflated(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
         let crc = crc32(data);
         let mut enc =
             flate2::write::DeflateEncoder::new(Vec::new(), flate2::Compression::default());
-        let _ = enc.write_all(data);
-        let compressed = enc.finish().unwrap_or_default();
+        // 压缩失败回退 stored，绝不写空 deflate 流冒充成功。
+        let compressed = enc
+            .write_all(data)
+            .and_then(|_| enc.finish())
+            .unwrap_or_else(|_| data.clone());
         let (method, payload): (u16, &[u8]) = if compressed.len() < data.len() {
             (8, &compressed)
         } else {
@@ -321,7 +349,7 @@ pub fn write_zip_deflated(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
     out.extend_from_slice(&cd_size.to_le_bytes());
     out.extend_from_slice(&cd_start.to_le_bytes());
     out.extend_from_slice(&0u16.to_le_bytes());
-    out
+    Ok(out)
 }
 
 /// SHA-256（hex）。导出/导入完整性校验共用；M5 修复轮 P1-26 回归测试需重算条目哈希，公开。
@@ -349,6 +377,8 @@ fn collect_dir_rec(dir: &Path, rel: &Path, prefix: &str, out: &mut Vec<(String, 
     if let Ok(rd) = std::fs::read_dir(dir) {
         let mut paths: Vec<PathBuf> = rd
             .filter_map(|e| e.ok())
+            // 不跟随符号链接：数据目录内链接指向外部时不得把外部文件打进备份。
+            .filter(|e| e.file_type().map(|t| !t.is_symlink()).unwrap_or(false))
             .map(|e| e.path())
             .collect();
         paths.sort();
@@ -472,7 +502,7 @@ pub fn export_backup(
         serde_json::to_vec(&Value::Object(manifest)).map_err(|e| err(e.to_string()))?,
     )];
     entries.extend(files);
-    Ok(write_zip_deflated(&entries))
+    try_write_zip_deflated(&entries)
 }
 
 // ---------------------------------------------------------------------------
@@ -481,7 +511,8 @@ pub fn export_backup(
 
 /// 只读解析 + 校验（含逐文件 sha256），失败即报错、不触碰现有数据。
 fn parse_and_verify(bytes: &[u8]) -> Result<(Value, Vec<(String, Vec<u8>)>), EngineError> {
-    let entries = crate::plugin::read_zip_entries(bytes)?;
+    let entries =
+        crate::plugin::read_zip_entries_with_limits(bytes, &crate::plugin::BACKUP_ZIP_LIMITS)?;
     let manifest_raw = entries
         .iter()
         .find(|(n, _)| n == "manifest.json")
@@ -496,6 +527,13 @@ fn parse_and_verify(bytes: &[u8]) -> Result<(Value, Vec<(String, Vec<u8>)>), Eng
         .get("formatVersion")
         .and_then(|v| v.as_i64())
         .ok_or_else(|| err("备份包缺少 formatVersion"))?;
+    if let Some(sv) = manifest.get("schemaVersion").and_then(|v| v.as_i64()) {
+        if sv > crate::db::migrate::SCHEMA_VERSION {
+            return Err(err(format!(
+                "备份来自更新版本的应用（数据版本 {sv}），请升级应用后再导入"
+            )));
+        }
+    }
     if format_version > BACKUP_FORMAT_VERSION {
         return Err(err(format!(
             "备份包版本过新（v{format_version}），请升级应用后再导入"
@@ -530,13 +568,14 @@ fn parse_and_verify(bytes: &[u8]) -> Result<(Value, Vec<(String, Vec<u8>)>), Eng
     Ok((manifest, entries))
 }
 
-fn count_of(entries: &[(String, Vec<u8>)], table: &str) -> usize {
-    entries
-        .iter()
-        .find(|(n, _)| n == &format!("{table}.json"))
-        .and_then(|(_, d)| serde_json::from_slice::<Vec<Value>>(d).ok())
-        .map(|v| v.len())
-        .unwrap_or(0)
+fn count_of(entries: &[(String, Vec<u8>)], table: &str) -> Result<usize, EngineError> {
+    // 预览计数解析失败必须报错：旧实现静默记 0，损坏包预览成「空备份」误导导入决策。
+    match entries.iter().find(|(n, _)| n == &format!("{table}.json")) {
+        Some((_, d)) => serde_json::from_slice::<Vec<Value>>(d)
+            .map(|v| v.len())
+            .map_err(|e| err(format!("{table}.json 解析失败，备份已损坏: {e}"))),
+        None => Ok(0),
+    }
 }
 
 /// 导入预览（02：导入先预览内容构成/来源版本/Key 重填明示）。
@@ -544,7 +583,7 @@ pub fn preview_backup(bytes: &[u8]) -> Result<BackupPreview, EngineError> {
     let (manifest, entries) = parse_and_verify(bytes)?;
     let mut counts = BTreeMap::new();
     for table in TABLES {
-        let n = count_of(&entries, table);
+        let n = count_of(&entries, table)?;
         if n > 0 {
             counts.insert(table.to_string(), n);
         }
@@ -573,7 +612,7 @@ pub fn preview_backup(bytes: &[u8]) -> Result<BackupPreview, EngineError> {
         counts,
         image_files: entries.iter().filter(|(n, _)| n.starts_with("images/")).count(),
         plugin_files: entries.iter().filter(|(n, _)| n.starts_with("plugin-files/")).count(),
-        providers_need_key: count_of(&entries, "providers"),
+        providers_need_key: count_of(&entries, "providers")?,
         needs_migration: format_version < BACKUP_FORMAT_VERSION,
     })
 }
@@ -605,11 +644,13 @@ fn load_rows(
     let mut info = conn
         .prepare(&format!("PRAGMA table_info({table})"))
         .map_err(|e| err(e.to_string()))?;
-    let allowed: Vec<String> = info
-        .query_map([], |r| r.get::<_, String>(1))
+    // (列名, 声明类型)：类型用于 base64: 前缀只对 BLOB 列解码（见 sql_value）。
+    let allowed: Vec<(String, String)> = info
+        .query_map([], |r| Ok((r.get::<_, String>(1)?, r.get::<_, String>(2)?)))
         .map_err(|e| err(e.to_string()))?
         .filter_map(|x| x.ok())
         .collect();
+    let allowed_names: Vec<&str> = allowed.iter().map(|(n, _)| n.as_str()).collect();
     // 收集列（以首行为准，全表同构）
     let mut cols: Vec<String> = rows[0]
         .as_object()
@@ -618,7 +659,7 @@ fn load_rows(
         .cloned()
         .collect();
     for c in &cols {
-        if !allowed.contains(c) {
+        if !allowed_names.contains(&c.as_str()) {
             return Err(err(format!(
                 "备份包含非法列名 {table}.{c}，整包已拒绝、现有数据未改动"
             )));
@@ -632,6 +673,52 @@ fn load_rows(
     if cols.is_empty() {
         return Ok(0);
     }
+    // 逐行校验：每行必须是对象且键集与首行一致。旧实现只看首行，
+    // 后续行多键静默丢弃、非对象行整行写 NULL（数据无声损坏）。
+    let first_keys: std::collections::BTreeSet<&str> =
+        rows[0].as_object().unwrap().keys().map(|k| k.as_str()).collect();
+    for (i, row) in rows.iter().enumerate() {
+        let obj = row
+            .as_object()
+            .ok_or_else(|| err(format!("{table}.json 第 {} 行必须是对象，整包已拒绝", i + 1)))?;
+        let keys: std::collections::BTreeSet<&str> = obj.keys().map(|k| k.as_str()).collect();
+        if keys != first_keys {
+            return Err(err(format!(
+                "{table}.json 第 {} 行字段与首行不一致，整包已拒绝、现有数据未改动",
+                i + 1
+            )));
+        }
+    }
+    // settings 特殊校验：插件范围覆盖值非法整包拒绝（防导入包把插件范围
+    // 改成任意值）；键/值长度封顶。
+    if table == "settings" {
+        for row in rows {
+            let key = row.get("key").and_then(|v| v.as_str()).unwrap_or("");
+            let value = row.get("value").and_then(|v| v.as_str()).unwrap_or("");
+            if key.is_empty() || key.len() > 200 || value.len() > 4 * 1024 * 1024 {
+                return Err(err("备份 settings 含非法键或超大值，整包已拒绝"));
+            }
+            if key.starts_with("plugin.scope.") && !crate::plugin::valid_plugin_scope(value) {
+                return Err(err("备份含非法插件范围设置，整包已拒绝"));
+            }
+        }
+    }
+    let col_types: Vec<String> = cols
+        .iter()
+        .map(|c| {
+            allowed
+                .iter()
+                .find(|(n, _)| n == c)
+                .map(|(_, t)| t.to_ascii_uppercase())
+                .unwrap_or_default()
+        })
+        .collect();
+    let row_params = |row: &Value| -> Result<Vec<Box<dyn rusqlite::ToSql>>, EngineError> {
+        cols.iter()
+            .zip(col_types.iter())
+            .map(|(c, t)| sql_value(row.get(c), t))
+            .collect()
+    };
     let col_list = cols.join(", ");
     let placeholders = (1..=cols.len())
         .map(|i| format!("?{i}"))
@@ -657,10 +744,7 @@ fn load_rows(
             ))
             .map_err(|e| err(e.to_string()))?;
         for row in rows {
-            let params: Vec<Box<dyn rusqlite::ToSql>> = cols
-                .iter()
-                .map(|c| sql_value(row.get(c)))
-                .collect();
+            let params = row_params(row)?;
             stmt.execute(rusqlite::params_from_iter(params))
                 .map_err(|e| err(format!("导入 providers 失败: {e}")))?;
         }
@@ -679,15 +763,18 @@ fn load_rows(
     };
     let mut stmt = conn.prepare(&sql).map_err(|e| err(e.to_string()))?;
     for row in rows {
-        let params: Vec<Box<dyn rusqlite::ToSql>> = cols.iter().map(|c| sql_value(row.get(c))).collect();
+        let params = row_params(row)?;
         stmt.execute(rusqlite::params_from_iter(params))
             .map_err(|e| err(format!("导入 {table} 失败: {e}")))?;
     }
     Ok(rows.len())
 }
 
-fn sql_value(v: Option<&Value>) -> Box<dyn rusqlite::ToSql> {
-    match v {
+fn sql_value(
+    v: Option<&Value>,
+    col_type: &str,
+) -> Result<Box<dyn rusqlite::ToSql>, EngineError> {
+    Ok(match v {
         None | Some(Value::Null) => Box::new(rusqlite::types::Null),
         Some(Value::Bool(b)) => Box::new(*b as i64),
         Some(Value::Number(n)) => {
@@ -698,17 +785,24 @@ fn sql_value(v: Option<&Value>) -> Box<dyn rusqlite::ToSql> {
             }
         }
         Some(Value::String(s)) => {
-            if let Some(b64) = s.strip_prefix("base64:") {
-                let bytes = base64::engine::general_purpose::STANDARD
-                    .decode(b64)
-                    .unwrap_or_default();
-                Box::new(bytes)
+            // base64: 前缀是导出时 BLOB 列的编码，只对 BLOB 列解码。
+            // 旧实现对所有文本列解码：聊天内容以 "base64:" 开头会被解成
+            // 二进制/空串，备份往返静默损坏原文。
+            if col_type.contains("BLOB") {
+                if let Some(b64) = s.strip_prefix("base64:") {
+                    let bytes = base64::engine::general_purpose::STANDARD
+                        .decode(b64)
+                        .map_err(|e| err(format!("备份 BLOB 字段 base64 解码失败: {e}")))?;
+                    Box::new(bytes)
+                } else {
+                    Box::new(s.clone())
+                }
             } else {
                 Box::new(s.clone())
             }
         }
         Some(other) => Box::new(other.to_string()),
-    }
+    })
 }
 
 /// 快照统一目录：手动快照（auto_backup）与导入前自动快照（take_snapshot）
@@ -835,7 +929,14 @@ pub fn take_snapshot(
     let bytes = export_backup(conn, data_dir, &BackupSections::default(), app_version)?;
     let dir = snapshot_dir(data_dir);
     std::fs::create_dir_all(&dir).map_err(|e| err(format!("快照目录创建失败: {e}")))?;
-    let path = dir.join(format!("snapshot-{}.xuyu-backup.zip", crate::time::now_ms()));
+    // 同毫秒多次快照不互相覆盖（导入前快照被后一次盖掉即失去回滚点）。
+    let ts = crate::time::now_ms();
+    let mut path = dir.join(format!("snapshot-{ts}.xuyu-backup.zip"));
+    let mut n = 1;
+    while path.exists() {
+        path = dir.join(format!("snapshot-{ts}-{n}.xuyu-backup.zip"));
+        n += 1;
+    }
     std::fs::write(&path, bytes).map_err(|e| err(format!("快照写入失败: {e}")))?;
     Ok(path)
 }
@@ -915,11 +1016,25 @@ pub fn import_backup(
         let _ = std::fs::remove_dir_all(data_dir.join("moments"));
         let _ = std::fs::remove_dir_all(data_dir.join("plugins"));
     }
+    // 文件扩展名白名单：备份包不得往 moments/chat-bg/plugins 落任意类型文件
+    // （插件文件绕过 validate_package 直接落盘，只允许三类插件的合法资产）。
+    let ext_ok = |name: &str, allowed: &[&str]| {
+        let lower = name.to_ascii_lowercase();
+        allowed.iter().any(|e| lower.ends_with(e))
+    };
     for (name, data) in &image_files {
-        write_entry_file(&data_dir.join("moments"), name, data, &mut file_errors);
+        if ext_ok(name, &[".jpg", ".jpeg", ".png", ".webp", ".gif", ".img"]) {
+            write_entry_file(&data_dir.join("moments"), name, data, &mut file_errors);
+        } else {
+            file_errors.push(format!("{name}: 动态图片类型不允许，已跳过"));
+        }
     }
     for (name, data) in &chat_bg_files {
-        write_entry_file(&data_dir.join("chat-bg"), name, data, &mut file_errors);
+        if ext_ok(name, &[".img", ".jpg", ".jpeg", ".png", ".webp"]) {
+            write_entry_file(&data_dir.join("chat-bg"), name, data, &mut file_errors);
+        } else {
+            file_errors.push(format!("{name}: 聊天背景类型不允许，已跳过"));
+        }
     }
     for (rel, data) in &plugin_files {
         let parts: Vec<&str> = rel.splitn(2, '/').collect();
@@ -927,10 +1042,14 @@ pub fn import_backup(
             && parts[0]
                 .chars()
                 .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+            && ext_ok(
+                parts[1],
+                &[".json", ".txt", ".md", ".png", ".jpg", ".jpeg", ".webp", ".gif"],
+            )
         {
             write_entry_file(&data_dir.join("plugins").join(parts[0]), parts[1], data, &mut file_errors);
         } else {
-            file_errors.push(format!("{rel}: 非法插件文件路径，已跳过"));
+            file_errors.push(format!("{rel}: 非法插件文件路径或类型，已跳过"));
         }
     }
 
@@ -982,6 +1101,8 @@ pub fn auto_backup(
     // 与导入前快照统一目录 snapshots/（旧 backups/auto 先迁移进来）；
     // 文件名 snapshot-auto-<ts> 与导入前 snapshot-<ts> 区分，保留份数
     // 只裁自动/手动快照，不误删导入前快照。
+    let max_copies = max_copies.clamp(1, 100);
+    let interval_days = interval_days.clamp(0, 3650);
     migrate_legacy_snapshots(data_dir);
     let dir = snapshot_dir(data_dir);
     std::fs::create_dir_all(&dir).map_err(|e| err(e.to_string()))?;
@@ -1021,7 +1142,7 @@ pub fn auto_backup(
         })
         .collect();
     files.sort();
-    while files.len() > max_copies.max(1) {
+    while files.len() > max_copies {
         if let Some(old) = files.first() {
             let _ = std::fs::remove_file(old);
             files.remove(0);
@@ -1188,7 +1309,8 @@ impl Default for FriendPackSections {
 fn friend_pack_tables(sections: &FriendPackSections) -> Vec<&'static str> {
     let mut out = Vec::new();
     if sections.persona {
-        out.extend(["friends", "lorebook_entries", "lorebook_triggers"]);
+        // 专属提示词包（scope='friend'）随人设走；全局包是全局配置不进单朋友包。
+        out.extend(["friends", "lorebook_entries", "lorebook_triggers", "prompt_packs"]);
     }
     if sections.chat {
         out.extend(["conversations", "messages"]);
@@ -1197,7 +1319,8 @@ fn friend_pack_tables(sections: &FriendPackSections) -> Vec<&'static str> {
         out.extend(["memories", "summaries", "memory_raw"]);
     }
     if sections.moments {
-        out.push("moments");
+        // 他动态下的评论/点赞随动态走（旧实现只带 moments 本体，互动静默丢失）。
+        out.extend(["moments", "moment_comments", "moment_likes"]);
     }
     out
 }
@@ -1211,9 +1334,22 @@ fn dump_rows_for_friend(
     if !TABLES.contains(&table) {
         return Err(err(format!("不允许导出的表：{table}")));
     }
-    let col = if table == "friends" { "id" } else { "friend_id" };
+    // 评论/点赞无 friend_id 列：按该朋友动态 id 集合导出。
+    let sql = match table {
+        "moment_comments" | "moment_likes" => format!(
+            "SELECT * FROM {table} WHERE moment_id IN \
+             (SELECT id FROM moments WHERE friend_id = ?1 AND deleted_at IS NULL)"
+        ),
+        "prompt_packs" => {
+            "SELECT * FROM prompt_packs WHERE friend_id = ?1 AND scope = 'friend'".to_string()
+        }
+        _ => {
+            let col = if table == "friends" { "id" } else { "friend_id" };
+            format!("SELECT * FROM {table} WHERE {col} = ?1")
+        }
+    };
     let mut stmt = conn
-        .prepare(&format!("SELECT * FROM {table} WHERE {col} = ?1"))
+        .prepare(&sql)
         .map_err(|e| err(format!("导出查询失败 {table}: {e}")))?;
     let cols: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
     let mut rows = stmt
@@ -1294,9 +1430,13 @@ pub fn friend_pack_estimate(
                 if let Some(imgs) = row.get("images").and_then(|v| v.as_str()) {
                     if let Ok(names) = serde_json::from_str::<Vec<String>>(imgs) {
                         for name in names {
-                            let p = data_dir.join("moments").join(&name);
-                            if let Ok(md) = std::fs::metadata(&p) {
-                                size += md.len() as usize;
+                            // 图片名来自 DB：safe_join 防 ../ 穿越读任意文件进包。
+                            if let Some(p) =
+                                crate::paths::safe_join(&data_dir.join("moments"), &name)
+                            {
+                                if let Ok(md) = std::fs::metadata(&p) {
+                                    size += md.len() as usize;
+                                }
                             }
                         }
                     }
@@ -1329,10 +1469,13 @@ pub fn export_friend_pack(
                 if let Some(imgs) = row.get("images").and_then(|v| v.as_str()) {
                     if let Ok(names) = serde_json::from_str::<Vec<String>>(imgs) {
                         for name in names {
-                            let p = data_dir.join("moments").join(&name);
-                            if let Ok(data) = std::fs::read(&p) {
-                                image_files += 1;
-                                entries.push((format!("images/{name}"), data));
+                            if let Some(p) =
+                                crate::paths::safe_join(&data_dir.join("moments"), &name)
+                            {
+                                if let Ok(data) = std::fs::read(&p) {
+                                    image_files += 1;
+                                    entries.push((format!("images/{name}"), data));
+                                }
                             }
                         }
                     }
@@ -1392,7 +1535,7 @@ pub fn export_friend_pack(
         serde_json::to_vec(&Value::Object(manifest)).map_err(|e| err(e.to_string()))?,
     )];
     all.extend(entries);
-    let zip = write_zip_deflated(&all);
+    let zip = try_write_zip_deflated(&all)?;
     let payload = match password.filter(|p| !p.trim().is_empty()) {
         Some(pwd) => encrypt_blob(&zip, pwd)?,
         None => zip,
@@ -1441,7 +1584,10 @@ fn parse_friend_pack(bytes: &[u8]) -> Result<ParsedFriendPack, EngineError> {
             }
         }
     }
-    let entries = crate::plugin::read_zip_entries(bytes)?;
+    let entries = crate::plugin::read_zip_entries_with_limits(
+        bytes,
+        &crate::plugin::BACKUP_ZIP_LIMITS,
+    )?;
     let manifest_raw = entries
         .iter()
         .find(|(n, _)| n == "manifest.json")
@@ -1522,6 +1668,16 @@ fn validate_friend_pack_scope(
         None => manifest_fid
             .ok_or_else(|| err("数据包缺少 friendId，无法校验归属，整包已拒绝"))?,
     };
+    // 评论/点赞归属：moment_id 必须属于包内动态集合，且作者/点赞者只能是我或该朋友。
+    let pack_moment_ids: std::collections::HashSet<&str> = tables_rows
+        .iter()
+        .find(|(t, _)| t == "moments")
+        .map(|(_, rows)| {
+            rows.iter()
+                .filter_map(|r| r.get("id").and_then(|v| v.as_str()))
+                .collect()
+        })
+        .unwrap_or_default();
     // 逐行归属：非 friends 表每行 friend_id 必须就是该朋友（moments 的 NULL=我 亦拒绝）。
     for (table, rows) in tables_rows {
         if table == "friends" {
@@ -1531,13 +1687,37 @@ fn validate_friend_pack_scope(
             let obj = row
                 .as_object()
                 .ok_or_else(|| err(format!("{table} 行必须是对象，整包已拒绝")))?;
-            if obj.get("friend_id").and_then(|v| v.as_str()) != Some(friend_id.as_str()) {
+            if table == "moment_comments" || table == "moment_likes" {
+                let mid = obj.get("moment_id").and_then(|v| v.as_str()).unwrap_or("");
+                if !pack_moment_ids.contains(mid) {
+                    return Err(err(format!(
+                        "单朋友数据包 {table} 含不属于包内动态的行，整包已拒绝、现有数据未改动"
+                    )));
+                }
+                let actor = obj
+                    .get("author_friend_id")
+                    .or_else(|| obj.get("liker_friend_id"))
+                    .and_then(|v| v.as_str());
+                if let Some(a) = actor {
+                    if a != friend_id {
+                        return Err(err(format!(
+                            "单朋友数据包 {table} 含其他朋友的行，整包已拒绝"
+                        )));
+                    }
+                }
+            } else if obj.get("friend_id").and_then(|v| v.as_str()) != Some(friend_id.as_str()) {
                 return Err(err(format!(
                     "单朋友数据包 {table} 含不属于该朋友的行，整包已拒绝、现有数据未改动"
                 )));
             }
+            // prompt_packs 只允许专属包（全局包属全局配置，单朋友包不得夹带）。
+            if table == "prompt_packs"
+                && obj.get("scope").and_then(|v| v.as_str()) != Some("friend")
+            {
+                return Err(err("单朋友数据包只允许专属提示词包，整包已拒绝"));
+            }
             // 带 id 的表要求 id 为非空字符串（防无 id 行绕过碰撞校验）。
-            if table != "memory_raw" && table != "lorebook_triggers" {
+            if table != "memory_raw" && table != "lorebook_triggers" && table != "moment_likes" {
                 if obj
                     .get("id")
                     .and_then(|v| v.as_str())
@@ -1578,7 +1758,34 @@ fn check_friend_pack_collisions(
     for (table, rows) in tables_rows {
         for row in rows {
             match table.as_str() {
-                "friends" | "memory_raw" => {}
+                "friends" | "memory_raw" | "moment_likes" => {}
+                "moment_comments" => {
+                    // 评论无 friend_id：id 已存在且所属动态不在包内动态集合即碰撞。
+                    if let Some(id) = row.get("id").and_then(|v| v.as_str()) {
+                        let existing_moment: Option<String> = conn
+                            .query_row(
+                                "SELECT moment_id FROM moment_comments WHERE id = ?1",
+                                [id],
+                                |r| r.get(0),
+                            )
+                            .optional()
+                            .map_err(|e| err(e.to_string()))?;
+                        if let Some(mid) = existing_moment {
+                            let in_pack = tables_rows
+                                .iter()
+                                .find(|(t, _)| t == "moments")
+                                .map(|(_, rows)| {
+                                    rows.iter().any(|r| {
+                                        r.get("id").and_then(|v| v.as_str()) == Some(mid.as_str())
+                                    })
+                                })
+                                .unwrap_or(false);
+                            if !in_pack {
+                                return Err(reject(table));
+                            }
+                        }
+                    }
+                }
                 "lorebook_triggers" => {
                     if let Some(entry_id) = row.get("entry_id").and_then(|v| v.as_str()) {
                         if let Some(owner) = owner_of("lorebook_entries", entry_id)? {
@@ -1701,6 +1908,13 @@ pub fn import_friend_pack(
                     .map_err(|e| err(e.to_string()))?;
                 }
             }
+            if present("prompt_packs") {
+                conn.execute(
+                    "DELETE FROM prompt_packs WHERE friend_id = ?1 AND scope = 'friend'",
+                    [&friend_id as &dyn rusqlite::ToSql],
+                )
+                .map_err(|e| err(e.to_string()))?;
+            }
             for table in [
                 "messages",
                 "summaries",
@@ -1740,7 +1954,15 @@ pub fn import_friend_pack(
 
     let mut file_errors: Vec<String> = Vec::new();
     for (name, data) in &pack.image_files {
-        write_entry_file(&data_dir.join("moments"), name, data, &mut file_errors);
+        let lower = name.to_ascii_lowercase();
+        if [".jpg", ".jpeg", ".png", ".webp", ".gif", ".img"]
+            .iter()
+            .any(|e| lower.ends_with(e))
+        {
+            write_entry_file(&data_dir.join("moments"), name, data, &mut file_errors);
+        } else {
+            file_errors.push(format!("{name}: 动态图片类型不允许，已跳过"));
+        }
     }
     Ok(ImportReport {
         imported,

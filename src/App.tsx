@@ -26,7 +26,7 @@ export default function App() {
     if (route.kind === "tab" && route.tab === "messages" && window.location.pathname === HOME_PATH && !onboardingDone()) {
       navigate("/onboarding");
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 仅冷启动首帧判定一次引导，route 变化不重复触发
   }, []);
 
   useEffect(() => {

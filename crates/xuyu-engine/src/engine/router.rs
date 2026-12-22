@@ -40,6 +40,15 @@ fn endpoint(request: &ChatRequest) -> Result<(String, String), String> {
         .clone()
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "缺少服务商 baseUrl（请先在模型服务页完成绑定）".to_string())?;
+    // 引擎层复检地址安全：公网 http 一律拒绝（Key 不得明文上路），
+    // 私网 http（局域网 Ollama，用户已在壳层勾选确认）放行。
+    let schemed = crate::providers::ensure_scheme(&base, true);
+    let allow_private = url::Url::parse(&schemed)
+        .ok()
+        .and_then(|u| u.host_str().map(|h| crate::providers::is_private_host(h)))
+        .unwrap_or(false);
+    crate::providers::check_base_url(&schemed, allow_private)
+        .map_err(|e| format!("服务商地址不安全：{}", e.detail()))?;
     let api_key = request.api_key.clone().filter(|value| !value.is_empty()).unwrap_or_default();
     Ok((
         format!("{}/chat/completions", normalize_base_url(&base)),
@@ -78,10 +87,23 @@ fn request_body_no_stream_options(request: &ChatRequest, stream: bool) -> Value 
     body
 }
 
-fn client() -> Result<Client, String> {
+fn client(url: &str) -> Result<Client, String> {
     // 统一走 providers::http_client（预配置 rustls 根证书；reqwest 默认
-    // platform-verifier 在 Android 未初始化会 panic，见 providers 注释）
-    crate::providers::http_client(Duration::from_secs(300), None)
+    // platform-verifier 在 Android 未初始化会 panic，见 providers 注释）。
+    // 重定向策略与探测同口径：禁 https→http 降级、禁跳私网（旧默认策略
+    // 同 host 降级保留 Authorization，Key 会明文发出）。
+    crate::providers::http_client(
+        Duration::from_secs(300),
+        Some(crate::providers::same_host_redirect_policy(url)),
+    )
+}
+
+/// 错误响应体封顶读取 + 截断回显（整份 text() 既耗内存又把服务商回显原样落库）。
+async fn error_body(resp: reqwest::Response) -> String {
+    let bytes = crate::providers::read_body_capped(resp, 8192)
+        .await
+        .unwrap_or_default();
+    String::from_utf8_lossy(&bytes).chars().take(500).collect()
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -97,20 +119,28 @@ pub struct TokenUsage {
 
 fn parse_usage(value: &Value) -> Option<TokenUsage> {
     let usage = value.get("usage")?;
-    let prompt = usage
-        .get("prompt_tokens")
-        .or_else(|| usage.get("input_tokens"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let completion = usage
-        .get("completion_tokens")
-        .or_else(|| usage.get("output_tokens"))
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
-    let total = usage
-        .get("total_tokens")
-        .and_then(Value::as_u64)
-        .unwrap_or(prompt + completion);
+    // 服务商回传值不可信：钳制量级防 prompt+completion 溢出、落库 as i64 变负。
+    let clamp = |n: u64| n.min(1_000_000_000_000);
+    let prompt = clamp(
+        usage
+            .get("prompt_tokens")
+            .or_else(|| usage.get("input_tokens"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+    );
+    let completion = clamp(
+        usage
+            .get("completion_tokens")
+            .or_else(|| usage.get("output_tokens"))
+            .and_then(Value::as_u64)
+            .unwrap_or(0),
+    );
+    let total = clamp(
+        usage
+            .get("total_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or_else(|| prompt.saturating_add(completion)),
+    );
     if prompt == 0 && completion == 0 && total == 0 {
         return None;
     }
@@ -120,7 +150,8 @@ fn parse_usage(value: &Value) -> Option<TokenUsage> {
         .get("prompt_tokens_details")
         .or_else(|| usage.get("input_tokens_details"))
         .and_then(|d| d.get("cached_tokens"))
-        .and_then(Value::as_u64);
+        .and_then(Value::as_u64)
+        .map(clamp);
     Some(TokenUsage {
         prompt_tokens: prompt,
         completion_tokens: completion,
@@ -247,7 +278,7 @@ pub async fn chat_stream(
     // 本地中转站（custom）常免密，只填 baseUrl 不填 key；此时不发 Authorization，
     // 避免个别严格网关对 "Bearer " 空头直接拒绝。这里与 provider_models/probe 保持一致。
     let send_once = |body: Value| {
-        let mut builder = client()?
+        let mut builder = client(&url)?
             .post(url.clone())
             .header("Content-Type", "application/json");
         if !api_key.is_empty() {
@@ -262,7 +293,7 @@ pub async fn chat_stream(
 
     if !response.status().is_success() {
         let status = response.status();
-        let text = response.text().await.unwrap_or_default();
+        let text = error_body(response).await;
         // 降级重试一次（M3 审计⑫收窄）：只对参数类 400（如不认 stream_options）降级；
         // 401 鉴权 / 429 限流 / 上下文过长一律不重试，避免放大错误与重复请求。
         let lower = text.to_ascii_lowercase();
@@ -275,7 +306,7 @@ pub async fn chat_stream(
                 .map_err(|error| format!("API 调用失败: {}", error))?;
             if !response.status().is_success() {
                 let status = response.status();
-                let text = response.text().await.unwrap_or_default();
+                let text = error_body(response).await;
                 return Err(format!("API 调用失败: {} {}", status, text));
             }
         } else {
@@ -284,7 +315,9 @@ pub async fn chat_stream(
     }
 
     let mut stream = response.bytes_stream();
-    let mut buffer = String::new();
+    // 按字节缓冲、整行解码：旧实现逐 chunk from_utf8_lossy，多字节字符被
+    // chunk 边界切开即变替换字符（中文回复随机乱码）。
+    let mut buffer: Vec<u8> = Vec::new();
     let mut full_content = String::new();
     let mut think_splitter = ThinkSplitter::default();
     let mut usage: Option<TokenUsage> = None;
@@ -295,10 +328,16 @@ pub async fn chat_stream(
             Some(item) => item.map_err(|error| format!("流式读取失败: {}", error))?,
             None => break,
         };
-        buffer.push_str(&String::from_utf8_lossy(&item));
+        buffer.extend_from_slice(&item);
+        if buffer.len() > 1024 * 1024 {
+            return Err("模型流式响应单行过大，已中止".to_string());
+        }
+        if full_content.len() > 4 * 1024 * 1024 {
+            return Err("模型回复过长（超过 4MB），已中止".to_string());
+        }
 
-        while let Some(index) = buffer.find('\n') {
-            let line: String = buffer[..index].to_string();
+        while let Some(index) = buffer.iter().position(|b| *b == b'\n') {
+            let line = String::from_utf8_lossy(&buffer[..index]).to_string();
             buffer.drain(..=index);
             let (delta, reasoning, finished, line_usage) = parse_sse_line(&line);
             if let Some(line_usage) = line_usage {
@@ -327,8 +366,9 @@ pub async fn chat_stream(
 
     // 审计修复：流的最后一行常常没有结尾换行（有的商家连 [DONE] 都不带 \n），
     // 原实现直接丢掉残留 buffer，最后一段正文会整段丢失。
-    if !done && !buffer.trim().is_empty() {
-        let (delta, reasoning, _, line_usage) = parse_sse_line(&buffer);
+    let tail = String::from_utf8_lossy(&buffer).to_string();
+    if !done && !tail.trim().is_empty() {
+        let (delta, reasoning, _, line_usage) = parse_sse_line(&tail);
         if let Some(line_usage) = line_usage {
             usage = Some(line_usage);
         }
@@ -365,7 +405,7 @@ pub async fn chat_stream(
 /// 返回 (正文, 真实用量)；用量取响应体 usage，服务商未返回时为 None（不估算）。
 pub async fn chat(request: &ChatRequest) -> Result<(String, Option<TokenUsage>), String> {
     let (url, api_key) = endpoint(request)?;
-    let mut builder = client()?
+    let mut builder = client(&url)?
         .post(url)
         .header("Content-Type", "application/json");
     if !api_key.is_empty() {
@@ -379,12 +419,13 @@ pub async fn chat(request: &ChatRequest) -> Result<(String, Option<TokenUsage>),
 
     if !response.status().is_success() {
         let status = response.status();
-        let text = response.text().await.unwrap_or_default();
+        let text = error_body(response).await;
         return Err(format!("API 调用失败: {} {}", status, text));
     }
-    let body: Value = response
-        .json()
+    let raw = crate::providers::read_body_capped(response, 8 * 1024 * 1024)
         .await
+        .map_err(|e| format!("响应读取失败: {e}"))?;
+    let body: Value = serde_json::from_slice(&raw)
         .map_err(|error| format!("响应解析失败: {}", error))?;
     let usage = parse_usage(&body);
     let content = body

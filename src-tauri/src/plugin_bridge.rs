@@ -15,6 +15,10 @@ pub(crate) fn root_of(state: &AppState) -> std::path::PathBuf {
 
 #[tauri::command]
 pub fn plugin_install(state: State<'_, AppState>, b64: String) -> Result<PluginManifest, String> {
+    // 解码前预检：插件包上限 50MB，base64 约 67MB（防超大串先耗内存再被拒）。
+    if b64.len() > 70 * 1024 * 1024 {
+        return Err("插件包过大（上限 50MB）".to_string());
+    }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(b64.trim())
         .map_err(|e| format!("插件包解码失败: {e}"))?;
@@ -27,6 +31,9 @@ pub fn plugin_install(state: State<'_, AppState>, b64: String) -> Result<PluginM
 /// M4 审计③：本地导入先解析 manifest（含权限声明）展示，用户确认后才 install。
 #[tauri::command]
 pub fn plugin_inspect(b64: String) -> Result<PluginManifest, String> {
+    if b64.len() > 70 * 1024 * 1024 {
+        return Err("插件包过大（上限 50MB）".to_string());
+    }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(b64.trim())
         .map_err(|e| format!("插件包解码失败: {e}"))?;
@@ -108,6 +115,9 @@ pub fn message_send_emoji(
     if !data_url.starts_with("data:image/") {
         return Err("表情内容必须是图片 data URL".to_string());
     }
+    if data_url.len() > 8 * 1024 * 1024 {
+        return Err("表情图片过大（上限 8MB）".to_string());
+    }
     let db = crate::state::lock_recover(&state.db);
     let conn = db.conn();
     let conv = xuyu_engine::db::chat_ops::ensure_conversation(conn, &friend_id).map_err(|e| e.to_string())?;
@@ -115,7 +125,7 @@ pub fn message_send_emoji(
     let now = xuyu_engine::time::now_ms();
     xuyu_engine::db::chat_ops::insert_raw_message(conn, &id, &friend_id, &conv, "user", "emoji", &data_url, now)
         .map_err(|e| e.to_string())?;
-    let preview = "[表情]".to_string();
-    let _ = xuyu_engine::db::social_ops::conversation_touch(conn, &friend_id, "user", &preview, "done", now, false);
+    xuyu_engine::db::social_ops::conversation_touch(conn, &friend_id, "user", "[表情]", "done", now, false)
+        .map_err(|e| format!("表情已保存，但会话摘要更新失败: {e}"))?;
     Ok(id)
 }

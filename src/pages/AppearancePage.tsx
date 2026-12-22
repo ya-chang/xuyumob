@@ -56,11 +56,8 @@ function bgSwatchValue(sw: (typeof BG_SWATCHES)[number]): string | null {
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }
 
-/** 定版强调色 5 克制色（全 App 唯一强调）。 */
-const ACCENT5: Array<[string, string]> = [
-  ["#476b9c", "蓝灰"], ["#5b6472", "岩灰"], ["#3aa675", "森绿"], ["#2aa5b5", "湖青"], ["#8a5cf6", "梦紫"],
-];
-void ACCENT_PRESETS;
+/** 定版强调色五色（theme.ts ACCENT_PRESETS 单一数据源）：蓝灰/松绿/陶土/黛紫/墨灰。 */
+const ACCENT5 = ACCENT_PRESETS;
 
 export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): ReactElement {
   const [cfg, setCfg] = useState<ThemeConfig>(loadTheme);

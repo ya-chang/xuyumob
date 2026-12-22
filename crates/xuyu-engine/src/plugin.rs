@@ -22,6 +22,32 @@ const MAX_ENTRIES: usize = 512;
 /// M5 修复轮 P1-23：zip 炸弹防护——解压总量上限（单文件 10MB×条目数可堆到 GB 级）。
 const MAX_TOTAL_UNCOMPRESSED: usize = 200 * 1024 * 1024;
 
+/// zip 读取限额（插件包严、备份/桌面包宽：messages.json 单文件可远超 10MB，
+/// 动态图片可远超 512 张——旧实现备份共用插件限额，大备份导出后无法导入）。
+#[derive(Debug, Clone, Copy)]
+pub struct ZipLimits {
+    pub max_entries: usize,
+    pub max_single_file: usize,
+    pub max_total_uncompressed: usize,
+    /// 高压缩比炸弹启发式（仅插件包；备份 JSON 高压缩比属正常）。
+    pub ratio_guard: bool,
+}
+
+pub const PLUGIN_ZIP_LIMITS: ZipLimits = ZipLimits {
+    max_entries: MAX_ENTRIES,
+    max_single_file: MAX_SINGLE_FILE_BYTES,
+    max_total_uncompressed: MAX_TOTAL_UNCOMPRESSED,
+    ratio_guard: true,
+};
+
+/// 备份/单朋友包/桌面包限额：仍封顶防炸弹，但容纳真实大数据量。
+pub const BACKUP_ZIP_LIMITS: ZipLimits = ZipLimits {
+    max_entries: 100_000,
+    max_single_file: 512 * 1024 * 1024,
+    max_total_uncompressed: 1024 * 1024 * 1024,
+    ratio_guard: false,
+};
+
 /// 主题包样式变量白名单（桌面五段）：只允许这五段设计变量，且不允许脚本/网络/外链。
 const THEME_VAR_PREFIXES: [&str; 5] = ["--color-", "--radius-", "--shadow-", "--font-", "--space-"];
 
@@ -71,8 +97,19 @@ fn err(msg: impl Into<String>) -> DbError {
     DbError::InvalidInput(msg.into())
 }
 
-/// 最小 zip 读取：返回（文件名, 解压内容）列表。仅支持 stored(0)/deflate(8)。
+/// 最小 zip 读取（插件包限额）：返回（文件名, 解压内容）列表。仅支持 stored(0)/deflate(8)。
 pub fn read_zip_entries(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, DbError> {
+    read_zip_entries_with_limits(bytes, &PLUGIN_ZIP_LIMITS)
+}
+
+/// 最小 zip 读取（可指定限额，备份/桌面包走 BACKUP_ZIP_LIMITS）。
+/// 中央目录字段全部做边界检查：恶意 zip 的 name_len/偏移不得触发切片 panic；
+/// deflate 解压用 take 封顶，声明大小造假也不能在校验前耗尽内存；
+/// 重名条目整包拒绝（manifest/表文件同名双份会让校验与落盘读到不同内容）。
+pub fn read_zip_entries_with_limits(
+    bytes: &[u8],
+    limits: &ZipLimits,
+) -> Result<Vec<(String, Vec<u8>)>, DbError> {
     // 定位 EOCD（0x06054b50）：从尾部回扫最多 64KB+22。
     let n = bytes.len();
     if n < 22 {
@@ -94,8 +131,11 @@ pub fn read_zip_entries(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, DbError>
     let eocd = eocd.ok_or_else(|| err("插件包不是合法 zip（缺中央目录尾）"))?;
     let total_entries = u16::from_le_bytes([bytes[eocd + 10], bytes[eocd + 11]]) as usize;
     let cd_offset = u32::from_le_bytes([bytes[eocd + 16], bytes[eocd + 17], bytes[eocd + 18], bytes[eocd + 19]]) as usize;
-    if total_entries > MAX_ENTRIES {
-        return Err(err(format!("插件包条目数超上限（{MAX_ENTRIES}）")));
+    if total_entries > limits.max_entries {
+        return Err(err(format!("zip 条目数超上限（{}）", limits.max_entries)));
+    }
+    if cd_offset > n {
+        return Err(err("插件包中央目录损坏（偏移越界）"));
     }
 
     let mut out: Vec<(String, Vec<u8>)> = Vec::with_capacity(total_entries);
@@ -112,15 +152,22 @@ pub fn read_zip_entries(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, DbError>
         let extra_len = u16::from_le_bytes([bytes[p + 30], bytes[p + 31]]) as usize;
         let comment_len = u16::from_le_bytes([bytes[p + 32], bytes[p + 33]]) as usize;
         let local_off = u32::from_le_bytes([bytes[p + 42], bytes[p + 43], bytes[p + 44], bytes[p + 45]]) as usize;
-        let name_bytes = &bytes[p + 46..p + 46 + name_len];
+        let name_end = p
+            .checked_add(46 + name_len)
+            .filter(|e| *e <= n)
+            .ok_or_else(|| err("插件包中央目录损坏（文件名越界）"))?;
+        let name_bytes = &bytes[p + 46..name_end];
         let name = String::from_utf8_lossy(name_bytes).to_string();
+        if out.iter().any(|(existing, _)| existing == &name) {
+            return Err(err(format!("zip 含重名条目：{name}")));
+        }
 
-        if usize_ > MAX_SINGLE_FILE_BYTES {
-            return Err(err(format!("插件包内文件过大：{name}")));
+        if usize_ > limits.max_single_file {
+            return Err(err(format!("zip 内文件过大：{name}")));
         }
         // M5 修复轮 P1-23：zip 炸弹防护——高压缩比（>100x）且体量大的条目直接拒绝，
         // 防止小包解出超大文件耗尽内存；解压总量另有限额（见解压后累计）。
-        if usize_ > 1024 * 1024 && csize > 0 && usize_ / csize.max(1) > 100 {
+        if limits.ratio_guard && usize_ > 1024 * 1024 && csize > 0 && usize_ / csize.max(1) > 100 {
             return Err(err(format!("插件包疑似压缩炸弹：{name}")));
         }
         // 只收集文件（目录名以 / 结尾）；解压内容在 local header 之后。
@@ -131,34 +178,44 @@ pub fn read_zip_entries(bytes: &[u8]) -> Result<Vec<(String, Vec<u8>)>, DbError>
             }
             let l_name_len = u16::from_le_bytes([bytes[lp + 26], bytes[lp + 27]]) as usize;
             let l_extra_len = u16::from_le_bytes([bytes[lp + 28], bytes[lp + 29]]) as usize;
-            let data_start = lp + 30 + l_name_len + l_extra_len;
-            let data_end = data_start + csize;
-            if data_end > n {
-                return Err(err(format!("插件包数据越界：{name}")));
-            }
+            let data_start = lp
+                .checked_add(30 + l_name_len + l_extra_len)
+                .ok_or_else(|| err(format!("插件包数据越界：{name}")))?;
+            let data_end = data_start
+                .checked_add(csize)
+                .filter(|e| *e <= n)
+                .ok_or_else(|| err(format!("插件包数据越界：{name}")))?;
             let raw = &bytes[data_start..data_end];
             let data = match method {
                 0 => raw.to_vec(),
                 8 => {
+                    // take 封顶：声明 usize_ 可造假，解压过程本身不得先把内存吃满再校验。
                     let mut buf = Vec::with_capacity(usize_.min(1 << 20));
                     DeflateDecoder::new(raw)
+                        .take(limits.max_single_file as u64 + 1)
                         .read_to_end(&mut buf)
                         .map_err(|_| err(format!("插件包解压失败：{name}")))?;
                     buf
                 }
                 _ => return Err(err(format!("插件包使用不支持的压缩方式：{name}"))),
             };
-            if data.len() > MAX_SINGLE_FILE_BYTES {
-                return Err(err(format!("插件包解压后文件过大：{name}")));
+            if data.len() > limits.max_single_file {
+                return Err(err(format!("zip 解压后文件过大：{name}")));
+            }
+            if data.len() != usize_ {
+                return Err(err(format!("zip 条目大小与声明不符：{name}")));
             }
             total_uncompressed += data.len();
             // M5 修复轮 P1-23：解压总量限额——多条目各 10MB 可堆到 GB 级（zip 炸弹）。
-            if total_uncompressed > MAX_TOTAL_UNCOMPRESSED {
-                return Err(err("插件包解压总量超上限（疑似压缩炸弹）"));
+            if total_uncompressed > limits.max_total_uncompressed {
+                return Err(err("zip 解压总量超上限（疑似压缩炸弹）"));
             }
             out.push((name, data));
         }
-        p += 46 + name_len + extra_len + comment_len;
+        p = p
+            .checked_add(46 + name_len + extra_len + comment_len)
+            .filter(|e| *e <= n)
+            .ok_or_else(|| err("插件包中央目录损坏（条目越界）"))?;
     }
     Ok(out)
 }
@@ -203,17 +260,48 @@ fn check_theme_variables(json_text: &str) -> Result<serde_json::Value, DbError> 
             return Err(err(format!("主题包含越权变量：{k}（只允许五段设计变量）")));
         }
         let s = v.as_str().ok_or_else(|| err(format!("主题变量 {k} 的值必须是字符串")))?;
+        let lower = s.to_ascii_lowercase();
         if s.len() > 200
-            || s.contains("url(")
-            || s.contains("@import")
-            || s.contains(';')
-            || s.contains('<')
-            || s.contains("expression")
+            || lower.contains("url(")
+            || lower.contains("@import")
+            || lower.contains("expression")
+            || s.contains([';', '<', '>', '{', '}', '\\'])
         {
             return Err(err(format!("主题变量 {k} 的值不安全")));
         }
     }
     Ok(value)
+}
+
+/// 插件生效范围格式：""（未声明=全局）/ "global" / "friend:<friendId>"（id 非空）。
+pub fn valid_plugin_scope(scope: &str) -> bool {
+    scope.is_empty()
+        || scope == "global"
+        || scope
+            .strip_prefix("friend:")
+            .map(|id| !id.trim().is_empty() && id.len() <= 128 && !id.contains(char::is_whitespace))
+            .unwrap_or(false)
+}
+
+/// 插件对某朋友是否生效：用户在详情里切换的范围存 settings `plugin.scope.<id>`
+/// （随备份往返），覆盖 manifest.scope——此前只有前端 UI 挂点认覆盖，
+/// 后端提示词包自动注入仍按 manifest，用户改成「仅某朋友」后其他朋友仍被注入。
+/// 覆盖值非法（导入包篡改等）时 fail-closed：不生效，绝不回落全局放大范围。
+pub fn plugin_scope_allows(
+    conn: &rusqlite::Connection,
+    plugin_id: &str,
+    manifest_scope: &str,
+    friend_id: &str,
+) -> bool {
+    let override_scope = crate::db::ops::get_setting(conn, &format!("plugin.scope.{plugin_id}"))
+        .ok()
+        .flatten();
+    let scope = match override_scope.as_deref() {
+        Some(s) if valid_plugin_scope(s) && !s.is_empty() => s,
+        Some(_) => return false,
+        None => manifest_scope,
+    };
+    scope.is_empty() || scope == "global" || scope == format!("friend:{friend_id}")
 }
 
 /// M9⑫：定版 12 个插件挂点 id（06-定版Demo 权威）。
@@ -294,14 +382,16 @@ pub fn package_signature(entries: &[(String, Vec<u8>)]) -> String {
         .filter(|(n, _)| n != "manifest.json")
         .collect();
     items.sort_by(|a, b| a.0.cmp(&b.0));
-    let mut buf: Vec<u8> = Vec::new();
+    // 流式哈希：旧实现先把全部条目拼成一份大 buf 再哈希，内存翻倍。
+    use sha2::Digest;
+    let mut hasher = sha2::Sha256::new();
     for (name, data) in items {
-        buf.extend_from_slice(name.as_bytes());
-        buf.push(0);
-        buf.extend_from_slice(data);
-        buf.push(0);
+        hasher.update(name.as_bytes());
+        hasher.update([0u8]);
+        hasher.update(data);
+        hasher.update([0u8]);
     }
-    crate::backup::sha256_hex(&buf)
+    hasher.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
 
 /// M9⑫：安装时签名是否有效（空签名 = 未签名包，不拒装但隔离运行）。
@@ -354,6 +444,18 @@ pub fn validate_package(bytes: &[u8]) -> Result<(PluginManifest, Vec<(String, Ve
     if manifest.name.is_empty() || manifest.version.is_empty() {
         return Err(err("manifest 缺少 name / version"));
     }
+    if manifest.name.chars().count() > 80
+        || manifest.version.len() > 32
+        || manifest.author.chars().count() > 80
+        || manifest.description.chars().count() > 500
+        || manifest.permissions.len() > 20
+        || manifest.permissions.iter().any(|p| p.chars().count() > 100)
+    {
+        return Err(err("manifest 字段超出长度上限"));
+    }
+    if !valid_plugin_scope(&manifest.scope) {
+        return Err(err("插件 scope 须为 global 或 friend:<friendId>"));
+    }
     match manifest.kind.as_str() {
         "theme" => {
             let vars = entries
@@ -376,7 +478,12 @@ pub fn validate_package(bytes: &[u8]) -> Result<(PluginManifest, Vec<(String, Ve
             }
         }
         "prompt" => {
-            let scope_ok = manifest.scope == "global" || manifest.scope.starts_with("friend:");
+            let scope_ok = manifest.scope == "global"
+                || manifest
+                    .scope
+                    .strip_prefix("friend:")
+                    .map(|id| !id.trim().is_empty())
+                    .unwrap_or(false);
             if !scope_ok {
                 return Err(err("提示词包 scope 须为 global 或 friend:<friendId>"));
             }
@@ -467,7 +574,7 @@ pub fn install(
             manifest.version,
             manifest.kind,
             dest.to_string_lossy(),
-            serde_json::to_string(&manifest).unwrap_or_default(),
+            serde_json::to_string(&manifest).map_err(|e| err(format!("manifest 序列化失败：{e}")))?,
             now,
         ],
     );
@@ -492,11 +599,21 @@ fn safe_join(base: &Path, name: &str) -> Result<PathBuf, DbError> {
 
 pub fn uninstall(conn: &rusqlite::Connection, install_root: &Path, id: &str) -> Result<(), DbError> {
     check_plugin_id(id)?;
+    // 先删登记再删文件：旧序文件先删、DB 失败时插件仍在列表但资产已没（假安装）。
+    let n = conn.execute("DELETE FROM plugins WHERE id = ?1", rusqlite::params![id])?;
+    if n == 0 {
+        return Err(err("插件不存在或已卸载"));
+    }
+    // 范围/底栏覆盖随插件一并清，防重装同 id 时旧范围幽灵复活。
+    let _ = conn.execute(
+        "DELETE FROM settings WHERE key IN (?1, ?2)",
+        rusqlite::params![format!("plugin.scope.{id}"), format!("plugin.tabbar.{id}")],
+    );
     let dest = install_root.join(id);
     if dest.exists() {
-        std::fs::remove_dir_all(&dest).map_err(|e| err(format!("删除插件目录失败：{e}")))?;
+        std::fs::remove_dir_all(&dest)
+            .map_err(|e| err(format!("插件已卸载登记，但目录删除失败（可手动清理）：{e}")))?;
     }
-    conn.execute("DELETE FROM plugins WHERE id = ?1", rusqlite::params![id])?;
     Ok(())
 }
 
@@ -564,10 +681,14 @@ pub fn list_installed(
 }
 
 pub fn set_enabled(conn: &rusqlite::Connection, id: &str, enabled: bool) -> Result<(), DbError> {
-    conn.execute(
-        "UPDATE plugins SET enabled = ?2, updated_at = ?3 WHERE id = ?1",
+    check_plugin_id(id)?;
+    let n = conn.execute(
+        "UPDATE plugins SET enabled = ?2, updated_at = ?3 WHERE id = ?1 AND deleted_at IS NULL",
         rusqlite::params![id, enabled as i64, crate::time::now_ms()],
     )?;
+    if n == 0 {
+        return Err(err("插件不存在"));
+    }
     Ok(())
 }
 
@@ -579,7 +700,12 @@ fn collect_files_recursive(dir: &Path, depth: u32, out: &mut Vec<std::path::Path
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
-    let mut entries: Vec<_> = rd.filter_map(|e| e.ok()).map(|e| e.path()).collect();
+    let mut entries: Vec<_> = rd
+        .filter_map(|e| e.ok())
+        // 不跟随符号链接：插件目录内链接指向目录外时，签名/表情读取不得越界读文件。
+        .filter(|e| e.file_type().map(|t| !t.is_symlink()).unwrap_or(false))
+        .map(|e| e.path())
+        .collect();
     entries.sort();
     for p in entries {
         if p.is_file() {
@@ -592,11 +718,28 @@ fn collect_files_recursive(dir: &Path, depth: u32, out: &mut Vec<std::path::Path
     }
 }
 
+/// 封顶读文件：先看 metadata 再读，篡改/导入的大文件不整份进内存。
+fn read_file_capped(path: &Path, max: u64) -> Result<Vec<u8>, DbError> {
+    let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    if len > max {
+        return Err(err(format!("插件文件过大：{}", path.display())));
+    }
+    let mut buf = Vec::with_capacity(len as usize);
+    std::fs::File::open(path)
+        .and_then(|f| f.take(max + 1).read_to_end(&mut buf))
+        .map_err(|e| err(format!("读取插件文件失败：{e}")))?;
+    if buf.len() as u64 > max {
+        return Err(err(format!("插件文件过大：{}", path.display())));
+    }
+    Ok(buf)
+}
+
 /// 表情包图片水合为 data URL（P05 表情面板真实可用）。
 pub fn emoji_images(install_root: &Path, id: &str) -> Result<Vec<(String, String)>, DbError> {
     check_plugin_id(id)?;
     let dir = install_root.join(id);
     let mut out = Vec::new();
+    let mut total_bytes = 0usize;
     let mut files: Vec<_> = Vec::new();
     collect_files_recursive(&dir, 3, &mut files);
     files.sort();
@@ -613,9 +756,16 @@ pub fn emoji_images(install_root: &Path, id: &str) -> Result<Vec<(String, String
         } else {
             continue;
         };
-        let data = std::fs::read(&path).map_err(|e| err(format!("读取表情文件失败：{e}")))?;
-        if data.len() > MAX_SINGLE_FILE_BYTES {
+        // 单张 10MB、总量 32MB、最多 512 张：旧实现全量 base64 回前端无总量封顶。
+        if out.len() >= 512 {
+            break;
+        }
+        let Ok(data) = read_file_capped(&path, MAX_SINGLE_FILE_BYTES as u64) else {
             continue;
+        };
+        total_bytes += data.len();
+        if total_bytes > 32 * 1024 * 1024 {
+            break;
         }
         let name = path.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
         out.push((
@@ -631,6 +781,7 @@ pub fn prompt_entries(install_root: &Path, id: &str) -> Result<Vec<(String, Stri
     check_plugin_id(id)?;
     let dir = install_root.join(id);
     let mut out = Vec::new();
+    let mut total_bytes = 0usize;
     let mut files: Vec<_> = Vec::new();
     collect_files_recursive(&dir, 3, &mut files);
     files.sort();
@@ -639,7 +790,13 @@ pub fn prompt_entries(install_root: &Path, id: &str) -> Result<Vec<(String, Stri
         if !(lower.ends_with(".txt") || lower.ends_with(".md")) {
             continue;
         }
-        let text = std::fs::read_to_string(&path).map_err(|e| err(format!("读取提示词文件失败：{e}")))?;
+        // 提示词总量 4MB 封顶：注入文本无上限会直接爆上下文与 Token。
+        let data = read_file_capped(&path, MAX_SINGLE_FILE_BYTES as u64)?;
+        total_bytes += data.len();
+        if total_bytes > 4 * 1024 * 1024 {
+            return Err(err("提示词包文本总量超上限（4MB）"));
+        }
+        let text = String::from_utf8_lossy(&data).to_string();
         let name = path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
         out.push((name, text));
     }
@@ -650,8 +807,8 @@ pub fn prompt_entries(install_root: &Path, id: &str) -> Result<Vec<(String, Stri
 pub fn theme_variables(install_root: &Path, id: &str) -> Result<serde_json::Value, DbError> {
     check_plugin_id(id)?;
     let path = install_root.join(id).join("variables.json");
-    let text = std::fs::read_to_string(&path).map_err(|e| err(format!("读取主题变量失败：{e}")))?;
-    check_theme_variables(&text)
+    let data = read_file_capped(&path, 1024 * 1024)?;
+    check_theme_variables(&String::from_utf8_lossy(&data))
 }
 
 /// M4 审计③：registry 条目 schema 校验（字段/类型/https/哈希格式），不合法视同该源失败。
@@ -710,15 +867,15 @@ pub async fn fetch_registry(urls: &[String]) -> Result<(String, serde_json::Valu
         .map_err(|e| err(format!("网络初始化失败: {e}")))?;
         match client.get(url).send().await {
             Ok(resp) if resp.status().is_success() => {
-                let limited = resp
-                    .content_length()
-                    .map(|l| l > 2 * 1024 * 1024)
-                    .unwrap_or(false);
-                if limited {
-                    last_err = format!("{url}: 清单响应超出大小上限");
-                    continue;
-                }
-                match resp.json::<serde_json::Value>().await {
+                // 流式封顶读：无 Content-Length 的 chunked 响应旧实现整份进内存后才校验。
+                let body = match crate::providers::read_body_capped(resp, 2 * 1024 * 1024).await {
+                    Ok(b) => b,
+                    Err(e) => {
+                        last_err = format!("{url}: {e}");
+                        continue;
+                    }
+                };
+                match serde_json::from_slice::<serde_json::Value>(&body) {
                     Ok(items) => match check_registry_items(&items) {
                         Ok(()) => return Ok((url.clone(), items)),
                         Err(e) => last_err = format!("{url}: 市场数据校验失败 {e}"),
@@ -738,8 +895,12 @@ pub async fn download_verified(url: &str, expect_sha256: &str) -> Result<Vec<u8>
     if !url.starts_with("https://") {
         return Err(err("下载源必须为 https"));
     }
-    // M5 修复轮 P1-29：重定向仅同 host https + 下载体积上限（与备份/更新同口径）。
-    const MAX_PLUGIN_ZIP_BYTES: u64 = 200 * 1024 * 1024;
+    if expect_sha256.len() != 64 || !expect_sha256.chars().all(|c| c.is_ascii_hexdigit()) {
+        return Err(err("期望 sha256 必须是 64 位十六进制"));
+    }
+    // M5 修复轮 P1-29：重定向仅同 host https + 下载体积上限。
+    // 上限与安装校验同口径 50MB：更大的包下载完也装不了，不白耗流量与内存。
+    const MAX_PLUGIN_ZIP_BYTES: u64 = MAX_PACKAGE_BYTES as u64;
     let client = crate::providers::http_client(
         std::time::Duration::from_secs(120),
         Some(crate::providers::same_host_redirect_policy(url)),
@@ -752,20 +913,9 @@ pub async fn download_verified(url: &str, expect_sha256: &str) -> Result<Vec<u8>
         .map_err(|e| err(format!("下载失败: {e}")))?
         .error_for_status()
         .map_err(|e| err(format!("下载失败: {e}")))?;
-    if resp
-        .content_length()
-        .map(|l| l > MAX_PLUGIN_ZIP_BYTES)
-        .unwrap_or(false)
-    {
-        return Err(err("插件包超出下载大小上限"));
-    }
-    let bytes = resp
-        .bytes()
+    let bytes = crate::providers::read_body_capped(resp, MAX_PLUGIN_ZIP_BYTES as usize)
         .await
         .map_err(|e| err(format!("下载读取失败: {e}")))?;
-    if bytes.len() as u64 > MAX_PLUGIN_ZIP_BYTES {
-        return Err(err("插件包超出下载大小上限"));
-    }
     use sha2::Digest;
     let mut hasher = sha2::Sha256::new();
     hasher.update(&bytes);
@@ -777,7 +927,7 @@ pub async fn download_verified(url: &str, expect_sha256: &str) -> Result<Vec<u8>
     if actual_hex.to_lowercase() != expect_sha256.trim().to_lowercase() {
         return Err(err(format!(
             "安全校验未通过，已拒绝安装（期望 {}…，实际 {}…）",
-            &expect_sha256[..expect_sha256.len().min(12)],
+            &expect_sha256[..12],
             &actual_hex[..12]
         )));
     }

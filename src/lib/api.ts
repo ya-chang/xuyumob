@@ -559,7 +559,7 @@ export const SETTING_KEYS = {
   notifySound: "notify.sound", // on | off
   ttsRate: "tts.rate", // 0.5-2.0
   lockEnabled: "lock.enabled",
-  lockTiming: "lock.timing", // cold | background
+  lockTiming: "lock.timing", // immediate | 1m | 5m（离开后锁定时机，定版三档）
   momentsCover: "moments.cover", // 动态页封面背景 data URL（本地裁剪后，settings 表持久化）
 } as const;
 
@@ -731,9 +731,11 @@ export const pluginApi = {
 // ---------------------------------------------------------------------------
 // M4 审计① P1：应用锁（BiometricPrompt 真锁）与系统通知真链路
 // ---------------------------------------------------------------------------
+/** 应用锁时机三档（定版）：离开即锁 / 离开 1 分钟后锁 / 离开 5 分钟后锁；冷启动恒锁。 */
+export type LockTiming = "immediate" | "1m" | "5m";
 export interface LockConfig {
   enabled: boolean;
-  timing: "cold" | "background";
+  timing: LockTiming;
   canAuth?: boolean;
 }
 
@@ -743,7 +745,7 @@ export interface NotifyPostResult {
 }
 
 export const appApi = {
-  lockSetConfig: (enabled: boolean, timing: "cold" | "background") =>
+  lockSetConfig: (enabled: boolean, timing: LockTiming) =>
     invoke<{ ok: boolean }>("app_lock_set_config", { enabled, timing }),
   lockAuth: (reason?: string) => invoke<{ ok: boolean }>("app_lock_auth", { reason: reason ?? null }),
   notifyPost: (title: string, body: string) =>
@@ -949,8 +951,9 @@ export const m9Api = {
   tokenBudget: () => invoke<TokenBudgetStatusView>("token_budget"),
   tokenBudgetSet: (monthlyBudget: number) => invoke<void>("token_budget_set", { monthlyBudget }),
   localUsage: () => invoke<LocalUsageView>("local_usage"),
-  // ⑪ 附件消息（image/camera → 消息流图片；file/location → meta.attach 标记 + 文本占位）
-  sendAttachment: (friendId: string, kind: "image" | "camera" | "file" | "location", data: string, name?: string) =>
+  // ⑪ 附件消息（image/camera → 消息流图片；voice → content_type=voice，name 传时长秒数；
+  // file/location → meta.attach 标记 + 文本占位）
+  sendAttachment: (friendId: string, kind: "image" | "camera" | "file" | "location" | "voice", data: string, name?: string) =>
     invoke<{ id: string }>("message_send_attachment", { friendId, kind, data, name: name ?? null }),
   // ⑩ 单朋友 .xuyu 包：预计大小 / 导出（可密码加密）/ 预览 / 导入恢复
   friendPackEstimate: (friendId: string, sections: FriendPackSectionsInput) =>

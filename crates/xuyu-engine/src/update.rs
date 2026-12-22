@@ -106,11 +106,10 @@ pub async fn fetch_manifest(urls: &[&str]) -> Result<UpdateManifest, EngineError
     for url in urls {
         match client.get(*url).send().await {
             Ok(resp) if resp.status().is_success() => {
-                let text = resp.text().await.map_err(|e| err(e.to_string()))?;
-                if text.len() as u64 > MAX_MANIFEST_BYTES {
-                    return Err(err("更新清单超出大小上限"));
-                }
-                return parse_manifest(&text);
+                let body = crate::providers::read_body_capped(resp, MAX_MANIFEST_BYTES as usize)
+                    .await
+                    .map_err(err)?;
+                return parse_manifest(&String::from_utf8_lossy(&body));
             }
             Ok(resp) => last = format!("{url} → HTTP {}", resp.status()),
             Err(e) => last = format!("{url} → {e}"),
@@ -143,8 +142,8 @@ pub async fn download_apk(
     if !is_trusted_apk_url(url) {
         return Err(err("下载地址不在 HTTPS 白名单内"));
     }
-    let expect = expect_sha256.to_ascii_lowercase();
-    if expect.len() != 64 {
+    let expect = expect_sha256.trim().to_ascii_lowercase();
+    if expect.len() != 64 || !expect.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(err("期望 sha256 非法"));
     }
     std::fs::create_dir_all(dir).map_err(|e| err(e.to_string()))?;
@@ -159,31 +158,26 @@ pub async fn download_apk(
         .await
         .and_then(|r| r.error_for_status())
         .map_err(|e| err(format!("下载失败：{e}")))?;
-    // P1-25：体积上限（Content-Length 预检 + 实际字节二次校验），防超大响应 OOM。
-    if resp
-        .content_length()
-        .map(|len| len > MAX_APK_BYTES)
-        .unwrap_or(false)
-    {
-        return Err(err(format!("APK 超出下载大小上限（{}MB）", MAX_APK_BYTES / 1024 / 1024)));
-    }
-    let bytes = resp
-        .bytes()
+    // P1-25：体积上限流式封顶（chunked 无长度头也挡得住），防超大响应 OOM。
+    let bytes = crate::providers::read_body_capped(resp, MAX_APK_BYTES as usize)
         .await
         .map_err(|e| err(format!("下载失败：{e}")))?;
-    if bytes.len() as u64 > MAX_APK_BYTES {
-        return Err(err(format!("APK 超出下载大小上限（{}MB）", MAX_APK_BYTES / 1024 / 1024)));
-    }
     let actual = sha256_hex(&bytes);
     if actual != expect {
         return Err(err(format!(
             "APK 哈希校验失败（期望 {expect}，实际 {actual}），已拒绝安装"
         )));
     }
+    // 文件名只取白名单字符段：URL 尾段含 ../%2e 等一律回退固定名，防写出 updates/。
     let file_name = url
         .rsplit('/')
         .next()
-        .filter(|s| s.ends_with(".apk"))
+        .filter(|s| {
+            s.ends_with(".apk")
+                && s.len() > 4
+                && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+                && !s.starts_with('.')
+        })
         .unwrap_or("update.apk")
         .to_string();
     let path = dir.join(&file_name);

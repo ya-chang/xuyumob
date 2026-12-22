@@ -179,6 +179,17 @@ function broadcastPluginsChanged(): void {
   window.dispatchEvent(new CustomEvent("xuyu-plugins-changed"));
 }
 
+/** 显示扩展位标注（定版插件中心开关）：开=空槽虚线占位+slot 名（核对用）；
+ *  关=生产样子（空槽不占位）。默认关，本机保存，广播即时联动各挂点。 */
+export const SLOT_MARKS_KEY = "xuyu.plugins.slotMarks";
+export function slotMarksOn(): boolean {
+  try { return localStorage.getItem(SLOT_MARKS_KEY) === "1"; } catch { return false; }
+}
+export function setSlotMarks(on: boolean): void {
+  try { localStorage.setItem(SLOT_MARKS_KEY, on ? "1" : "0"); } catch { /* 忽略 */ }
+  window.dispatchEvent(new CustomEvent("xuyu-slot-marks-changed"));
+}
+
 const SLOT_LABEL: Record<string, string> = {
   "chat.attach": "聊天附件面板", "chat.emoji": "表情面板", "message.actions": "消息菜单",
   "chat.settings": "聊天设置", "friend.detail": "朋友详情", "moments.compose": "发动态",
@@ -218,7 +229,7 @@ function PluginDetailSheet({
       setScope(effectivePluginScope(plugin));
       setShowTabbar(tabbarShown(plugin.id));
     });
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 详情挂载时按 plugin.id 回填一次，plugin 对象引用变化不重读
   }, [plugin.id]);
 
   const applyScope = (next: string) => {
@@ -453,6 +464,12 @@ export function PluginSlot({
   const [expanded, setExpanded] = useState(false);
   const [detail, setDetail] = useState<InstalledPluginInfo | null>(null);
   const [page, setPage] = useState<SlotItem | null>(null);
+  const [marks, setMarks] = useState<boolean>(slotMarksOn);
+  useEffect(() => {
+    const onMarks = () => setMarks(slotMarksOn());
+    window.addEventListener("xuyu-slot-marks-changed", onMarks);
+    return () => window.removeEventListener("xuyu-slot-marks-changed", onMarks);
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -657,6 +674,26 @@ export function PluginSlot({
   }
 
   if (items.length === 0) {
+    if (marks && loaded) {
+      // 扩展位标注开：虚线占位 + slot 名（Demo 核对用），点按去插件中心；关掉即生产样子。
+      return (
+        <>
+          <button
+            type="button"
+            className={`plugin-slot-mark plugin-slot-mark--${id.replace(".", "-")}`}
+            data-plugin-slot={id}
+            data-testid={`plugin-slot-mark-${id}`}
+            aria-label={`插件扩展位 ${id}，去插件中心`}
+            onClick={() => { onAction?.(); navigate("/plugins"); }}
+          >
+            <span aria-hidden="true">＋</span>
+            <span>插件位</span>
+            <code>{id}</code>
+          </button>
+          {sheets}
+        </>
+      );
+    }
     // 空槽不占位：hidden 空节点（仅供挂点核对），生产无视觉
     return (
       <>

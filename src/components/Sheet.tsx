@@ -2,6 +2,8 @@
  * 统一底部弹层（UI 重做轮 M6U-A）。
  * 全仓唯一 sheet 实现：贴底满宽、顶部圆角、安全区、标题横排、role=dialog/aria-modal、
  * 打开移焦关闭还焦、Escape/遮罩关闭。禁止再手写 sheet-mask > sheet 结构。
+ * 形态标注（定版一屏原则）：菜单/表单类抽屉走本 Sheet；附件/表情面板、设置分组折叠、
+ * 分段切换为内联展开形态（保留，不改抽屉），与 Sheet 互斥、关闭即不可见。
  * 规则来源：shadcn「Dialog/Sheet 必须有 Title」、web-design-guidelines「overscroll-behavior:
  * contain in modals/drawers/sheets」「Sticky overlays must not cover the focused element」、
  * frontend-ui-engineering「Focus Management / ARIA Labels」。

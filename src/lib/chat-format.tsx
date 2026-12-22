@@ -77,13 +77,13 @@ export function renderRich(text: string): ReactNode[] {
         else if (m[4] != null) {
           // 审计⑧（M3）：Markdown 链接渲染为可点链接
           parts.push(
-            <a className="msg-link" href={m[4]} target="_blank" rel="noreferrer" key={key++} data-testid="msg-link">
+            <a className="msg-link" href={m[4]} target="_blank" rel="noopener noreferrer" key={key++} data-testid="msg-link">
               {m[3]}
             </a>,
           );
         } else {
           parts.push(
-            <a className="msg-link" href={m[5]} target="_blank" rel="noreferrer" key={key++} data-testid="msg-link">
+            <a className="msg-link" href={m[5]} target="_blank" rel="noopener noreferrer" key={key++} data-testid="msg-link">
               {m[5]}
             </a>,
           );

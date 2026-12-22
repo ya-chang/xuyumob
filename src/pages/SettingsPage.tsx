@@ -9,7 +9,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { ReactElement } from "react";
 import { Icon, type IconName } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
-import { SETTING_KEYS, api, appApi } from "../lib/api";
+import { SETTING_KEYS, api, appApi, type LockTiming } from "../lib/api";
 import { broadcastLanguage, useLang, type I18nKey } from "../lib/i18n";
 import {
   normalizeSoundChoice,
@@ -128,6 +128,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
   const [wiping, setWiping] = useState(false);
   const [cacheBytes, setCacheBytes] = useState<number | null>(null);
   const [folds, setFolds] = useState<Record<string, boolean>>(loadFolds);
+  const [lockPreview, setLockPreview] = useState(false);
 
   const measureCache = async () => {
     setCacheBytes(await measureClearableCache());
@@ -142,7 +143,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
       appApi.notifyGranted().then((r) => setNotifyGranted(r.granted)).catch(() => setNotifyGranted(null));
       void measureCache();
     })();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 挂载时加载一次全部设置，measureCache 为当次闭包
   }, []);
 
   /** 设置写入：乐观更新 + 失败回滚（写失败还原旧值并提示）；返回是否落库成功。 */
@@ -168,16 +169,17 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
     });
   };
 
-  /** 锁配置写 settings 后镜像到 Kotlin 侧（冷启动/切后台真锁消费）。
-   *  关闭应用锁先走生物验证（后端鉴权窗校验，防未鉴权关锁绕过）。 */
+  /** 锁配置写 settings 后镜像到 Kotlin 侧（冷启动恒锁 + 离开后三档时机真锁消费）。
+   *  关闭应用锁先走生物验证（后端鉴权窗校验，防未鉴权关锁绕过）。
+   *  旧值 cold/background 迁移口径：cold→immediate、background→immediate。 */
+  const normalizeLockTiming = (v: string | undefined): LockTiming =>
+    v === "1m" || v === "5m" ? v : "immediate";
   const setLock = (key: string, value: string) => {
     const enabled = key === SETTING_KEYS.lockEnabled ? value === "1" : fmtToggle(values[SETTING_KEYS.lockEnabled] ?? null, false);
-    const timing = key === SETTING_KEYS.lockTiming ? value : values[SETTING_KEYS.lockTiming] || "cold";
+    const timing = normalizeLockTiming(key === SETTING_KEYS.lockTiming ? value : values[SETTING_KEYS.lockTiming]);
     const apply = () => {
       void set(key, value);
-      void appApi
-        .lockSetConfig(enabled, timing === "background" ? "background" : "cold")
-        .catch((e) => setToast(String(e)));
+      void appApi.lockSetConfig(enabled, timing).catch((e) => setToast(String(e)));
     };
     if (key === SETTING_KEYS.lockEnabled && !enabled) {
       void appApi
@@ -485,26 +487,34 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
               </label>
             </div>
             <div className="form-field">
-              <span className="form-label">{t("privacy.lockTiming")}</span>
+              <span className="form-label">{t("privacy.lockTiming")}<small>冷启动恒锁；离开应用后按所选时机再锁</small></span>
               <div className="segmented" data-testid="p14-lock-timing">
                 {(
                   [
-                    ["cold", "lock.cold"],
-                    ["background", "lock.background"],
+                    ["immediate", "lock.immediate"],
+                    ["1m", "lock.1m"],
+                    ["5m", "lock.5m"],
                   ] as const
-                ).map(([v, labelKey]) => (
-                  <button
-                    key={v}
-                    type="button"
-                    className={`segmented__item ${(values[SETTING_KEYS.lockTiming] || "cold") === v ? "is-active" : ""}`}
-                    aria-pressed={(values[SETTING_KEYS.lockTiming] || "cold") === v}
-                    disabled={!toggle(SETTING_KEYS.lockEnabled, false)}
-                    onClick={() => setLock(SETTING_KEYS.lockTiming, v)}
-                  >
-                    {t(labelKey)}
-                  </button>
-                ))}
+                ).map(([v, labelKey]) => {
+                  const cur = values[SETTING_KEYS.lockTiming] === "1m" || values[SETTING_KEYS.lockTiming] === "5m"
+                    ? values[SETTING_KEYS.lockTiming] : "immediate";
+                  return (
+                    <button
+                      key={v}
+                      type="button"
+                      className={`segmented__item ${cur === v ? "is-active" : ""}`}
+                      aria-pressed={cur === v}
+                      data-testid={`p14-lock-timing-${v}`}
+                      disabled={!toggle(SETTING_KEYS.lockEnabled, false)}
+                      onClick={() => setLock(SETTING_KEYS.lockTiming, v)}
+                    >
+                      {t(labelKey)}
+                    </button>
+                  );
+                })}
               </div>
+              <button type="button" className="ghost-button" data-testid="p14-lock-preview"
+                onClick={() => setLockPreview(true)}>{t("lock.preview")}</button>
             </div>
           </>,
         )}
@@ -611,6 +621,24 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
                 {wiping ? t("danger.wiping") : t("danger.wipeConfirm")}
               </button>
             </div>
+        </Sheet>
+      ) : null}
+      {lockPreview ? (
+        <Sheet onClose={() => setLockPreview(false)} testId="p14-lock-preview-sheet" title={<>{t("lock.preview")}</>}>
+          {/* 锁屏预览（定版 sheet-setpin「保存并预览锁屏」）：只预览遮罩样子，不真锁；
+              真锁由 Kotlin 全屏遮罩 + 系统指纹/PIN 承担，锁屏不泄露聊天内容。 */}
+          <div className="lock-preview" data-testid="p14-lock-preview-body">
+            <Icon name="lock" size={28} />
+            <p className="lock-preview__title">絮语已锁定</p>
+            <p className="lock-preview__hint">验证身份后继续使用</p>
+            <button type="button" className="primary-button" data-testid="p14-lock-preview-auth"
+              onClick={() => {
+                void appApi.lockAuth("预览验证身份")
+                  .then((r) => setToast(r.ok ? "验证通过（预览）" : "验证未完成"))
+                  .catch((e) => setToast(String(e)));
+              }}>验证身份解锁</button>
+            <button type="button" className="ghost-button" onClick={() => setLockPreview(false)}>关闭预览</button>
+          </div>
         </Sheet>
       ) : null}
     </section>

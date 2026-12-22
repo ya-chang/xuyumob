@@ -15,15 +15,13 @@ export interface ThemeConfig {
   cssVars?: Record<string, string>;
 }
 
-export const ACCENT_PRESETS = [
-  "#476b9c", // Demo 蓝灰（默认）
-  "#e5484d", // 珊瑚红
-  "#e8833a", // 暖橙
-  "#3aa675", // 森绿
-  "#8a5cf6", // 梦紫
-  "#d24a9c", // 玫粉
-  "#2aa5b5", // 湖青
-  "#5b6472", // 岩灰
+/** 定版强调色五色（06 Demo）：蓝灰 / 松绿 / 陶土 / 黛紫 / 墨灰，全 App 唯一强调。 */
+export const ACCENT_PRESETS: Array<[string, string]> = [
+  ["#476b9c", "蓝灰"],
+  ["#5f7d6a", "松绿"],
+  ["#8d6a5f", "陶土"],
+  ["#6a5f8d", "黛紫"],
+  ["#4a4f55", "墨灰"],
 ];
 
 export const DEFAULT_THEME: ThemeConfig = {
@@ -51,6 +49,12 @@ export function loadTheme(): ThemeConfig {
   const cfg = readJson<ThemeConfig>(KEY, DEFAULT_THEME);
   // 旧默认强调色迁移到 Demo 蓝灰（用户手选其它预设不受影响）
   if (cfg.accent === "#2f6fed") cfg.accent = DEFAULT_THEME.accent;
+  // 旧色板（岩灰/森绿/湖青/梦紫等非定版色）迁移到最接近的定版五色，不留色板外强调色
+  const legacyAccent: Record<string, string> = {
+    "#5b6472": "#4a4f55", "#3aa675": "#5f7d6a", "#2aa5b5": "#476b9c",
+    "#8a5cf6": "#6a5f8d", "#e5484d": "#8d6a5f", "#e8833a": "#8d6a5f", "#d24a9c": "#6a5f8d",
+  };
+  if (legacyAccent[cfg.accent]) cfg.accent = legacyAccent[cfg.accent];
   return cfg;
 }
 

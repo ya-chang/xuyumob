@@ -31,13 +31,15 @@ pub struct BackupStats {
     pub last_backup_at: i64,
 }
 
-fn dir_size(path: &std::path::Path) -> u64 {
+fn dir_size(path: &std::path::Path, depth: u32) -> u64 {
+    if depth == 0 { return 0; }
     let mut total = 0u64;
     if let Ok(rd) = std::fs::read_dir(path) {
         for entry in rd.filter_map(|e| e.ok()) {
-            let p = entry.path();
-            if p.is_dir() {
-                total += dir_size(&p);
+            let Ok(ft) = entry.file_type() else { continue };
+            if ft.is_symlink() { continue; }
+            if ft.is_dir() {
+                total += dir_size(&entry.path(), depth - 1);
             } else if let Ok(meta) = entry.metadata() {
                 total += meta.len();
             }
@@ -51,8 +53,8 @@ fn dir_size(path: &std::path::Path) -> u64 {
 pub fn backup_stats(state: State<'_, AppState>) -> Result<BackupStats, String> {
     let db = crate::state::lock_recover(&state.db);
     let conn = db.conn();
-    let count = |sql: &str| -> i64 {
-        conn.query_row(sql, [], |r| r.get(0)).unwrap_or(0)
+    let count = |sql: &str| -> Result<i64, String> {
+        conn.query_row(sql, [], |r| r.get(0)).map_err(|e| e.to_string())
     };
     let last_backup_at: i64 = conn
         .query_row(
@@ -63,18 +65,11 @@ pub fn backup_stats(state: State<'_, AppState>) -> Result<BackupStats, String> {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
-    let db_bytes = std::fs::metadata(state.data_dir.join("xuyu.db"))
-        .map(|m| m.len())
-        .or_else(|_| std::fs::metadata(state.data_dir.join("xuyumob.db")).map(|m| m.len()))
-        .unwrap_or(0);
-    let total = db_bytes
-        + dir_size(&state.data_dir.join("moments"))
-        + dir_size(&state.data_dir.join("plugins"))
-        + dir_size(&state.data_dir.join("chat-bg"));
+    let total = dir_size(&state.data_dir, 8);
     Ok(BackupStats {
-        friend_count: count("SELECT count(*) FROM friends WHERE deleted_at IS NULL"),
-        message_count: count("SELECT count(*) FROM messages WHERE deleted_at IS NULL"),
-        moment_count: count("SELECT count(*) FROM moments WHERE deleted_at IS NULL"),
+        friend_count: count("SELECT count(*) FROM friends WHERE deleted_at IS NULL")?,
+        message_count: count("SELECT count(*) FROM messages WHERE deleted_at IS NULL")?,
+        moment_count: count("SELECT count(*) FROM moments WHERE deleted_at IS NULL")?,
         total_bytes: total,
         last_backup_at,
     })
@@ -129,6 +124,7 @@ fn crate_xuyu_time_ms() -> i64 {
 /// M9⑩：加密包传 password 解密；缺密码明确报错。
 #[tauri::command]
 pub fn backup_preview(b64: String, password: Option<String>) -> Result<BackupPreview, String> {
+    if b64.len() > 700 * 1024 * 1024 { return Err("备份包过大".to_string()); }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(b64.trim())
         .map_err(|e| format!("备份包解码失败: {e}"))?;
@@ -144,13 +140,14 @@ pub fn backup_import(
     mode: String,
     password: Option<String>,
 ) -> Result<ImportReport, String> {
+    if b64.len() > 700 * 1024 * 1024 { return Err("备份包过大".to_string()); }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(b64.trim())
         .map_err(|e| format!("备份包解码失败: {e}"))?;
-    let import_mode = if mode == "overwrite" {
-        ImportMode::Overwrite
-    } else {
-        ImportMode::Merge
+    let import_mode = match mode.as_str() {
+        "merge" => ImportMode::Merge,
+        "overwrite" => ImportMode::Overwrite,
+        other => return Err(format!("不支持的导入模式：{other}")),
     };
     let db = crate::state::lock_recover(&state.db);
     let report = backup::import_backup_with_password(
@@ -179,8 +176,8 @@ pub fn backup_auto_run(
     backup::auto_backup(
         db.conn(),
         &state.data_dir,
-        max_copies.max(1) as usize,
-        interval_days,
+        max_copies.clamp(1, 100) as usize,
+        interval_days.clamp(0, 3650),
         env!("CARGO_PKG_VERSION"),
     )
     .map_err(|e| e.to_string())

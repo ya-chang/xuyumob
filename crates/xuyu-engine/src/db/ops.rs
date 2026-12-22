@@ -597,8 +597,24 @@ pub fn insert_friend_full(conn: &Connection, f: &FriendFull) -> Result<()> {
 
 /// 移动分组（M3 审计⑩ P02）：只改 group_name，不动人设其他字段。
 pub fn set_friend_group(conn: &Connection, id: &str, group_name: Option<&str>) -> Result<usize> {
+    let group_name = group_name.map(str::trim).filter(|g| !g.is_empty());
+    if let Some(g) = group_name {
+        if g.chars().count() > 40 {
+            return Err(crate::error::EngineError::InvalidInput(
+                "分组名最多 40 字".into(),
+            ));
+        }
+        // 分组实体同步建（只写 friends.group_name 会让分组管理页看不到该组）。
+        let now = crate::time::now_ms();
+        conn.execute(
+            "INSERT INTO friend_groups (id, name, sort_order, created_at, updated_at)
+             VALUES (?1, ?2, 0, ?3, ?3)
+             ON CONFLICT(name) WHERE deleted_at IS NULL DO NOTHING",
+            params![uuid::Uuid::new_v4().to_string(), g, now],
+        )?;
+    }
     Ok(conn.execute(
-        "UPDATE friends SET group_name = ?2, updated_at = ?3 WHERE id = ?1",
+        "UPDATE friends SET group_name = ?2, updated_at = ?3 WHERE id = ?1 AND deleted_at IS NULL",
         params![id, group_name, crate::time::now_ms()],
     )?)
 }
@@ -610,6 +626,16 @@ pub fn set_friend_group(conn: &Connection, id: &str, group_name: Option<&str>) -
 /// M9 新四表（prompt_packs/friend_groups/moment_comments/moment_likes）一并清空，
 /// 否则「清空全部数据」后提示词包/分组/动态互动仍残留。
 pub fn wipe_all_data(conn: &Connection) -> Result<()> {
+    // 失败必须回滚：旧 execute_batch 中途出错会留下未提交事务，
+    // 后续所有写都在这个悬空事务里、连接关闭时被静默回滚。
+    let result = wipe_all_data_inner(conn);
+    if result.is_err() {
+        let _ = conn.execute("ROLLBACK", []);
+    }
+    result
+}
+
+fn wipe_all_data_inner(conn: &Connection) -> Result<()> {
     conn.execute_batch(
         "BEGIN IMMEDIATE;
          DELETE FROM moment_comments;
@@ -676,6 +702,48 @@ pub fn get_friend_full(conn: &Connection, id: &str) -> Result<Option<FriendFull>
     Ok(row)
 }
 
+/// 通讯录简表：只取列表渲染需要的列（旧 friend_list 拉全行含 persona/cover
+/// 大字段，朋友多时每次进通讯录都全量搬运）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct FriendBrief {
+    pub id: String,
+    pub name: String,
+    pub remark: Option<String>,
+    pub avatar_path: Option<String>,
+    pub signature: Option<String>,
+    pub group_name: Option<String>,
+    pub is_pinned: bool,
+    pub sort_order: i64,
+    pub tags: String,
+    pub schedule: String,
+    pub model_binding: Option<String>,
+}
+
+pub fn list_friends_brief(conn: &Connection) -> Result<Vec<FriendBrief>> {
+    let mut stmt = conn.prepare(
+        "SELECT id, name, remark, avatar_path, signature, group_name, is_pinned, sort_order, tags, schedule, model_binding
+         FROM friends WHERE deleted_at IS NULL
+         ORDER BY is_pinned DESC, sort_order ASC, created_at ASC",
+    )?;
+    let rows = stmt.query_map([], |row| {
+        Ok(FriendBrief {
+            id: row.get(0)?,
+            name: row.get(1)?,
+            remark: row.get(2)?,
+            avatar_path: row.get(3)?,
+            signature: row.get(4)?,
+            group_name: row.get(5)?,
+            is_pinned: row.get::<_, i64>(6)? != 0,
+            sort_order: row.get(7)?,
+            tags: row.get::<_, Option<String>>(8)?.unwrap_or_default(),
+            schedule: row.get::<_, Option<String>>(9)?.unwrap_or_default(),
+            model_binding: row.get(10)?,
+        })
+    })?;
+    Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+}
+
 pub fn list_friends_full(conn: &Connection) -> Result<Vec<FriendFull>> {
     let mut stmt = conn.prepare(&format!(
         "SELECT {FRIEND_FULL_COLS} FROM friends
@@ -709,6 +777,15 @@ pub fn find_friend_by_name(
 /// M5 修复轮 P0-7：补齐 moments（软删）与 memory_raw/lorebook_triggers（无 deleted_at，硬删）。
 /// M9：补齐专属 prompt_packs、moment_comments（软删）与 moment_likes（硬删）残留。
 pub fn purge_friend(conn: &Connection, friend_id: &str, now: i64) -> Result<usize> {
+    conn.execute("BEGIN IMMEDIATE", [])?;
+    let result = purge_friend_inner(conn, friend_id, now);
+    match result {
+        Ok(v) => { conn.execute("COMMIT", [])?; Ok(v) }
+        Err(e) => { let _ = conn.execute("ROLLBACK", []); Err(e) }
+    }
+}
+
+fn purge_friend_inner(conn: &Connection, friend_id: &str, now: i64) -> Result<usize> {
     let tables = [
         "friends",
         "conversations",
@@ -759,6 +836,18 @@ pub fn purge_friend(conn: &Connection, friend_id: &str, now: i64) -> Result<usiz
          WHERE liker_friend_id = ?1
             OR moment_id IN (SELECT id FROM moments WHERE friend_id = ?1)",
         params![friend_id],
+    )?;
+    // per-friend settings 残留：记忆注入开关/计数、插件范围指向已删朋友。
+    total += conn.execute(
+        "DELETE FROM settings WHERE key IN (?1, ?2)",
+        params![
+            format!("memory.inject.{friend_id}"),
+            format!("memory.last_inject_tokens.{friend_id}")
+        ],
+    )?;
+    total += conn.execute(
+        "DELETE FROM settings WHERE key LIKE 'plugin.scope.%' AND value = ?1",
+        params![format!("friend:{friend_id}")],
     )?;
     Ok(total)
 }
@@ -817,6 +906,29 @@ pub fn replace_lorebook(
     entries: &[LorebookEntry],
     now: i64,
 ) -> Result<()> {
+    if entries.len() > 500 {
+        return Err(crate::error::EngineError::InvalidInput(
+            "世界书条目最多 500 条".into(),
+        ));
+    }
+    let mut seen_ids = std::collections::HashSet::new();
+    for e in entries {
+        if e.id.trim().is_empty() || !seen_ids.insert(e.id.as_str()) {
+            return Err(crate::error::EngineError::InvalidInput(
+                "世界书条目 id 为空或重复".into(),
+            ));
+        }
+        if e.content.len() > 50_000 || e.title.chars().count() > 120 {
+            return Err(crate::error::EngineError::InvalidInput(
+                "世界书条目标题/内容过长".into(),
+            ));
+        }
+        if e.keywords.len() > 50 || e.keywords.iter().any(|k| k.chars().count() > 60) {
+            return Err(crate::error::EngineError::InvalidInput(
+                "世界书关键词过多或过长".into(),
+            ));
+        }
+    }
     // M5 修复轮 P1-35：事务原子保存——旧全量替换无事务，中途失败=旧条目已软删、
     // 新条目只插一半（半损）；现整体提交或整体回滚。
     conn.execute("BEGIN IMMEDIATE", [])?;
@@ -840,7 +952,7 @@ pub fn replace_lorebook(
                 e.id,
                 e.friend_id,
                 e.title,
-                serde_json::to_string(&e.keywords).unwrap_or_else(|_| "[]".into()),
+                serde_json::to_string(&e.keywords)?,
                 e.content,
                 e.is_constant as i64,
                 e.priority,

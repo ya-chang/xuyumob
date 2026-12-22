@@ -105,9 +105,9 @@ pub fn sanitize_log_message(message: &str) -> String {
                 continue;
             }
         }
-        // ② Bearer <token>
-        let lower = rest.to_ascii_lowercase();
-        if lower.starts_with("bearer ") {
+        // ② Bearer <token>（字节级大小写不敏感；旧实现每位置整串
+        // to_ascii_lowercase，长消息 O(n²) 分配）
+        if rest.len() >= 7 && rest.as_bytes()[..7].eq_ignore_ascii_case(b"bearer ") {
             let tail = &rest[7..];
             let run = tail
                 .chars()
@@ -170,7 +170,8 @@ pub fn append_log(log_dir: &Path, level: &str, message: &str) -> std::io::Result
             rotate_logs(log_dir);
         }
     }
-    let clean = sanitize_log_message(message).replace(['\r', '\n'], " ");
+    let capped: String = message.chars().take(8192).collect();
+    let clean = sanitize_log_message(&capped).replace(['\r', '\n'], " ");
     let line = format!("{} {} {}\n", now_ms(), level, clean);
     let mut file = fs::OpenOptions::new().create(true).append(true).open(path)?;
     file.write_all(line.as_bytes())

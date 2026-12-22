@@ -3,8 +3,8 @@
 export const navHint: {
   /** P01 搜索命中聊天记录后，ChatPage 挂载时滚动定位并高亮该消息 */
   chatAnchor?: string;
-  /** P01/P02「导入角色卡」入口：NewFriendPage 挂载时直接展开导入面板 */
-  friendPageTab?: "import";
+  /** P01/P02 新建抽屉入口：NewFriendPage 挂载时直达对应分段（空白/模板/导入） */
+  friendPageTab?: "blank" | "template" | "import";
   /** P06「聊天背景」行：进入 P10 时定位到该朋友的单独聊天背景设置 */
   appearanceFriend?: string;
 } = {};
@@ -15,7 +15,7 @@ export function takeChatAnchor(): string | undefined {
   return v;
 }
 
-export function takeFriendPageTab(): "import" | undefined {
+export function takeFriendPageTab(): "blank" | "template" | "import" | undefined {
   const v = navHint.friendPageTab;
   delete navHint.friendPageTab;
   return v;

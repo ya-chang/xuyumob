@@ -233,11 +233,20 @@ fn prompt_pack_block(
     order: &[String],
 ) -> Option<(String, i64)> {
     let packs = xuyu_engine::plugin::list_installed(conn, root).unwrap_or_default();
-    let friend_scope = format!("friend:{}", friend_id);
-    let scope_ok =
-        |p: &xuyu_engine::plugin::InstalledPlugin| -> bool {
-            p.enabled && (p.manifest.scope == "global" || p.manifest.scope == friend_scope)
-        };
+    // 生效范围以 settings 覆盖为准（plugin.scope.<id>，用户在插件页切换后
+    // 后端注入必须跟随；旧实现只认 manifest.scope，改「仅某朋友」后仍串注入）。
+    // manifest 声明签名但落盘校验失败 = 内容被篡改，不注入；未签名包保留
+    // 用户主动安装的既有行为。
+    let scope_ok = |p: &xuyu_engine::plugin::InstalledPlugin| -> bool {
+        p.enabled
+            && (p.manifest.signature.is_empty() || p.verified)
+            && xuyu_engine::plugin::plugin_scope_allows(
+                conn,
+                &p.id,
+                &p.manifest.scope,
+                friend_id,
+            )
+    };
     let mut picked: Vec<(String, String)> = Vec::new();
     let collect = |p: &xuyu_engine::plugin::InstalledPlugin, picked: &mut Vec<(String, String)>| {
         if let Ok(entries) = xuyu_engine::plugin::prompt_entries(root, &p.id) {
@@ -251,12 +260,15 @@ fn prompt_pack_block(
             }
         }
     };
+    let mut picked_ids = std::collections::HashSet::new();
     for id in order {
         if let Some(p) = packs.iter().find(|p| &p.id == id && scope_ok(p)) {
-            collect(p, &mut picked);
+            if picked_ids.insert(p.id.clone()) {
+                collect(p, &mut picked);
+            }
         }
     }
-    for p in packs.iter().filter(|p| scope_ok(p) && !order.contains(&p.id)) {
+    for p in packs.iter().filter(|p| scope_ok(p) && !picked_ids.contains(&p.id)) {
         collect(p, &mut picked);
     }
     // M9⑥：用户提示词包（prompt_packs 表）与插件包同语义注入——enabled 且 scope
@@ -970,27 +982,50 @@ pub fn chat_messages(
         .map_err(|e| e.to_string())?;
     // M9③：引用删除标记——meta.quoteId 指向的消息已删/不存在时补 quoteDeleted，
     // 前端引用块据此渲染墓碑样式；跳转按 quoteId 精确匹配。
+    // quote 存在性一次 IN 查询取齐（旧实现逐行查，200 行 = 200 次查询）。
+    let mut quote_ids: Vec<String> = Vec::new();
+    for row in rows.iter() {
+        if let Some(meta_str) = row.meta.as_deref() {
+            if let Ok(meta) = serde_json::from_str::<serde_json::Value>(meta_str) {
+                if let Some(qid) = meta.get("quoteId").and_then(|v| v.as_str()) {
+                    if !quote_ids.iter().any(|q| q == qid) {
+                        quote_ids.push(qid.to_string());
+                    }
+                }
+            }
+        }
+    }
+    let mut existing_quotes = std::collections::HashSet::new();
+    if !quote_ids.is_empty() {
+        let placeholders = (2..2 + quote_ids.len())
+            .map(|i| format!("?{i}"))
+            .collect::<Vec<_>>()
+            .join(", ");
+        let mut args: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(friend_id.clone())];
+        for qid in &quote_ids {
+            args.push(Box::new(qid.clone()));
+        }
+        let params_ref: Vec<&dyn rusqlite::ToSql> = args.iter().map(|b| b.as_ref()).collect();
+        if let Ok(mut stmt) = conn.prepare(&format!(
+            "SELECT id FROM messages WHERE friend_id = ?1 AND deleted_at IS NULL AND id IN ({placeholders})"
+        )) {
+            if let Ok(found) = stmt.query_map(params_ref.as_slice(), |r| r.get::<_, String>(0)) {
+                for id in found.flatten() {
+                    existing_quotes.insert(id);
+                }
+            }
+        }
+    }
     for row in rows.iter_mut() {
         let Some(meta_str) = row.meta.as_deref() else { continue };
         let Ok(mut meta) = serde_json::from_str::<serde_json::Value>(meta_str) else {
             continue;
         };
-        let Some(quote_id) = meta
-            .get("quoteId")
-            .and_then(|v| v.as_str())
-            .map(|s| s.to_string())
+        let Some(quote_id) = meta.get("quoteId").and_then(|v| v.as_str()).map(|s| s.to_string())
         else {
             continue;
         };
-        let exists: bool = conn
-            .query_row(
-                "SELECT COUNT(*) FROM messages WHERE id = ?1 AND friend_id = ?2 AND deleted_at IS NULL",
-                rusqlite::params![quote_id, friend_id],
-                |r| r.get::<_, i64>(0),
-            )
-            .map(|n| n > 0)
-            .unwrap_or(false);
-        if !exists {
+        if !existing_quotes.contains(&quote_id) {
             if let Some(obj) = meta.as_object_mut() {
                 obj.insert("quoteDeleted".into(), json!(true));
                 row.meta = Some(meta.to_string());
@@ -1096,7 +1131,8 @@ pub fn chat_retry(
             return Err("回复已不存在".to_string());
         }
         let first_ts = group[0].created_at;
-        let user = list_chat_messages(conn, &friend_id, 30, Some(first_ts), None)
+        // 复合游标：同毫秒用户消息不被 created_at < first_ts 漏掉。
+        let user = list_chat_messages(conn, &friend_id, 30, Some(first_ts), Some(group[0].row_id))
             .map_err(|e| e.to_string())?
             .into_iter()
             .find(|r| r.role == "user")
@@ -1269,7 +1305,9 @@ fn start_generation(
                 summary_usage = summary_call.usage;
             }
             if let Some(reasoning) = event.reasoning.as_deref() {
-                reasoning_acc.push_str(reasoning);
+                if reasoning_acc.len() < 512 * 1024 {
+                    reasoning_acc.push_str(reasoning);
+                }
             }
             // 维护本地累积（停止时留下的部分）
             if !event.content.is_empty() && event.replace != Some(true) {
@@ -1341,7 +1379,7 @@ fn start_generation(
             None => ("failed", Some("unknown".to_string()), Some("生成任务异常结束".to_string())),
         };
 
-        let rows_written = write_reply_rows(
+        let (rows_written, write_error) = write_reply_rows(
             &db,
             &friend2,
             &conversation_id,
@@ -1353,6 +1391,18 @@ fn start_generation(
             error_kind.as_deref(),
             error_detail.as_deref(),
         );
+        // 全部写行失败时不得报 done（旧实现静默吞插入失败仍报成功）。
+        let (status, error_kind, error_detail) = if rows_written.is_empty()
+            && status == "done"
+        {
+            (
+                "failed",
+                Some("storage".to_string()),
+                Some(write_error.unwrap_or_else(|| "回复保存失败".to_string())),
+            )
+        } else {
+            (status, error_kind, error_detail)
+        };
 
         // M2 审计⑩：思考过程落库回看——写入组末行 meta.thinking。
         if !reasoning_acc.is_empty() {
@@ -1442,7 +1492,7 @@ fn write_reply_rows(
     model: &str,
     error_kind: Option<&str>,
     error_detail: Option<&str>,
-) -> Vec<ChatMessageRow> {
+) -> (Vec<ChatMessageRow>, Option<String>) {
     // M5 修复轮 P0-2：气泡由调用方预切（引擎分条逐片直传，不再二次切分）。
     let mut bubbles: Vec<String> = bubbles_in
         .iter()
@@ -1455,8 +1505,13 @@ fn write_reply_rows(
 
     let db = crate::state::lock_recover(&db);
     let conn = db.conn();
+    // 整组同事务：中途失败整体回滚，不留半组气泡。
+    if let Err(e) = conn.execute("BEGIN IMMEDIATE", []) {
+        return (Vec::new(), Some(e.to_string()));
+    }
     let now = now_ms();
     let mut written = Vec::new();
+    let mut write_error: Option<String> = None;
     let total = bubbles.len();
     for (index, bubble) in bubbles.iter().enumerate() {
         let is_last = index + 1 == total;
@@ -1507,13 +1562,33 @@ fn write_reply_rows(
             meta: meta.as_deref(),
             created_at: now + index as i64,
         };
-        if insert_chat_message(conn, &row).is_ok() {
-            if let Ok(Some(saved)) = get_chat_message(conn, friend_id, &id) {
-                written.push(saved);
+        match insert_chat_message(conn, &row) {
+            Ok(()) => match get_chat_message(conn, friend_id, &id) {
+                Ok(Some(saved)) => written.push(saved),
+                Ok(None) => {
+                    write_error = Some("回复写入后读取失败".to_string());
+                    break;
+                }
+                Err(e) => {
+                    write_error = Some(e.to_string());
+                    break;
+                }
+            },
+            Err(e) => {
+                write_error = Some(e.to_string());
+                break;
             }
         }
     }
-    written
+    if write_error.is_some() {
+        let _ = conn.execute("ROLLBACK", []);
+        return (Vec::new(), write_error);
+    }
+    if let Err(e) = conn.execute("COMMIT", []) {
+        let _ = conn.execute("ROLLBACK", []);
+        return (Vec::new(), Some(e.to_string()));
+    }
+    (written, None)
 }
 
 // ---------------------------------------------------------------------------
@@ -1928,7 +2003,7 @@ mod tests {
             total_tokens: 150,
             cached_tokens: Some(60),
         };
-        let rows = write_reply_rows(
+        let (rows, _write_err) = write_reply_rows(
             &state.db,
             FRIEND,
             &conversation_id,
@@ -1957,7 +2032,7 @@ mod tests {
         }
 
         // 服务商未返回用量 → 全 NULL
-        let rows2 = write_reply_rows(
+        let (rows2, _write_err) = write_reply_rows(
             &state.db,
             FRIEND,
             &conversation_id,
@@ -1999,7 +2074,7 @@ mod tests {
             "第二片回复！".to_string(),
             "第三片回复？".to_string(),
         ];
-        let rows = write_reply_rows(
+        let (rows, _write_err) = write_reply_rows(
             &state.db,
             FRIEND,
             &conversation_id,
@@ -2227,7 +2302,7 @@ mod tests {
         assert_eq!(usage.completion_tokens, 40);
         assert_eq!(usage.total_tokens, 340);
 
-        let rows = write_reply_rows(
+        let (rows, _write_err) = write_reply_rows(
             &state.db,
             FRIEND,
             &prepared.conversation_id,
@@ -2292,7 +2367,7 @@ mod tests {
         assert!(send_result.is_ok());
         assert!(usage.is_none(), "mock 未返回 usage 时不应有值");
 
-        let rows = write_reply_rows(
+        let (rows, _write_err) = write_reply_rows(
             &state.db,
             FRIEND,
             &prepared.conversation_id,
@@ -2383,7 +2458,7 @@ mod tests {
             });
             let usage = usage.expect("usage 回显");
             per_turn.push((usage.prompt_tokens, usage.completion_tokens));
-            let rows = write_reply_rows(
+            let (rows, _write_err) = write_reply_rows(
                 &state.db,
                 FRIEND,
                 &prepared.conversation_id,

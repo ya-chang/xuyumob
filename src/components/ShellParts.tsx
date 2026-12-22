@@ -62,7 +62,7 @@ export function PlaceholderRows({ count, prefix }: { count: number; prefix: stri
   return (
     <div className="placeholder-rows" aria-hidden="true" data-testid={`${prefix}-placeholder-rows`}>
       {rows.current.map((i) => (
-        <div className="placeholder-row" key={i}>
+        <div className="placeholder-row" key={`placeholder-${i}`}>
           <span className="placeholder-row__avatar" />
           <span className="placeholder-row__lines">
             <span className="placeholder-row__line placeholder-row__line--wide" />

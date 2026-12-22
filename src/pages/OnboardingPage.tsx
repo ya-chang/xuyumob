@@ -4,7 +4,7 @@
  */
 import type { ReactElement } from "react";
 import { Icon } from "../components/Icon";
-import { HOME_PATH, navigate } from "../lib/router";
+import { navigate } from "../lib/router";
 
 const FLAG = "xuyu.onboarding.done";
 
@@ -81,14 +81,6 @@ export function OnboardingPage(): ReactElement {
           onClick={() => finish("/model-service")}
         >
           先添加模型服务
-        </button>
-        <button
-          type="button"
-          className="text-button"
-          data-testid="onboarding-skip"
-          onClick={() => finish(HOME_PATH)}
-        >
-          稍后再说
         </button>
       </div>
     </section>

@@ -460,7 +460,7 @@ describe("定版收口：上限/阈值/面板/抽屉/语音/自己头像", () =>
     vi.unstubAllGlobals();
   });
 
-  it("附件九宫格：未开放项禁用，语音无识别能力诚实提示", async () => {
+  it("附件九宫格：内置项可用，语音录制无能力诚实提示，无提示词包增项", async () => {
     render(<ChatPage parentTab="messages" friendId="f1" />);
     await screen.findByTestId("chat-input");
     fireEvent.click(screen.getByTestId("chat-attach"));
@@ -470,8 +470,9 @@ describe("定版收口：上限/阈值/面板/抽屉/语音/自己头像", () =>
     expect(screen.getByTestId("attach-camera")).toBeEnabled();
     expect(screen.getByTestId("attach-file")).toBeEnabled();
     expect(screen.getByTestId("attach-location")).toBeEnabled();
+    expect(screen.queryByTestId("attach-packs")).toBeNull();
     fireEvent.click(screen.getByTestId("attach-voice"));
-    await waitFor(() => expect(screen.getByTestId("chat-toast").textContent).toContain("不支持语音识别"));
+    await waitFor(() => expect(screen.getByTestId("chat-toast").textContent).toContain("不支持录音"));
   });
 
   it("气泡本轮用量可点开明细；上下文明细分层缺字段诚实标注", async () => {
@@ -628,5 +629,44 @@ describe("批次A定版：名片真发/重发仅自己/日分隔/附件去小字
     fireEvent.click(chip);
     expect(chip.getAttribute("aria-pressed")).toBe("false");
     expect((screen.getByTestId("chat-input") as HTMLTextAreaElement).value).not.toContain("请温柔一点");
+  });
+});
+
+describe("附件气泡专用渲染（voice/image/file/location）", () => {
+  const row = (over: Record<string, unknown>) => ({
+    id: "m1", friendId: "f1", conversationId: "c1", role: "user", content: "你好",
+    contentType: "text", status: "done", replyGroupId: null, usageInput: null,
+    usageOutput: null, usageTotal: null, usageSource: null, model: null, meta: null,
+    createdAt: Date.now(), rowId: 1, ...over,
+  });
+  beforeEach(() => {
+    localStorage.clear();
+    chatApiMock.init.mockResolvedValue(baseInit());
+    pluginApiMock.list.mockResolvedValue([]);
+    pluginApiMock.promptEntries.mockResolvedValue([]);
+  });
+  afterEach(() => { cleanup(); vi.clearAllMocks(); });
+
+  it("语音气泡用 .msg-bubble--voice + 时长，图片/文件/位置各专用渲染", async () => {
+    chatApiMock.messages.mockResolvedValue([
+      row({ id: "v1", content: "data:audio/webm;base64,AAAA", contentType: "voice", rowId: 1,
+        meta: JSON.stringify({ attach: { kind: "voice", durationSecs: 6 } }) }),
+      row({ id: "i1", content: "data:image/png;base64,AAAA", contentType: "image", rowId: 2,
+        meta: JSON.stringify({ attach: { kind: "image" } }) }),
+      row({ id: "f1x", content: "[文件] 报告.pdf", rowId: 3,
+        meta: JSON.stringify({ attach: { kind: "file", name: "报告.pdf", size: 204800 } }) }),
+      row({ id: "l1", content: "[位置] 西湖断桥", rowId: 4,
+        meta: JSON.stringify({ attach: { kind: "location", name: "西湖断桥" } }) }),
+    ]);
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    const voice = await screen.findByTestId("voice-v1");
+    expect(voice.className).toContain("msg-bubble--voice");
+    expect(voice.textContent).toContain("6″");
+    expect(screen.getByTestId("image-i1").querySelector("img")).toBeTruthy();
+    expect(screen.getByTestId("file-f1x").textContent).toContain("报告.pdf");
+    expect(screen.getByTestId("file-f1x").textContent).toContain("200 KB");
+    expect(screen.getByTestId("location-l1").textContent).toContain("西湖断桥");
+    // data URL 不上屏
+    expect(document.body.textContent).not.toContain("base64");
   });
 });

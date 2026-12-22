@@ -167,7 +167,16 @@ describe("P11 插件中心（M3 验收3）", () => {
     expect(screen.getByTestId("p11-safety-note").textContent).toContain("禁止脚本与联网");
     fireEvent.click(screen.getByText("已安装"));
     expect(screen.getByTestId("p11-installed-empty")).toBeTruthy();
-    fireEvent.click(screen.getByText("全部"));
+    fireEvent.click(screen.getByTestId("p11-seg-market"));
+    // 定版分类 chips + 扩展位标注开关
+    expect(screen.getByTestId("p11-cat-chat")).toBeTruthy();
+    expect(screen.getByTestId("p11-cat-appearance")).toBeTruthy();
+    expect(screen.getByTestId("p11-cat-voice")).toBeTruthy();
+    expect(screen.getByTestId("p11-cat-advanced")).toBeTruthy();
+    expect(screen.getByTestId("p11-slot-marks")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("p11-cat-appearance"));
+    expect(screen.getByTestId("p11-item-demo-theme")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("p11-cat-all"));
     // 详情先看权限再装：点行进详情，安装按钮在详情内
     fireEvent.click(screen.getByTestId("p11-item-demo-theme"));
     expect(screen.getByTestId("p11-detail-perms")).toBeTruthy();

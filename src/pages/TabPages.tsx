@@ -173,7 +173,7 @@ function fmtWhen(ms: number | null): string {
 
 // 摘要类型文案（M3 审计⑨）：图片/语音/表情/红包/转账按 kind 占位显示，
 // 生成中显示「正在输入…」，失败显示「发送失败，点击重试」。
-const PREVIEW_KINDS = ["[图片]", "[语音]", "[表情]", "[红包]", "[转账]", "[文件]", "[卡片]"];
+const PREVIEW_KINDS = ["[图片]", "[语音]", "[表情]", "[红包]", "[转账]", "[文件]", "[位置]", "[卡片]"];
 function previewOf(c: ConversationOverview): string {
   if (c.draft) return c.draft;
   const raw = c.lastPreview ?? "";
@@ -259,30 +259,36 @@ function SwipeRow({
 // P01 消息页
 // ---------------------------------------------------------------------------
 
-/** 顶栏＋新建抽屉（消息/通讯录共用）：新建朋友 / 新建群聊（占位）/ 扫一扫 / 导入。 */
+/** 顶栏＋新建抽屉（消息/通讯录共用，定版 sheet-new 四项+副标题，无群聊占位）：
+ *  新建朋友 / 从模板开始 / 导入角色卡 / 扫一扫，各直达 P08 对应分段。 */
 function PlusSheet({ testPrefix, onClose }: { testPrefix: string; onClose: () => void }): ReactElement {
-  const [groupNote, setGroupNote] = useState(false);
   const go = (fn: () => void) => () => { onClose(); fn(); };
   return (
     <Sheet onClose={onClose} testId={`${testPrefix}-plus-sheet`} title={<>新建</>}>
       <div className="leave-actions">
-        <button type="button" className="primary-button" data-testid={`${testPrefix}-plus-new-friend`}
-          onClick={go(() => navigate("/friend-new"))}>新建朋友</button>
-        <button type="button" className="ghost-button" data-testid={`${testPrefix}-plus-group`}
-          aria-describedby={groupNote ? `${testPrefix}-plus-group-note` : undefined}
-          onClick={() => setGroupNote(true)}>新建群聊</button>
-        {groupNote ? (
-          <p className="hint-line" role="status" id={`${testPrefix}-plus-group-note`} data-testid={`${testPrefix}-plus-group-note`}>
-            群聊还在路上，先和朋友一对一聊吧。
-          </p>
-        ) : null}
+        <button type="button" className="ghost-button" data-testid={`${testPrefix}-plus-new-friend`}
+          onClick={go(() => { navHint.friendPageTab = "blank"; navigate("/friend-new"); })}>
+          新建朋友
+          <small className="menu-item__hint">自己设定人设、作息与说话方式</small>
+        </button>
+        <button type="button" className="ghost-button" data-testid={`${testPrefix}-plus-template`}
+          onClick={go(() => { navHint.friendPageTab = "template"; navigate("/friend-new"); })}>
+          从模板开始
+          <small className="menu-item__hint">书店店主、夜班电台主持等</small>
+        </button>
+        <button type="button" className="ghost-button" data-testid={`${testPrefix}-plus-import-card`}
+          onClick={go(() => { navHint.friendPageTab = "import"; navigate("/friend-new"); })}>
+          导入角色卡
+          <small className="menu-item__hint">高级 · V2 格式，导入前先预览</small>
+        </button>
         <button type="button" className="ghost-button" data-testid={`${testPrefix}-plus-scan`}
           onClick={go(() => {
             try { localStorage.setItem("xuyu.friendPage.scan", "1"); } catch { /* 忽略 */ }
             navigate("/friend-new");
-          })}>扫一扫</button>
-        <button type="button" className="ghost-button" data-testid={`${testPrefix}-plus-import-card`}
-          onClick={go(() => { navHint.friendPageTab = "import"; navigate("/friend-new"); })}>导入角色卡</button>
+          })}>
+          扫一扫
+          <small className="menu-item__hint">导入朋友分享包</small>
+        </button>
         <button type="button" className="ghost-button" onClick={onClose}>取消</button>
       </div>
     </Sheet>
@@ -334,7 +340,7 @@ function MessagesTab() {
 
   useEffect(() => {
     if (active) void reload();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- active 变化时重拉，reload 闭包读最新状态
   }, [active]);
 
   useEffect(() => {
@@ -923,7 +929,7 @@ function ContactsTab() {
 
   useEffect(() => {
     if (active) void reload();
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- active 变化时重拉，reload 闭包读最新状态
   }, [active]);
 
   // 审计⑩：搜索过滤（名字/备注/签名/标签，纯本地）
@@ -1738,7 +1744,7 @@ function MomentsTab() {
         });
       void api.friendList().then((list) => setAuthorMap(new Map(list.map((f) => [f.id, f])))).catch(() => undefined);
     }
-    // eslint-disable-next-line react-hooks/exhaustive-deps
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- active 变化时重拉封面/作者，闭包读最新状态
   }, [active]);
 
   return (
@@ -1894,7 +1900,7 @@ function MomentsTab() {
                     <div className={`moment-grid moment-grid--${Math.min((m.thumbs.length ? m.thumbs : m.images).length, 9)}`}>
                       {(m.thumbs.length ? m.thumbs : m.images).slice(0, 9).map((img, i) => (
                         <button
-                          key={i}
+                          key={`img-${i}-${img.slice(0, 32)}`}
                           type="button"
                           className="moment-grid__imgbtn"
                           aria-label={`查看第 ${i + 1} 张图片`}

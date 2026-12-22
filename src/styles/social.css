@@ -3631,3 +3631,57 @@ img, video { max-width: 100%; }
 @media (max-height: 640px) {
   .alpha-index__item { height: 16px; min-height: 16px; }
 }
+
+/* —— 附件气泡专用渲染（image/file/location；voice 见 chat.css .msg-bubble--voice）—— */
+.chat-page .msg-bubble--image { padding: 4px; overflow: hidden; }
+.chat-page .msg-bubble--image img {
+  display: block; max-width: 220px; max-height: 280px; width: auto; height: auto;
+  border-radius: 12px; object-fit: cover;
+}
+.chat-page .msg-bubble--file,
+.chat-page .msg-bubble--location {
+  display: inline-flex; align-items: center; gap: 10px; min-width: 180px; max-width: 260px;
+}
+.chat-page .msg-attach__ic {
+  flex: none; width: 40px; height: 40px; border-radius: 10px;
+  display: grid; place-items: center; background: var(--surface); color: var(--accent);
+}
+.chat-page .msg-row--mine .msg-attach__ic { background: rgba(255, 255, 255, 0.22); color: inherit; }
+.chat-page .msg-attach__text { display: flex; flex-direction: column; min-width: 0; text-align: left; }
+.chat-page .msg-attach__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--fw-medium, 500); }
+.chat-page .msg-attach__text small { color: var(--ink-3); font-size: var(--fs-cap); }
+.chat-page .msg-row--mine .msg-attach__text small { color: inherit; opacity: 0.75; }
+.chat-page .msg-bubble--voice { min-height: 44px; border: none; font: inherit; text-align: left; }
+
+/* —— 扩展位标注（插件中心开关开时）：虚线占位 + slot 名，关掉不渲染 —— */
+.plugin-slot-mark {
+  display: inline-flex; align-items: center; gap: 6px; min-height: 44px;
+  padding: 6px 10px; border: 1.5px dashed var(--line-2, var(--border));
+  border-radius: var(--r-md, 12px); background: transparent; color: var(--ink-3);
+  font-size: var(--fs-cap); cursor: pointer;
+}
+.plugin-slot-mark code { font-size: 11px; color: var(--ink-3); }
+.plugin-slot-mark--chat-attach { flex-direction: column; justify-content: center; min-height: 76px; }
+.plugin-slot-mark--tabbar-slot { flex-direction: column; gap: 2px; border: none; }
+.plugin-slot-mark--topbar-slot { width: 44px; justify-content: center; border-radius: 50%; }
+.plugin-slot-mark--topbar-slot span:last-of-type, .plugin-slot-mark--topbar-slot code { display: none; }
+
+/* —— 应用锁预览 —— */
+.lock-preview {
+  display: flex; flex-direction: column; align-items: center; gap: var(--sp-3);
+  padding: var(--sp-6) var(--sp-4); border-radius: var(--r-lg, 16px);
+  background: #101014; color: #fff; text-align: center;
+}
+.lock-preview__title { margin: 0; font-size: var(--fs-title); font-weight: var(--fw-semibold, 600); }
+.lock-preview__hint { margin: 0; color: rgba(255, 255, 255, 0.7); font-size: var(--fs-sub); }
+.lock-preview .ghost-button { color: #fff; }
+
+/* —— 触控目标 ≥44px（定版规格）：覆盖各文件里 32/36/40 的小钮 —— */
+.segmented__item { min-height: 44px; height: auto; }
+.chip, .identity-chip { min-height: 44px; }
+.primary-button--sm, .ghost-button--sm, .danger-button--sm { min-height: 44px; }
+.chat-page .chat-voice-bar .ghost-button,
+.chat-page .chat-voice-bar__done { min-height: 44px; }
+.switch-row { min-height: 44px; }
+.plugin-switch { min-width: 44px; min-height: 44px; }
+/* 字母索引 24 项一屏 scrubber 为物理例外（44px 高需 1056px），保持紧凑行高 */

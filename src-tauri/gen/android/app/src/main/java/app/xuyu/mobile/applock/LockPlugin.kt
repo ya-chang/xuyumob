@@ -16,7 +16,7 @@ import app.tauri.plugin.Plugin
 @InvokeArg
 class LockConfigArgs {
     var enabled: Boolean = false
-    var timing: String = "cold"
+    var timing: String = "immediate"
 }
 
 @InvokeArg
@@ -28,7 +28,8 @@ class LockAuthArgs {
  * 絮语应用锁插件（M4 审计① P1）：系统生物识别 / 设备凭据（PIN / 图案）真锁。
  *
  * - 配置（enabled / timing）由前端设置页写入，存应用私有 SharedPreferences；
- * - 锁定时机由 Activity 生命周期驱动：cold=进程新建后首帧前锁；background=切后台后回来即锁；
+ * - 锁定时机由 Activity 生命周期驱动：冷启动恒锁；离开后三档 immediate=回来即锁、
+ *   1m/5m=离开满 1/5 分钟回来才锁（旧 cold/background 迁移为 immediate）；
  * - 验证走 androidx.biometric BiometricPrompt，无指纹硬件时回退设备凭据，不自设密码。
  */
 @TauriPlugin
@@ -36,8 +37,16 @@ class LockPlugin(private val activity: Activity) : Plugin(activity) {
 
     companion object {
         private const val PREFS_NAME = "xuyu_lock_config"
-        private const val TIMING_COLD = "cold"
-        private const val TIMING_BACKGROUND = "background"
+        private const val TIMING_IMMEDIATE = "immediate"
+        private const val TIMING_1M = "1m"
+        private const val TIMING_5M = "5m"
+
+        /** 旧值 cold/background 与未知值一律迁移为 immediate。 */
+        fun normalizeTiming(raw: String?): String = when (raw) {
+            TIMING_1M -> TIMING_1M
+            TIMING_5M -> TIMING_5M
+            else -> TIMING_IMMEDIATE
+        }
     }
 
     private val prefs by lazy {
@@ -46,6 +55,7 @@ class LockPlugin(private val activity: Activity) : Plugin(activity) {
 
     private var resumedOnce = false
     private var leftBackground = false
+    private var stoppedAtMs: Long = 0
     private var prompting = false
 
     // ---- 全屏锁屏遮罩（M5-0.2）：验证成功才撤，取消/失败保持遮罩 ----
@@ -121,7 +131,7 @@ class LockPlugin(private val activity: Activity) : Plugin(activity) {
 
     private fun config(): Pair<Boolean, String> {
         val enabled = prefs.getBoolean("enabled", false)
-        val timing = prefs.getString("timing", TIMING_COLD) ?: TIMING_COLD
+        val timing = normalizeTiming(prefs.getString("timing", TIMING_IMMEDIATE))
         return enabled to timing
     }
 
@@ -174,19 +184,29 @@ class LockPlugin(private val activity: Activity) : Plugin(activity) {
         prompt.authenticate(promptInfo(reason))
     }
 
-    // ---- 生命周期：cold / background 锁定时机（审计① P1：真锁，不是设置摆设）----
+    // ---- 生命周期：冷启动恒锁 + 离开后三档时机（审计① P1：真锁，不是设置摆设）----
     // Tauri Android Plugin 基类无 onStart/onStop 钩子，改用 ActivityLifecycleCallbacks。
     private fun handleStart() {
         val (enabled, timing) = config()
         if (!enabled) return
-        val needLock = when (timing) {
-            TIMING_BACKGROUND -> leftBackground && resumedOnce
-            else -> !resumedOnce // cold：进程新建后首次 onStart 即锁
+        val awayMs = if (stoppedAtMs > 0) {
+            android.os.SystemClock.elapsedRealtime() - stoppedAtMs
+        } else {
+            Long.MAX_VALUE
+        }
+        val needLock = when {
+            !resumedOnce -> true // 冷启动：进程新建后首次 onStart 恒锁
+            !leftBackground -> false
+            timing == TIMING_1M -> awayMs >= 60_000
+            timing == TIMING_5M -> awayMs >= 300_000
+            else -> true // immediate：离开回来即锁
         }
         resumedOnce = true
+        leftBackground = false
+        stoppedAtMs = 0
         if (needLock) {
             showOverlay() // M5-0.2：先盖遮罩再弹验证，弹窗取消/失败期间内容不可见
-            showLock(if (timing == TIMING_BACKGROUND) "返回絮语，验证身份继续" else "解锁絮语")
+            showLock("返回絮语，验证身份继续")
         }
     }
 
@@ -196,7 +216,10 @@ class LockPlugin(private val activity: Activity) : Plugin(activity) {
         }
 
         override fun onActivityStopped(a: Activity) {
-            if (a === activity) leftBackground = true
+            if (a === activity) {
+                leftBackground = true
+                stoppedAtMs = android.os.SystemClock.elapsedRealtime()
+            }
         }
 
         override fun onActivityCreated(a: Activity, savedInstanceState: android.os.Bundle?) {}
@@ -227,7 +250,7 @@ class LockPlugin(private val activity: Activity) : Plugin(activity) {
         }
         prefs.edit()
             .putBoolean("enabled", args.enabled)
-            .putString("timing", if (args.timing == TIMING_BACKGROUND) TIMING_BACKGROUND else TIMING_COLD)
+            .putString("timing", normalizeTiming(args.timing))
             .apply()
         if (!args.enabled) {
             resumedOnce = true // 关闭后不再触发自动锁

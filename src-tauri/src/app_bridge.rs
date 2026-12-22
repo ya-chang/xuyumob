@@ -79,17 +79,18 @@ fn notify_handle(app: &AppHandle<Wry>) -> Result<Option<PluginHandle<Wry>>, Stri
         .ok_or_else(|| "通知插件未初始化".to_string())
 }
 
-/// 应用锁配置镜像到 Kotlin 侧（enabled + timing），供冷启动/切后台自动锁使用。
+/// 应用锁配置镜像到 Kotlin 侧（enabled + timing 三档），供冷启动/离开后自动锁使用。
 #[tauri::command]
 pub fn app_lock_set_config(
     app: AppHandle<Wry>,
     enabled: bool,
     timing: String,
 ) -> Result<Value, String> {
-    let timing = if timing == "background" {
-        "background"
-    } else {
-        "cold"
+    // 定版三档：immediate / 1m / 5m（离开后锁定时机）；旧 cold/background 迁移为 immediate。
+    let timing = match timing.as_str() {
+        "1m" => "1m",
+        "5m" => "5m",
+        _ => "immediate",
     };
     if let Some(handle) = lock_handle(&app)? {
         return call_plugin(

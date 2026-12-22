@@ -3,11 +3,13 @@
  * 只读展示：设计 Token 总表、间距/字号/圆角刻度、层叠优先级、插件扩展挂点、安全界限。
  * 一屏分组折叠（FoldSection），数据来自 tokens.css / theme.ts 常量，零后端调用。
  */
-import type { ReactElement } from "react";
+import { useState, type ReactElement } from "react";
 import { FoldSection } from "../components/FoldSection";
 import { PageHeader } from "../components/ShellParts";
+import { Sheet } from "../components/Sheet";
+import { Icon } from "../components/Icon";
 import { PLUGIN_SLOT_IDS } from "../lib/theme";
-import { goBack } from "../lib/router";
+import { goBack, navigate } from "../lib/router";
 
 const COLOR_ROWS: Array<[string, string, string]> = [
   ["--bg", "页面底色", "var(--bg)"],
@@ -50,6 +52,7 @@ const SAFETY = [
 ];
 
 export function TokenspecPage(): ReactElement {
+  const [demoLayer, setDemoLayer] = useState<"lock" | "viewer" | null>(null);
   return (
     <section className="secondary-page" data-testid="page-tokenspec" aria-label="设计规格">
       <PageHeader title="设计规格" onBack={() => goBack("me")} testId="tokenspec-header" />
@@ -133,6 +136,17 @@ export function TokenspecPage(): ReactElement {
         </FoldSection>
 
         <FoldSection title="全局层与五态（复刻规格）" testId="tokenspec-fold-states" defaultOpen>
+          {/* 定版触发钮：应用锁屏 / 图片预览 / 全局搜索 / 首次引导，点按真打开对应全局层 */}
+          <div className="form-actions" data-testid="tokenspec-triggers">
+            <button type="button" className="ghost-button" data-testid="tokenspec-trigger-lock"
+              onClick={() => setDemoLayer("lock")}>应用锁屏</button>
+            <button type="button" className="ghost-button" data-testid="tokenspec-trigger-viewer"
+              onClick={() => setDemoLayer("viewer")}>图片预览</button>
+            <button type="button" className="ghost-button" data-testid="tokenspec-trigger-search"
+              onClick={() => navigate("/messages")}>全局搜索</button>
+            <button type="button" className="ghost-button" data-testid="tokenspec-trigger-onboarding"
+              onClick={() => navigate("/onboarding")}>首次引导</button>
+          </div>
           <ul className="usage-list" data-testid="tokenspec-states">
             <li>应用锁屏：密码 / 指纹，离开即锁；锁屏不泄露聊天内容。</li>
             <li>图片预览：全屏查看，支持翻页与保存。</li>
@@ -141,6 +155,7 @@ export function TokenspecPage(): ReactElement {
             <li>空状态：还没有内容时说清下一步做什么，并给一个可点的入口（如「新建第一位朋友」）。</li>
             <li>加载状态：骨架屏占位，不跳版。</li>
             <li>错误状态：说清失败原因、已输入内容保留、给重试入口（如局域网 Ollama 无响应）。</li>
+            <li>抽屉形态标注：菜单/表单类走统一底部 Sheet；附件/表情面板与设置分组为内联展开形态（一屏原则保留），与抽屉互斥、关闭即不可见。</li>
           </ul>
         </FoldSection>
 
@@ -152,6 +167,25 @@ export function TokenspecPage(): ReactElement {
           </ul>
         </FoldSection>
       </div>
+      {demoLayer === "lock" ? (
+        <Sheet onClose={() => setDemoLayer(null)} testId="tokenspec-lock-preview" title={<>应用锁屏</>}>
+          <div className="lock-preview">
+            <Icon name="lock" size={28} />
+            <p className="lock-preview__title">絮语已锁定</p>
+            <p className="lock-preview__hint">验证身份后继续使用 · 锁屏不泄露聊天内容</p>
+            <button type="button" className="ghost-button" onClick={() => setDemoLayer(null)}>关闭预览</button>
+          </div>
+        </Sheet>
+      ) : null}
+      {demoLayer === "viewer" ? (
+        <Sheet onClose={() => setDemoLayer(null)} testId="tokenspec-viewer-preview" title={<>图片预览</>}>
+          <div className="lock-preview">
+            <Icon name="image" size={28} />
+            <p className="lock-preview__hint">全屏查看，支持翻页与保存；聊天/动态点图片即进此层。</p>
+            <button type="button" className="ghost-button" onClick={() => setDemoLayer(null)}>关闭预览</button>
+          </div>
+        </Sheet>
+      ) : null}
     </section>
   );
 }

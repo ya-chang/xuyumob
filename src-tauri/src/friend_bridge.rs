@@ -5,7 +5,7 @@ use serde::{Deserialize, Serialize};
 use tauri::State;
 use xuyu_engine::chara::{parse_chara_bytes, CharaCard};
 use xuyu_engine::db::ops::{
-    find_friend_by_name, get_friend_full, insert_friend_full, list_friends_full, list_lorebook,
+    find_friend_by_name, get_friend_full, insert_friend_full, list_friends_brief, list_lorebook,
     purge_friend, replace_lorebook, update_friend_full, FriendFull, LorebookEntry, ModelBinding,
     parse_model_binding,
 };
@@ -157,6 +157,48 @@ fn view_of(full: FriendFull, lorebook: Vec<LorebookEntry>) -> FriendView {
     }
 }
 
+fn validate_friend_input(input: &FriendInput) -> Result<(), String> {
+    let cap = |v: &Option<String>, max: usize, label: &str| -> Result<(), String> {
+        if v.as_deref().map(|x| x.len()).unwrap_or(0) > max {
+            return Err(format!("{label}过大"));
+        }
+        Ok(())
+    };
+    cap(&input.avatar, 4 * 1024 * 1024, "头像")?;
+    cap(&input.cover, 8 * 1024 * 1024, "封面")?;
+    cap(&input.remark, 200, "备注")?;
+    cap(&input.signature, 500, "签名")?;
+    cap(&input.region, 200, "地区")?;
+    cap(&input.birthday, 40, "生日")?;
+    cap(&input.gender, 40, "性别")?;
+    cap(&input.group_name, 120, "分组名")?;
+    if input.tags.len() > 50 || input.tags.iter().any(|t| t.chars().count() > 40) {
+        return Err("标签过多或过长".to_string());
+    }
+    let p = &input.persona;
+    let persona_len = p.text.len()
+        + p.greeting.len()
+        + p.examples.len()
+        + p.system_prompt_override.len()
+        + p.fields.personality.len()
+        + p.fields.background.len()
+        + p.fields.speaking.len()
+        + p.fields.relation.len()
+        + p.fields.bottom_line.len();
+    if persona_len > 500_000 {
+        return Err("人设内容过长".to_string());
+    }
+    if p.prompt_packs.len() > 200 {
+        return Err("提示词包顺序条目过多".to_string());
+    }
+    if let Some(sched) = &input.schedule {
+        if sched.pat_suffix.chars().count() > 40 {
+            return Err("拍一拍后缀过长".to_string());
+        }
+    }
+    Ok(())
+}
+
 fn to_full(input: &FriendInput, id: String, now: i64) -> FriendFull {
     let schedule = input.schedule.clone().unwrap_or_default();
     FriendFull {
@@ -187,7 +229,7 @@ fn to_full(input: &FriendInput, id: String, now: i64) -> FriendFull {
 #[tauri::command]
 pub fn friend_list(state: State<'_, AppState>) -> Result<Vec<FriendBrief>, String> {
     let db = crate::state::lock_recover(&state.db);
-    let rows = list_friends_full(db.conn()).map_err(|e| e.to_string())?;
+    let rows = list_friends_brief(db.conn()).map_err(|e| e.to_string())?;
     Ok(rows
         .into_iter()
         .map(|f| {
@@ -240,20 +282,25 @@ pub fn friend_save(
     if name.chars().count() > 40 {
         return Err("名字最多 40 字".to_string());
     }
+    validate_friend_input(&input)?;
     let db = crate::state::lock_recover(&state.db);
     let conn = db.conn();
     let now = now_ms();
     let id = match input.id.as_deref().filter(|s| !s.is_empty()) {
         Some(existing) => {
             let mut full = to_full(&input, existing.to_string(), now);
-            if let Some(old) = get_friend_full(conn, existing).map_err(|e| e.to_string())? {
-                full.created_at = old.created_at;
-                full.model_binding = old.model_binding;
-                full.is_pinned = old.is_pinned;
-                full.is_muted = old.is_muted;
-                full.sort_order = old.sort_order;
+            let old = get_friend_full(conn, existing)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| "朋友不存在或已删除，保存未生效".to_string())?;
+            full.created_at = old.created_at;
+            full.model_binding = old.model_binding;
+            full.is_pinned = old.is_pinned;
+            full.is_muted = old.is_muted;
+            full.sort_order = old.sort_order;
+            let n = update_friend_full(conn, &full).map_err(|e| e.to_string())?;
+            if n == 0 {
+                return Err("朋友不存在或已删除，保存未生效".to_string());
             }
-            update_friend_full(conn, &full).map_err(|e| e.to_string())?;
             existing.to_string()
         }
         None => {
@@ -349,7 +396,7 @@ fn replace_lorebook_in_tx(
                 e.id,
                 e.friend_id,
                 e.title,
-                serde_json::to_string(&e.keywords).unwrap_or_else(|_| "[]".into()),
+                serde_json::to_string(&e.keywords)?,
                 e.content,
                 e.is_constant as i64,
                 e.priority,
@@ -386,13 +433,16 @@ fn save_friend_full(
         let id = match input.id.as_deref().filter(|s| !s.is_empty()) {
             Some(existing) => {
                 let mut full = to_full(input, existing.to_string(), now);
-                if let Some(old) = get_friend_full(tx, existing)? {
-                    full.created_at = old.created_at;
-                    full.model_binding = old.model_binding;
-                    full.is_pinned = old.is_pinned;
-                    full.is_muted = old.is_muted;
-                    full.sort_order = old.sort_order;
-                }
+                let old = get_friend_full(tx, existing)?.ok_or_else(|| {
+                    xuyu_engine::error::EngineError::InvalidInput(
+                        "朋友不存在或已删除，保存未生效".into(),
+                    )
+                })?;
+                full.created_at = old.created_at;
+                full.model_binding = old.model_binding;
+                full.is_pinned = old.is_pinned;
+                full.is_muted = old.is_muted;
+                full.sort_order = old.sort_order;
                 update_friend_full(tx, &full)?;
                 existing.to_string()
             }
@@ -426,6 +476,7 @@ pub fn friend_save_full(
     if entries.len() > 200 {
         return Err("世界书最多 200 条".to_string());
     }
+    validate_friend_input(&input)?;
     let mut db = crate::state::lock_recover(&state.db);
     let now = now_ms();
     let id = save_friend_full(&mut db, &input, &entries, now)?;
@@ -455,7 +506,14 @@ pub fn friend_delete(state: State<'_, AppState>, id: String) -> Result<u32, Stri
     let db = crate::state::lock_recover(&state.db);
     let n = purge_friend(db.conn(), &id, now_ms()).map_err(|e| e.to_string())?;
     drop(db);
-    // M5 修复轮 P0-6：删朋友后淘汰记忆缓存，防旧记忆被缓存复活回库。
+    // 该朋友专属聊天背景文件同步删（id 白名单字符才拼路径）。
+    if !id.is_empty()
+        && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        let _ = std::fs::remove_file(
+            state.data_dir.join("chat-bg").join(format!("{id}.img")),
+        );
+    }
     state.engine.memory.invalidate_session(&id);
     Ok(n as u32)
 }
@@ -474,6 +532,9 @@ pub fn friend_set_group(state: State<'_, AppState>, friend_id: String, group_nam
 #[tauri::command]
 pub fn chara_parse(file_base64: String) -> Result<CharaCard, String> {
     use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
+    if file_base64.len() > 30 * 1024 * 1024 {
+        return Err("角色卡文件过大".to_string());
+    }
     let bytes = B64
         .decode(file_base64.trim())
         .map_err(|e| format!("文件读取失败：{e}"))?;
