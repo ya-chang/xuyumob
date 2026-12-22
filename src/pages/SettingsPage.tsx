@@ -296,7 +296,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
                 <span>{t("chat.tokenDisplay")}<small>{t("chat.tokenDisplayHint")}</small></span>
                 <input
                   type="checkbox"
-                  checked={toggle(SETTING_KEYS.showTokenUsage, false)}
+                  checked={toggle(SETTING_KEYS.showTokenUsage, true)}
                   onChange={(e) => void set(SETTING_KEYS.showTokenUsage, e.target.checked ? "1" : "0")}
                 />
               </label>

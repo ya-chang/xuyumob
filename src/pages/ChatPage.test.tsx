@@ -236,6 +236,21 @@ describe("M3 审计④⑥ 回归", () => {
     expect(screen.queryByTestId("msg-avatar-a3")).toBeNull();
   });
 
+  it("1.0.13：meta 显示本条消耗不显缓存命中；思考默认关不露思考行", async () => {
+    chatApiMock.messages.mockResolvedValue([
+      { id: "a1", friendId: "f1", conversationId: "c1", role: "assistant", content: "你好", status: "done", replyGroupId: "g1", usageInput: 980, usageOutput: 220, usageTotal: 1200, usageSource: "api", model: "m", meta: JSON.stringify({ thinking: "真实推理", cachedTokens: 256 }), createdAt: 1 },
+    ]);
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    const usage = await screen.findByTestId("msg-usage-a1");
+    expect(usage.textContent).toContain("本条消耗 1.2K Token");
+    expect(screen.queryByText(/缓存命中/)).toBeNull(); // 缓存只进详情
+    expect(screen.queryByTestId("thinking-a1")).toBeNull(); // showThinking=false 默认关
+    fireEvent.click(usage);
+    const detail = await screen.findByTestId("turn-usage-detail");
+    expect(detail.textContent).toContain("缓存命中：256");
+    expect(detail.textContent).toContain("输入 Token：980");
+  });
+
   it("上翻后 finished 不拉回：nearBottom=false 时不触发滚动（审计⑥）", async () => {
     const scrollSpy = vi.fn();
     chatApiMock.messages.mockResolvedValue([
@@ -489,7 +504,8 @@ describe("定版收口：上限/阈值/面板/抽屉/语音/自己头像", () =>
     fireEvent.click(await screen.findByTestId("msg-usage-a1"));
     const detail = await screen.findByTestId("turn-usage-detail");
     expect(detail.textContent).toContain("12.5K");
-    expect(detail.textContent).toContain("其中思考：服务商未单独返回");
+    expect(detail.textContent).not.toContain("其中思考"); // 1.0.13：假字段已删
+    expect(detail.textContent).not.toContain("缓存命中"); // 无 cached 时不显示该行
     fireEvent.click(screen.getByText("关闭"));
     fireEvent.click(screen.getByTestId("chat-context-bar"));
     const ctx = await screen.findByTestId("usage-detail");

@@ -22,6 +22,7 @@ import {
 import { navHint } from "../lib/nav-hint";
 import { displayName } from "../lib/display";
 import { Avatar } from "../components/Avatar";
+import { SelectSheet } from "../components/SelectSheet";
 
 /** 页面层补充净化（Demo 安全界限）：拒绝全局选择器与全屏覆盖类写法，
  *  与 theme.ts sanitizeCustomCss 叠加；任一不过整段不保存、不注入。 */
@@ -337,22 +338,21 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
             还没有朋友，先新建朋友后可单独设置聊天背景；全局背景现在就能选。
           </p>
         ) : null}
-        <label className="form-field">
+        <div className="form-field">
           <span className="form-label">单独为某位朋友设置（优先于全局）</span>
-          <select
-            className="text-input"
+          <SelectSheet
+            title="选择朋友"
+            ariaLabel="单独为某位朋友设置聊天背景"
+            triggerClassName="text-input"
             value={bgFriendId ?? ""}
-            data-testid="p10-chatbg-friend-select"
-            onChange={(e) => setBgFriendId(e.target.value || null)}
-          >
-            <option value="">不单独设置</option>
-            {friends.map((f) => (
-              <option key={f.id} value={f.id}>
-                {displayName(f)}
-              </option>
-            ))}
-          </select>
-        </label>
+            testId="p10-chatbg-friend-select"
+            options={[
+              { value: "", label: "不单独设置" },
+              ...friends.map((f) => ({ value: f.id, label: displayName(f) })),
+            ]}
+            onChange={(v) => setBgFriendId(v || null)}
+          />
+        </div>
         {bgFriendId ? (
           <div className="notice-card" data-testid="p10-chatbg-friend-row">
             <Avatar src={friends.find((f) => f.id === bgFriendId)?.avatar ?? null} name={displayName(friends.find((f) => f.id === bgFriendId) ?? { name: "友" })} size={28} />

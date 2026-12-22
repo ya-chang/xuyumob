@@ -3786,3 +3786,83 @@ select:focus-visible {
 .moments-cover__actions { left: var(--page-x); right: auto; bottom: 12px; max-width: calc(100% - 120px); }
 .moments-cover { cursor: pointer; -webkit-tap-highlight-color: transparent; }
 .moments-cover:focus:not(:focus-visible) { outline: none; }
+
+/* —— 1.0.13 自绘选择器 SelectSheet（禁止系统 select） —— */
+.select-sheet__trigger {
+  display: flex; align-items: center; gap: var(--sp-2); width: 100%;
+  min-height: 44px; text-align: left; cursor: pointer; color: var(--ink);
+}
+.select-sheet__value {
+  flex: 1; min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.select-sheet__search {
+  display: flex; align-items: center; gap: var(--sp-2);
+  padding: 8px 12px; margin-bottom: 6px;
+  border: 1px solid var(--line); border-radius: var(--r-pill); color: var(--ink-3);
+}
+.select-sheet__search-input {
+  flex: 1; min-width: 0; border: none; outline: none; background: transparent;
+  font-size: var(--fs-sub); color: var(--ink);
+}
+.select-sheet__list { overflow-y: auto; overscroll-behavior: contain; }
+.select-sheet__item {
+  display: flex; align-items: center; gap: var(--sp-2); width: 100%;
+  min-height: 48px; padding: 8px 10px; border: none; border-radius: var(--r-md);
+  background: transparent; color: var(--ink); font-size: var(--fs-sub); text-align: left;
+}
+.select-sheet__item:active { background: var(--surface-2); }
+.select-sheet__item--active { background: var(--accent-soft); color: var(--accent); }
+.select-sheet__item-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.select-sheet__item-name {
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.select-sheet__item-text small {
+  color: var(--ink-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+/* 模型名长名单行省略号（demo 定版） */
+.model-select__item-name { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+/* ===== 1.0.13 动态封面点按蓝色阴影根治（demo 定版） =====
+   封面是 div[role=button][tabindex=0]，此前只清了 :focus:not(:focus-visible)，
+   点按后 WebView 把它判为 focus-visible，全局 accent 焦点环/阴影就露出来；
+   编辑按钮同理。全状态清 outline/box-shadow/tap 高亮，防点选蓝底。 */
+.moments-cover,
+.moments-cover:active,
+.moments-cover:focus,
+.moments-cover:focus-visible,
+.app-shell .tab-panel .moments-cover,
+.app-shell .tab-panel .moments-cover:active,
+.app-shell .tab-panel .moments-cover:focus,
+.app-shell .tab-panel .moments-cover:focus-visible {
+  outline: none;
+  box-shadow: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+}
+.moments-cover__action,
+.moments-cover__action:active,
+.moments-cover__action:focus,
+.moments-cover__action:focus-visible {
+  outline: none;
+  box-shadow: none;
+  -webkit-tap-highlight-color: transparent;
+  -webkit-user-select: none;
+  user-select: none;
+}
+/* 全站同类：非 button 点击区与 textarea 点按不带蓝影/蓝底
+   （键盘焦点环只保留给真正的表单控件，见上方 range/checkbox 规则） */
+[role="button"],
+[role="button"]:active,
+[role="button"]:focus:not(:focus-visible) {
+  -webkit-tap-highlight-color: transparent;
+  outline: none;
+  box-shadow: none;
+}
+textarea {
+  -webkit-tap-highlight-color: transparent;
+}
+textarea:focus:not(:focus-visible) {
+  outline: none;
+  box-shadow: none;
+}

@@ -36,6 +36,7 @@ import {
 } from "../lib/presence";
 import { displayName } from "../lib/display";
 import { ModelSelect } from "../components/ModelSelect";
+import { SelectSheet } from "../components/SelectSheet";
 import { PluginSlot } from "../components/PluginSlot";
 
 const REST_REPLY_OPTIONS: Array<[RestReplyMode, string, string]> = [
@@ -1436,31 +1437,28 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                   })}
                 </div>
                 <p className="hint-line">每位朋友单独绑定，没有全局默认模型。未绑定的朋友会在聊天前提示绑定。</p>
-                <label className="field">
+                <div className="field">
                   <span className="field__label">服务商</span>
-                  <select
-                    className="field__input"
+                  <SelectSheet
+                    title="选择服务商"
+                    ariaLabel="服务商"
+                    triggerClassName="field__input"
                     value={pick.providerId}
-                    onChange={(e) => {
-                      const p = providers.find((x) => x.id === e.target.value);
+                    testId="p06-binding-provider"
+                    options={providers.map((p) => ({ value: p.id, label: p.name }))}
+                    onChange={(providerId) => {
+                      const p = providers.find((x) => x.id === providerId);
                       // 审计⑪：切换服务商清旧模型与旧窗口，避免残留串到新服务商。
                       setPick((s) => ({
                         ...s,
-                        providerId: e.target.value,
+                        providerId,
                         model: p?.model ?? "",
                         contextWindow: "",
                         models: [],
                       }));
                     }}
-                    data-testid="p06-binding-provider"
-                  >
-                    {providers.map((p) => (
-                      <option key={p.id} value={p.id}>
-                        {p.name}
-                      </option>
-                    ))}
-                  </select>
-                </label>
+                  />
+                </div>
                 <div className="field">
                   <span className="field__label">模型（可搜索选择，也可手动输入）</span>
                   <ModelSelect

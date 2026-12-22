@@ -1056,7 +1056,7 @@ pub fn chat_init(state: State<'_, AppState>, friend_id: String) -> Result<ChatIn
         summary_mode: setting("chat.summary_mode", "local"),
         // M5 修复轮 P1-15：布尔设置统一口径——写入端写 "1"/"0"，旧判 == "true" 永假
         // （显示用量/思考开关形同虚设）。兼容 "1" 与 "true" 两种历史写法。
-        show_token_usage: matches!(setting("chat.show_token_usage", "0").as_str(), "1" | "true"),
+        show_token_usage: matches!(setting("chat.show_token_usage", "1").as_str(), "1" | "true"),
         show_thinking: matches!(setting("chat.show_thinking", "0").as_str(), "1" | "true"),
         greeting: persona.greeting,
         generating,
@@ -1426,6 +1426,7 @@ fn start_generation(
         let mut summary_usage: Option<xuyu_engine::engine::router::TokenUsage> = None;
         // 思考过程累积（M2 审计⑩：落库供回看）。
         let mut reasoning_acc = String::new();
+        let mut reasoning_truncated = false;
 
         while let Some(event) = rx.recv().await {
             if let Some(summary_call) = event.summary_call {
@@ -1435,6 +1436,8 @@ fn start_generation(
             if let Some(reasoning) = event.reasoning.as_deref() {
                 if reasoning_acc.len() < 512 * 1024 {
                     reasoning_acc.push_str(reasoning);
+                } else {
+                    reasoning_truncated = true;
                 }
             }
             // 维护本地累积（停止时留下的部分）
@@ -1558,6 +1561,9 @@ fn start_generation(
         };
 
         // M2 审计⑩：思考过程落库回看——写入组末行 meta.thinking。
+        if reasoning_truncated {
+            reasoning_acc.push_str("\n\n（思考过程过长，已截断保存）");
+        }
         if !reasoning_acc.is_empty() {
             if let Some(last) = rows_written.last() {
                 let last_id = last.id.clone();

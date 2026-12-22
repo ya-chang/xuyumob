@@ -448,6 +448,8 @@ pub async fn chat(request: &ChatRequest) -> Result<(String, Option<TokenUsage>),
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
+    // 非流式 chat() 仅供摘要生成调用（chat_engine 摘要路径）：思考不进摘要，剥离丢弃是预期行为；
+    // 聊天主路径走 chat_stream，reasoning 真透传落库。
     let content = strip_think(&content);
     if content.is_empty() {
         return Err("模型返回为空（可能触发内容审核、额度不足，或该模型不支持当前接口）".to_string());

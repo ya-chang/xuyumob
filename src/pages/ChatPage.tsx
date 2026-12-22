@@ -1,4 +1,5 @@
 import { Sheet } from "../components/Sheet";
+import { SelectSheet } from "../components/SelectSheet";
 import { useToast } from "../hooks/useToast";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactElement } from "react";
@@ -342,7 +343,6 @@ const MessageBubble = memo(function MessageBubble({
 }: MessageBubbleProps): ReactElement {
   const { row } = bubble;
   const mine = row.role === "user";
-  const cachedTokens = cachedOf(row.meta);
   const [thinkOpen, setThinkOpen] = useState(false);
   // 语音气泡播放：单气泡 Audio 实例，点按播放/暂停，结束/卸载复位
   const [playing, setPlaying] = useState(false);
@@ -571,16 +571,13 @@ const MessageBubble = memo(function MessageBubble({
               ) : null}
             </>
           ) : null}
-          {/* 1.0.12：无用量不显示文案（每轮噪声）；详情抽屉里仍说明来源 */}
-          {/* M5 修复轮 P1-14：真实解析的缓存命中量展示（服务商未返回则不显示，不估算） */}
+          {/* 1.0.13：meta 只显示本条（本轮回复组）真实消耗，缓存命中降级详情抽屉；
+              无 usage 只显示时间，不估算；用量开关真控制本行（默认开） */}
           {!mine && isGroupLast && showUsage && row.status === "done" && row.usageTotal != null ? (
             <button type="button" className="msg-usage" data-testid={`msg-usage-${row.id}`}
-              aria-label="查看本轮用量明细" onClick={() => onUsageClick(row)}>
-              本轮 输入 {formatTokens(row.usageInput)} · 输出 {formatTokens(row.usageOutput)} Token ›
+              aria-label="查看本条用量明细" onClick={() => onUsageClick(row)}>
+              本条消耗 {formatTokens(row.usageTotal)} Token ›
             </button>
-          ) : null}
-          {!mine && isGroupLast && cachedTokens != null ? (
-            <span className="msg-usage-cached">缓存命中 {formatTokens(cachedTokens)} Token</span>
           ) : null}
         </div>
         {/* UI 重做轮 M6U-B：长按菜单的点按/键盘替代入口（触控 ≥44dp） */}
@@ -633,14 +630,6 @@ function cachedOf(metaJson: string | null): number | null {
   }
 }
 
-function thinkingTokensOf(metaJson: string | null): number | null {
-  if (!metaJson) return null;
-  try {
-    const m = JSON.parse(metaJson) as { thinkingTokens?: unknown; reasoningTokens?: unknown };
-    const v = m.thinkingTokens ?? m.reasoningTokens;
-    return typeof v === "number" ? v : null;
-  } catch { return null; }
-}
 
 function describeError(metaJson: string | null): string {
   // 失败气泡优先中文友好文案（按 errorKind），英文 errorDetail 不盖住它；
@@ -798,7 +787,8 @@ export function ChatPage({
   const [toast, showToast] = useToast(2200);
   // 审计⑫：未绑模型引导跳转绑定页（非仅 toast）
   const [bindGuide, setBindGuide] = useState(false);
-  const [showThinkingOn, setShowThinkingOn] = useState(true);
+  // 1.0.13：与设置/后端一致默认关，init 校准前不显示（修「没开启却默认开启」）
+  const [showThinkingOn, setShowThinkingOn] = useState(false);
   const [compressing, setCompressing] = useState(false);
   const [compressResult, setCompressResult] = useState<CompressResult | null>(null);
   const [prefs, setPrefs] = useState<ChatPrefs>(DEFAULT_CHAT_PREFS);
@@ -1909,7 +1899,7 @@ export function ChatPage({
             </div>
           );
         })}
-        {streamReasoning ? (
+        {streamReasoning && showThinkingOn ? (
           <div className="msg-row msg-row--friend" aria-live="polite" role="status">
             {init.avatar ? (
               <img src={init.avatar} alt="" className="msg-avatar" onError={hideBrokenImg} />
@@ -1945,7 +1935,7 @@ export function ChatPage({
           </div>
         ) : null}
         {/* M8：生成中且尚无流式内容 → typing 三点气泡（Demo .typing） */}
-        {busy && streamBubbles.length === 0 && !streamReasoning ? (
+        {busy && streamBubbles.length === 0 && (!streamReasoning || !showThinkingOn) ? (
           <div className="msg-row msg-row--friend" data-testid="chat-typing" aria-live="polite" role="status">
             {init.avatar ? (
               <img src={init.avatar} alt="" className="msg-avatar" onError={hideBrokenImg} />
@@ -2665,13 +2655,12 @@ export function ChatPage({
       ) : null}
 
       {turnUsageFor ? (
-        <Sheet onClose={() => setTurnUsageFor(null)} title={<>本轮用量</>}>
+        <Sheet onClose={() => setTurnUsageFor(null)} title={<>本条用量</>}>
             <ul className="usage-list" data-testid="turn-usage-detail">
               <li>输入 Token：{turnUsageFor.usageInput != null ? formatTokens(turnUsageFor.usageInput) : "服务商未返回"}</li>
               <li>输出 Token（含思考）：{turnUsageFor.usageOutput != null ? formatTokens(turnUsageFor.usageOutput) : "服务商未返回"}</li>
               <li>合计：{turnUsageFor.usageTotal != null ? formatTokens(turnUsageFor.usageTotal) : "服务商未返回"}</li>
-              <li>其中思考：{thinkingTokensOf(turnUsageFor.meta) != null ? formatTokens(thinkingTokensOf(turnUsageFor.meta)) : "服务商未单独返回"}</li>
-              <li>缓存命中：{cachedOf(turnUsageFor.meta) != null ? formatTokens(cachedOf(turnUsageFor.meta)) : "服务商未返回"}</li>
+              {cachedOf(turnUsageFor.meta) != null ? <li>缓存命中：{formatTokens(cachedOf(turnUsageFor.meta))}</li> : null}
               <li>来源：{turnUsageFor.usageSource ? `接口 usage 返回（${turnUsageFor.usageSource}）` : "服务商未返回用量"}</li>
               {turnUsageFor.model ? <li>模型：{turnUsageFor.model}</li> : null}
             </ul>
@@ -2792,11 +2781,18 @@ export function ChatPage({
                   value={packForm.name} onChange={(e) => setPackForm({ ...packForm, name: e.target.value })} />
                 <textarea className="text-input" data-testid="db-pack-content" aria-label="提示词包内容" placeholder="提示词内容" maxLength={2000}
                   value={packForm.content} onChange={(e) => setPackForm({ ...packForm, content: e.target.value })} />
-                <select data-testid="db-pack-scope" aria-label="提示词包适用范围" value={packForm.scope}
-                  onChange={(e) => setPackForm({ ...packForm, scope: e.target.value })}>
-                  <option value="global">全局（所有朋友）</option>
-                  <option value="friend">仅本朋友</option>
-                </select>
+                <SelectSheet
+                  title="提示词包适用范围"
+                  ariaLabel="提示词包适用范围"
+                  triggerClassName="text-input"
+                  testId="db-pack-scope"
+                  value={packForm.scope}
+                  options={[
+                    { value: "global", label: "全局（所有朋友）" },
+                    { value: "friend", label: "仅本朋友" },
+                  ]}
+                  onChange={(scope) => setPackForm({ ...packForm, scope })}
+                />
                 <button type="button" className="primary-button" data-testid="db-pack-save"
                   disabled={!packForm.name.trim() || !packForm.content.trim() || packSaving}
                   onClick={() => {

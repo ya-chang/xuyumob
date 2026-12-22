@@ -1,8 +1,8 @@
 {
-  "version": "1.0.12",
-  "versionCode": 1000022,
-  "apkUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.12/xuyu-1.0.12-arm64.apk",
+  "version": "1.0.13",
+  "versionCode": 1000023,
+  "apkUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.13/xuyu-1.0.13-arm64.apk",
   "sha256": "",
   "minSystem": "Android 10 (API 29)",
-  "releaseNotes": "絮语 Xuyu 移动端 1.0.12：键盘弹起顶栏不再消失/内容不进状态栏；新回复顺序修复恒在底部；思考折叠与正文同组合并、分条头像只显示一次；无用量不再每轮提示；插件入口粗黑框根治；新建抽屉图标与密度；模型按厂商分组；动态封面点按才出现编辑钮、接缝去除；上下文条降噪。sha256 上传 Release 后回填。"
+  "releaseNotes": "絮语 Xuyu 移动端 1.0.13：思考开关默认关真生效（修没开启却默认开启）；气泡下显示本条真实 Token 消耗、缓存命中进详情；思考即气泡同列同宽、头像固定不被顶；全项目禁用系统下拉改自绘抽屉选择器。sha256 上传 Release 后回填。"
 }
