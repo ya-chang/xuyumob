@@ -2,7 +2,7 @@ import { Sheet } from "../components/Sheet";
 import { useToast } from "../hooks/useToast";
 // P12 模型服务页（S2 2L：N1A N2A N3A N4A N5B N6A N7A）。
 // 打开页面零请求零 Token：只读本地 DB（服务商/设置），测试连接是用户主动动作。
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { FoldSection } from "../components/FoldSection";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
@@ -129,6 +129,8 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
   const [toast, setToast] = useToast();
   const [saving, setSaving] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
+  const draftKeyRef = useRef<string>("");
+  useEffect(() => { draftKeyRef.current = draft ? `${draft.id ?? "new"}|${draft.baseUrl}` : ""; }, [draft?.id, draft?.baseUrl]);
   const [budgetSaving, setBudgetSaving] = useState(false);
   // 定版 P12：服务商卡模型清单的在用朋友数（本地 DB 查询，零 Token）
   const [usageCounts, setUsageCounts] = useState<Record<string, number>>({});
@@ -202,7 +204,9 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
   };
 
   const runProbe = async () => {
-    if (!draft) return;
+    if (!draft || probing) return;
+    const key = `${draft.id ?? "new"}|${draft.baseUrl}`;
+    draftKeyRef.current = key;
     setProbing(true);
     setProbe(null);
     try {
@@ -213,6 +217,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
       } else {
         result = await api.providerProbe(draft.baseUrl, draft.apiKey || null, draft.allowPrivateHttp);
       }
+      if (draftKeyRef.current !== key) return; // 已切换/关闭草稿，旧结果不回填
       setProbe(result);
       if (result.ok) {
         setDraft((d) => {
@@ -233,6 +238,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
         });
       }
     } catch (e) {
+      if (draftKeyRef.current !== key) return;
       // 不吞错误：超时/后端异常原文回显，用户能判断是网络还是地址问题
       setProbe({
         ok: false,
@@ -254,6 +260,8 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
       setToast("先填写接口地址 baseUrl，再更新可用模型");
       return;
     }
+    const key = `${draft.id ?? "new"}|${draft.baseUrl}`;
+    draftKeyRef.current = key;
     setFetchingModels(true);
     try {
       const ids = await api.providerFetchModels({
@@ -262,6 +270,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
         apiKey: draft.apiKey || null,
         allowPrivateHttp: draft.allowPrivateHttp,
       });
+      if (draftKeyRef.current !== key) return;
       if (ids.length === 0) {
         setToast("服务商没有返回可用模型，可手动填写模型名");
         return;
@@ -630,7 +639,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
       ) : null}
 
       {draft && !draftPicking ? (
-        <Sheet onClose={() => setDraft(null)} testId="p12-editor" tall closeOnMask={false} title={<>{!draft.id ? "添加服务商" : editorIntent === "add-model" ? "添加模型" : editorIntent === "edit-key" ? "编辑密钥" : "编辑服务商"}</>}>
+        <Sheet onClose={() => setDraft(null)} testId="p12-editor" tall closeOnMask={false} closeDisabled={saving} title={<>{!draft.id ? "添加服务商" : editorIntent === "add-model" ? "添加模型" : editorIntent === "edit-key" ? "编辑密钥" : "编辑服务商"}</>}>
             {editorIntent === "add-model" ? <p className="hint-line" data-testid="p12-intent-add-model">填模型名与上下文窗口，保存后即可在朋友详情绑定；当前模型会被新模型替换。</p> : null}
             {editorIntent === "edit-key" ? <p className="hint-line" data-testid="p12-intent-edit-key">密钥只存本机安全区，永不进入备份包；留空不改，清除后需重新填写。</p> : null}
             <label className="field">
@@ -806,7 +815,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
                 取消
               </button>
               {draft.id ? (
-                <button type="button" className="danger-button" onClick={() => void askDelete(providers.find((p) => p.id === draft.id)!)} data-testid="p12-delete">
+                <button type="button" className="danger-button" disabled={saving} onClick={() => void askDelete(providers.find((p) => p.id === draft.id)!)} data-testid="p12-delete">
                   删除服务商
                 </button>
               ) : null}
@@ -821,7 +830,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
       ) : null}
 
       {deleting ? (
-        <Sheet onClose={() => { setDeleting(null); setDeleteTargets(null); }} testId="p12-delete-dialog" closeOnMask={false} title={<>删除服务商？</>}>
+        <Sheet onClose={() => { setDeleting(null); setDeleteTargets(null); }} testId="p12-delete-dialog" closeOnMask={false} closeDisabled={deleteBusy} title={<>删除服务商？</>}>
             {deleteQueryFailed ? (
               <p className="form-error" data-testid="p12-delete-query-failed">
                 使用情况查询失败，无法确认是否有朋友正在使用。请重试，避免误删。
@@ -836,7 +845,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
               <p data-testid="p12-delete-querying">正在查询使用情况…</p>
             )}
             <div className="form-actions">
-              <button type="button" className="ghost-button" onClick={() => { setDeleting(null); setDeleteTargets(null); }}>
+              <button type="button" className="ghost-button" disabled={deleteBusy} onClick={() => { setDeleting(null); setDeleteTargets(null); }}>
                 取消
               </button>
               <button

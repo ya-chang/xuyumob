@@ -7,8 +7,19 @@ import { PageHeader } from "../components/ShellParts";
 import { api, socialApi, type FriendListItem, type MomentRow } from "../lib/api";
 import { m9Api, type MomentCommentView, type MomentSocialView } from "../lib/api";
 import { compressImage } from "../lib/image";
-import { goBack, navigate, useNav } from "../lib/router";
-import { Avatar, LongPressable } from "./TabPages";
+import { forceLeave, goBack, navigate, setLeaveGuard, useNav, type LeaveIntent } from "../lib/router";
+import { Avatar, LongPressable } from "../components/Avatar";
+import { MomentPreview } from "../components/MomentPreview";
+import { clearReducedAuthors, momentAuthorKey, reduceAuthor, reducedAuthors } from "../lib/moment-reduced";
+
+export { MomentPreview } from "../components/MomentPreview";
+export {
+  REDUCED_AUTHORS_KEY,
+  clearReducedAuthors,
+  momentAuthorKey,
+  reduceAuthor,
+  reducedAuthors,
+} from "../lib/moment-reduced";
 import { hideBrokenImg } from "../lib/img-fallback";
 import { displayName } from "../lib/display";
 import { PluginSlot } from "../components/PluginSlot";
@@ -16,37 +27,6 @@ import { PluginSlot } from "../components/PluginSlot";
 /** 动态作者显示名：MomentRow 只有 authorName（网名），按 authorFriendId 映射备注。 */
 function authorDisplay(m: MomentRow, map: Map<string, FriendListItem>): string {
   return m.authorFriendId ? displayName(map.get(m.authorFriendId) ?? { name: m.authorName }) : m.authorName;
-}
-
-/** 减少这类动态（定版 sheet-momentact）：按作者本机记录，信息流/列表/详情统一过滤，可恢复。
- *  集成轮已接 TabPages 动态信息流（读同一 key）。 */
-export const REDUCED_AUTHORS_KEY = "xuyu.moments.reducedAuthors";
-export function reducedAuthors(): string[] {
-  try {
-    const raw = localStorage.getItem(REDUCED_AUTHORS_KEY);
-    const arr = raw ? (JSON.parse(raw) as unknown) : [];
-    return Array.isArray(arr) ? arr.filter((x): x is string => typeof x === "string") : [];
-  } catch {
-    return [];
-  }
-}
-export function reduceAuthor(authorKey: string): void {
-  try {
-    const next = [...new Set([...reducedAuthors(), authorKey])];
-    localStorage.setItem(REDUCED_AUTHORS_KEY, JSON.stringify(next));
-  } catch {
-    // 存储失败仅本次提示
-  }
-}
-export function clearReducedAuthors(): void {
-  try {
-    localStorage.removeItem(REDUCED_AUTHORS_KEY);
-  } catch {
-    // 忽略
-  }
-}
-export function momentAuthorKey(m: MomentRow): string {
-  return m.authorFriendId ?? "me";
 }
 
 function useAuthorMap(): Map<string, FriendListItem> {
@@ -109,6 +89,8 @@ export function MomentPublishPage(): ReactElement {
   const publishLock = useRef(false);
   const [toast, setToast] = useToast();
   const [confirmLeave, setConfirmLeave] = useState(false);
+  const [leaveIntent, setLeaveIntent] = useState<LeaveIntent>({ kind: "back" });
+  const publishedRef = useRef(false);
   const [picking, setPicking] = useState(false);
   const fileRef = useRef<HTMLInputElement | null>(null);
 
@@ -131,12 +113,24 @@ export function MomentPublishPage(): ReactElement {
   const dirty = draft.content.trim().length > 0 || draft.images.length > 0 || draft.location.trim().length > 0;
 
   const back = () => {
-    if (dirty) {
+    if (dirty && !publishedRef.current) {
+      setLeaveIntent({ kind: "back" });
       setConfirmLeave(true);
       return;
     }
     goBack("moments");
   };
+
+  // 系统返回/侧滑同样先过离开确认（草稿虽自动保存，不保存退出也要能选）
+  useEffect(() => {
+    setLeaveGuard((intent) => {
+      if (!dirty || publishedRef.current) return true;
+      setLeaveIntent(intent);
+      setConfirmLeave(true);
+      return false;
+    });
+    return () => setLeaveGuard(null);
+  }, [dirty]);
 
   const pickImages = async (files: FileList | null) => {
     if (!files || picking) return;
@@ -190,6 +184,7 @@ export function MomentPublishPage(): ReactElement {
       } catch {
         // 忽略
       }
+      publishedRef.current = true;
       setToast("动态已发布");
       setTimeout(() => navigate("/moments"), 400);
     } catch (e) {
@@ -393,7 +388,8 @@ export function MomentPublishPage(): ReactElement {
                     // 忽略
                   }
                   setConfirmLeave(false);
-                  goBack("moments");
+                  publishedRef.current = true;
+                  forceLeave(leaveIntent, "moments");
                 }}
               >
                 不保存退出
@@ -405,7 +401,8 @@ export function MomentPublishPage(): ReactElement {
                 onClick={() => {
                   // 草稿本就自动保存，这里直接离开
                   setConfirmLeave(false);
-                  goBack("moments");
+                  publishedRef.current = true;
+                  forceLeave(leaveIntent, "moments");
                 }}
               >
                 保存草稿退出
@@ -420,110 +417,6 @@ export function MomentPublishPage(): ReactElement {
 // ---------------------------------------------------------------------------
 // P09 动态详情（M2-4C：自己/代发动态可删 + 确认）
 // ---------------------------------------------------------------------------
-
-/** 图片全屏预览（定版 viewer）：黑底全屏，顶栏计数+关闭，底栏上一张/圆点/下一张，
- *  保存/复制；触摸左右滑、方向键翻页、Esc/点背景关闭。删单图后端无接口，不设假按钮。 */
-export function MomentPreview({
-  images,
-  index,
-  onIndex,
-  onClose,
-  onToast,
-}: {
-  images: string[];
-  index: number;
-  onIndex: (i: number) => void;
-  onClose: () => void;
-  onToast: (msg: string) => void;
-}): ReactElement {
-  const touchX = useRef<number | null>(null);
-  useEffect(() => {
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
-      if (e.key === "ArrowLeft") onIndex(Math.max(0, index - 1));
-      if (e.key === "ArrowRight") onIndex(Math.min(images.length - 1, index + 1));
-    };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
-  }, [index, images.length, onClose, onIndex]);
-
-  const save = () => {
-    const a = document.createElement("a");
-    a.href = images[index];
-    a.download = `xuyu-moment-${index + 1}.jpg`;
-    document.body.appendChild(a);
-    a.click();
-    a.remove();
-    onToast("已保存图片");
-  };
-  const copy = () => {
-    const src = images[index];
-    const write = (blob: Blob) =>
-      navigator.clipboard
-        .write([new ClipboardItem({ [blob.type || "image/png"]: blob })])
-        .then(() => onToast("已复制图片"), () => onToast("复制没成功，再试一次"));
-    if (!navigator.clipboard || typeof ClipboardItem === "undefined") {
-      onToast("这台设备不支持复制图片");
-      return;
-    }
-    void fetch(src).then((r) => r.blob()).then(write).catch(() => onToast("复制没成功，再试一次"));
-  };
-
-  return (
-    <div
-      className="moment-preview"
-      data-testid="moment-preview"
-      role="dialog"
-      aria-modal="true"
-      aria-label="图片预览"
-      onClick={onClose}
-      onTouchStart={(e) => {
-        touchX.current = e.touches[0]?.clientX ?? null;
-      }}
-      onTouchEnd={(e) => {
-        const start = touchX.current;
-        touchX.current = null;
-        if (start == null) return;
-        const delta = (e.changedTouches[0]?.clientX ?? 0) - start;
-        if (Math.abs(delta) < 40) return;
-        if (delta > 0) onIndex(Math.max(0, index - 1));
-        else onIndex(Math.min(images.length - 1, index + 1));
-      }}
-    >
-      <div className="moment-preview__top" onClick={(e) => e.stopPropagation()}>
-        <span className="moment-preview__counter" data-testid="moment-preview-counter">
-          {index + 1} / {images.length}
-        </span>
-        <button type="button" aria-label="关闭预览" data-testid="moment-preview-close" onClick={onClose}>
-          <Icon name="x" size={20} />
-        </button>
-      </div>
-      <img src={images[index]} alt="" onError={hideBrokenImg} onClick={(e) => e.stopPropagation()} />
-      <div className="moment-preview__nav" onClick={(e) => e.stopPropagation()}>
-        <button type="button" aria-label="上一张" data-testid="moment-preview-prev"
-          disabled={index <= 0} onClick={() => onIndex(Math.max(0, index - 1))}>
-          ‹ 上一张
-        </button>
-        <span className="moment-preview__dots" aria-hidden="true">
-          {images.map((_, i) => (
-            <i key={`preview-dot-${i}`} style={{
-              display: "inline-block", width: 7, height: 7, borderRadius: "50%", marginRight: 6,
-              background: i === index ? "#fff" : "rgba(255,255,255,.35)",
-            }} />
-          ))}
-        </span>
-        <button type="button" aria-label="下一张" data-testid="moment-preview-next"
-          disabled={index >= images.length - 1} onClick={() => onIndex(Math.min(images.length - 1, index + 1))}>
-          下一张 ›
-        </button>
-      </div>
-      <div className="moment-preview__nav" onClick={(e) => e.stopPropagation()}>
-        <button type="button" data-testid="moment-preview-save" onClick={save}>保存</button>
-        <button type="button" data-testid="moment-preview-copy" onClick={copy}>复制</button>
-      </div>
-    </div>
-  );
-}
 
 export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: string }): ReactElement {
   const [moment, setMoment] = useState<MomentRow | null>(null);
@@ -737,10 +630,10 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
         </Sheet>
       ) : null}
       {confirmDelete && moment ? (
-        <Sheet onClose={() => setConfirmDelete(false)} closeOnMask={false} title={<>删除这条动态？</>}>
+        <Sheet onClose={() => setConfirmDelete(false)} closeOnMask={false} closeDisabled={deleteBusy} title={<>删除这条动态？</>}>
             <p className="form-error">删除后不可恢复。</p>
             <div className="form-actions">
-              <button type="button" className="ghost-button" onClick={() => setConfirmDelete(false)}>
+              <button type="button" className="ghost-button" disabled={deleteBusy} onClick={() => setConfirmDelete(false)}>
                 取消
               </button>
               <button
@@ -756,7 +649,6 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
                     .then(() => goBack("moments"))
                     .catch(() => {
                       setDeleteBusy(false);
-                      setConfirmDelete(false);
                       setToast("删除没成功，再试一次");
                     });
                 }}
@@ -782,6 +674,7 @@ export function MomentListPage({ author }: { parentTab?: string; author: string 
   const [menuFor, setMenuFor] = useState<MomentRow | null>(null);
   const [confirmDelete, setConfirmDelete] = useState<MomentRow | null>(null);
   const [preview, setPreview] = useState<{ images: string[]; index: number } | null>(null);
+  const [listDeleteBusy, setListDeleteBusy] = useState(false);
   const [reduced, setReduced] = useState<string[]>(() => reducedAuthors());
   const [toast, setToast] = useToast();
   const authorMap = useAuthorMap();
@@ -1016,26 +909,29 @@ export function MomentListPage({ author }: { parentTab?: string; author: string 
       ) : null}
 
       {confirmDelete ? (
-        <Sheet onClose={() => setConfirmDelete(null)} closeOnMask={false} title={<>删除这条动态？</>}>
+        <Sheet onClose={() => setConfirmDelete(null)} closeOnMask={false} closeDisabled={listDeleteBusy} title={<>删除这条动态？</>}>
           <p className="form-error">删除后不可恢复。</p>
           <div className="form-actions">
-            <button type="button" className="ghost-button" onClick={() => setConfirmDelete(null)}>
+            <button type="button" className="ghost-button" disabled={listDeleteBusy} onClick={() => setConfirmDelete(null)}>
               取消
             </button>
             <button
               type="button"
               className="danger-button"
               data-testid="moment-list-delete-confirm"
+              disabled={listDeleteBusy}
               onClick={() => {
+                if (listDeleteBusy) return;
                 const target = confirmDelete;
-                setConfirmDelete(null);
+                setListDeleteBusy(true);
                 void socialApi
                   .momentDelete(target.id)
-                  .then(() => reload())
-                  .catch(() => setToast("删除没成功，再试一次"));
+                  .then(() => { setConfirmDelete(null); reload(); })
+                  .catch(() => setToast("删除没成功，再试一次"))
+                  .finally(() => setListDeleteBusy(false));
               }}
             >
-              确认删除
+              {listDeleteBusy ? "删除中…" : "确认删除"}
             </button>
           </div>
         </Sheet>

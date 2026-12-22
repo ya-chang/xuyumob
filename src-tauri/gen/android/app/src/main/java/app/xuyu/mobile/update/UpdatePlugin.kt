@@ -5,7 +5,6 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.Signature
 import android.net.Uri
-import android.os.Build
 import androidx.core.content.FileProvider
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
@@ -25,8 +24,10 @@ class UpdatePathArgs {
  * 絮语更新安装插件（M4-C）：签名校验 + FileProvider 真安装。
  *
  * 硬规则：
- *  - 只接受应用私有目录 `files/updates/` 下的 APK（canonical path 前缀校验，防路径注入）；
+ *  - 只接受应用私有目录 `files/updates/` 下的 .apk（canonical path 前缀校验，防路径注入/软链外逃）；
  *  - 安装前做签名比对：待装 APK 证书指纹必须与当前包证书指纹一致（防刷机包/仿冒包）；
+ *  - C 组审计：包名必须与当前应用一致（旧实现同签名者的其他应用 APK 也能过签名关）、
+ *    versionCode 不得低于当前（降级由系统拦截，这里提前给明确拒绝）；
  *  - 安装走系统安装器（ACTION_VIEW + FileProvider content URI），不自装、不静默。
  */
 @TauriPlugin
@@ -40,6 +41,32 @@ class UpdatePlugin(private val activity: Activity) : Plugin(activity) {
         val dir = File(activity.filesDir, "updates")
         if (!dir.exists()) dir.mkdirs()
         return dir
+    }
+
+    private fun archiveInfo(apk: File): android.content.pm.PackageInfo? =
+        activity.packageManager.getPackageArchiveInfo(
+            apk.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES
+        )
+
+    private fun currentInfo(): android.content.pm.PackageInfo =
+        activity.packageManager.getPackageInfo(
+            activity.packageName, PackageManager.GET_SIGNING_CERTIFICATES
+        )
+
+    /** 包名/版本/签名三关；返回拒绝原因，null 表示通过。 */
+    private fun validateApk(apk: File): String? {
+        val target = archiveInfo(apk) ?: return "更新包无法解析（文件损坏或不是 APK）"
+        if (target.packageName != activity.packageName) {
+            return "更新包包名与当前应用不一致，已拒绝安装"
+        }
+        // minSdk 29，longVersionCode 恒可用。允许同版本重装（修复安装），拒绝降级。
+        if (target.longVersionCode < currentInfo().longVersionCode) {
+            return "更新包版本低于当前版本，已拒绝降级安装"
+        }
+        if (!signaturesMatch(apk)) {
+            return "APK 签名与当前应用不一致，已拒绝安装（防仿冒包）"
+        }
+        return null
     }
 
     /** 仅允许应用私有 updates/ 目录内的文件；返回 canonical File 或 null。 */
@@ -57,35 +84,15 @@ class UpdatePlugin(private val activity: Activity) : Plugin(activity) {
         }
         if (!canonical.path.startsWith(root.path + File.separator)) return null
         if (!canonical.isFile) return null
+        if (!canonical.name.lowercase().endsWith(".apk")) return null
         return canonical
     }
 
-    private fun signaturesHex(file: File?, packageName: String): List<String> {
-        val pm = activity.packageManager
-        val flags = PackageManager.GET_SIGNING_CERTIFICATES
-        val info = if (file == null) {
-            pm.getPackageInfo(packageName, flags)
-        } else {
-            pm.getPackageArchiveInfo(file.absolutePath, flags) ?: return emptyList()
-        }
-        val signatures: Array<Signature> = if (Build.VERSION.SDK_INT >= 28) {
-            val signingInfo = if (file == null) {
-                pm.getPackageInfo(packageName, flags).signingInfo
-            } else {
-                pm.getPackageArchiveInfo(file.absolutePath, flags)?.signingInfo
-            }
-            signingInfo?.apkContentsSigners ?: return emptyList()
-        } else {
-            @Suppress("DEPRECATION")
-            val sigs = if (file == null) {
-                @Suppress("DEPRECATION")
-                pm.getPackageInfo(packageName, PackageManager.GET_SIGNATURES).signatures
-            } else {
-                @Suppress("DEPRECATION")
-                pm.getPackageArchiveInfo(file.absolutePath, PackageManager.GET_SIGNATURES)?.signatures
-            }
-            sigs ?: return emptyList()
-        }
+    private fun signaturesHex(file: File?): List<String> {
+        // minSdk 29：signingInfo 恒可用，无需旧 GET_SIGNATURES 分支。
+        val info = if (file == null) currentInfo() else archiveInfo(file) ?: return emptyList()
+        val signatures: Array<Signature> =
+            info.signingInfo?.apkContentsSigners ?: return emptyList()
         return signatures.map { signature ->
             val digest = MessageDigest.getInstance("SHA-256").digest(signature.toByteArray())
             digest.joinToString("") { "%02x".format(it) }
@@ -93,8 +100,8 @@ class UpdatePlugin(private val activity: Activity) : Plugin(activity) {
     }
 
     private fun signaturesMatch(apk: File): Boolean {
-        val current = signaturesHex(null, activity.packageName).toSet()
-        val target = signaturesHex(apk, activity.packageName).toSet()
+        val current = signaturesHex(null).toSet()
+        val target = signaturesHex(apk).toSet()
         return current.isNotEmpty() && target.isNotEmpty() && current.intersect(target).isNotEmpty()
     }
 
@@ -107,14 +114,18 @@ class UpdatePlugin(private val activity: Activity) : Plugin(activity) {
             invoke.reject("APK 路径非法：仅接受应用私有 updates/ 目录内的文件")
             return
         }
-        val match = signaturesMatch(apk)
-        val ret = JSObject()
-        ret.put("ok", match)
-        ret.put("current", signaturesHex(null, activity.packageName).joinToString(","))
-        ret.put("target", signaturesHex(apk, activity.packageName).joinToString(","))
-        if (!match) {
-            invoke.reject("APK 签名与当前应用不一致，已拒绝安装（防仿冒包）")
+        val problem = validateApk(apk)
+        if (problem != null) {
+            invoke.reject(problem)
             return
+        }
+        val ret = JSObject()
+        ret.put("ok", true)
+        ret.put("current", signaturesHex(null).joinToString(","))
+        ret.put("target", signaturesHex(apk).joinToString(","))
+        archiveInfo(apk)?.let { info ->
+            ret.put("packageName", info.packageName)
+            ret.put("versionCode", info.longVersionCode)
         }
         invoke.resolve(ret)
     }
@@ -128,8 +139,9 @@ class UpdatePlugin(private val activity: Activity) : Plugin(activity) {
             invoke.reject("APK 路径非法：仅接受应用私有 updates/ 目录内的文件")
             return
         }
-        if (!signaturesMatch(apk)) {
-            invoke.reject("APK 签名与当前应用不一致，已拒绝安装")
+        val problem = validateApk(apk)
+        if (problem != null) {
+            invoke.reject(problem)
             return
         }
         // M5 修复轮 P1-25：Android 8+ 未授权「安装未知应用」时显式引导到系统设置页，
@@ -138,14 +150,25 @@ class UpdatePlugin(private val activity: Activity) : Plugin(activity) {
             !activity.packageManager.canRequestPackageInstalls()
         ) {
             try {
+                // C 组审计：旧字符串 "MANAGE_APP_UNKNOWN_SOURCE" 不是系统 action
+                // （正确值 Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES），
+                // 引导页永远打不开且异常被吞。主路径失败时回退应用详情页。
                 val grant = Intent(
-                    // 用常量字符串：部分 compileSdk 无 Settings.ACTION_MANAGE_APP_UNKNOWN_SOURCE
-                    "android.settings.MANAGE_APP_UNKNOWN_SOURCE",
+                    android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
                     android.net.Uri.parse("package:" + activity.packageName)
                 )
                 grant.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
                 activity.startActivity(grant)
             } catch (_: Exception) {
+                try {
+                    val details = Intent(
+                        android.provider.Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                        android.net.Uri.parse("package:" + activity.packageName)
+                    )
+                    details.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    activity.startActivity(details)
+                } catch (_: Exception) {
+                }
             }
             invoke.reject("请先在系统设置中允许「絮语」安装应用，然后重试更新")
             return
@@ -155,6 +178,10 @@ class UpdatePlugin(private val activity: Activity) : Plugin(activity) {
             val uri: Uri = FileProvider.getUriForFile(activity, authority, apk)
             val intent = Intent(Intent.ACTION_VIEW).apply {
                 setDataAndType(uri, APK_MIME)
+                // ClipData 同步带 URI：部分 OEM 安装器只认 ClipData 的授权范围。
+                clipData = android.content.ClipData.newUri(
+                    activity.contentResolver, "xuyu-update", uri
+                )
                 addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             }

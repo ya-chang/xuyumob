@@ -80,6 +80,10 @@ vi.mock("../lib/api", () => ({
 }));
 
 vi.mock("../lib/router", () => ({
+  registerBackInterceptor: () => () => undefined,
+  suppressNextPopstate: vi.fn(),
+  setLeaveGuard: vi.fn(),
+  forceLeave: vi.fn(),
   goBack: vi.fn(),
   navigate: vi.fn(),
   useNav: () => ({

@@ -130,6 +130,28 @@ export type LeaveGuard = (intent: LeaveIntent) => boolean;
 let leaveGuard: LeaveGuard | null = null;
 let bypassGuardOnce = false;
 
+// ---- 弹层返回拦截（审计修复 B 组：抽屉/全屏预览开着时系统返回先关顶层弹层，
+// 不直接退页/退出。拦截器栈顶优先；返回 true 表示已处理，路由不切换。
+// Tab 层弹层自压历史条目（见 Sheet），弹出后落点与当前路由同路径、无需补条目；
+// 二级页弹层弹出落点是上一页，需把当前页条目补回，后续返回仍逐级退。----
+export type BackInterceptor = () => boolean;
+const backInterceptors: BackInterceptor[] = [];
+let suppressPopstateOnce = false;
+
+export function registerBackInterceptor(fn: BackInterceptor): () => void {
+  backInterceptors.push(fn);
+  return () => {
+    const i = backInterceptors.indexOf(fn);
+    if (i >= 0) backInterceptors.splice(i, 1);
+  };
+}
+
+/** 弹层 UI 关闭时消费自压历史条目的 history.back()：下一次 popstate 静默吞掉，
+ * 不触发离开守卫、不切换路由。 */
+export function suppressNextPopstate(): void {
+  suppressPopstateOnce = true;
+}
+
 export function setLeaveGuard(guard: LeaveGuard | null): void {
   leaveGuard = guard;
 }
@@ -198,6 +220,24 @@ export function initRouter(): void {
     emit({ route, activeTab: route.parentTab });
   }
   popHandler = () => {
+    if (suppressPopstateOnce) {
+      suppressPopstateOnce = false;
+      return;
+    }
+    // 弹层优先于离开守卫：顶层抽屉/预览先关（离开确认抽屉本身也在栈内，
+    // 其关闭即「继续编辑」）。程序化已获准的返回（bypass）不拦截。
+    if (!bypassGuardOnce && backInterceptors.length > 0) {
+      const top = backInterceptors[backInterceptors.length - 1];
+      if (top()) {
+        const currentPath =
+          state.route.kind === "secondary" ? state.route.path : pathForTab(state.route.tab);
+        if (window.location.pathname !== currentPath) {
+          const depth = depthOf(window.history.state) + 1;
+          window.history.pushState({ xuyu: true, depth }, "", currentPath);
+        }
+        return;
+      }
+    }
     if (!allowLeave({ kind: "back" })) {
       // 守卫拦截（弹窗由页面渲染）：把刚弹出的历史条目补回，页面原地不动
       const depth = depthOf(window.history.state) + 1;
@@ -289,5 +329,7 @@ export function resetRouterForTests(): void {
   inited = false;
   leaveGuard = null;
   bypassGuardOnce = false;
+  backInterceptors.length = 0;
+  suppressPopstateOnce = false;
   state = { route: { kind: "tab", tab: "messages" }, activeTab: "messages" };
 }

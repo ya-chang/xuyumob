@@ -15,6 +15,7 @@ import {
   type LorebookInput,
 } from "../lib/api";
 import { compressDataUrl } from "../lib/image";
+import { FILE_LIMITS, fileTooLarge } from "../lib/file-limit";
 import { formatTokens } from "../lib/num";
 import { goBack, navigate, replaceRoute, type TabKey } from "../lib/router";
 import { takeFriendPageTab } from "../lib/nav-hint";
@@ -172,6 +173,8 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
   }, []);
 
   const pickFile = async (file: File) => {
+    const tooLarge = fileTooLarge(file, FILE_LIMITS.chara, "角色卡文件");
+    if (tooLarge) { setImportError(tooLarge); return; }
     setImporting(true);
     setImportError(null);
     try {
@@ -347,19 +350,8 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
 
       {importing ? <div className="saving-tip" data-testid="p08-importing">解析角色卡中…</div> : null}
 
-      {importError ? (
-        <Sheet onClose={() => setImportError(null)} testId="p08-import-error" closeOnMask={false} title={<>导入失败</>}>
-            <p className="form-error">{importError}</p>
-            <div className="form-actions">
-              <button type="button" className="ghost-button" onClick={() => setImportError(null)} data-testid="p08-import-error-ok">
-                知道了
-              </button>
-            </div>
-        </Sheet>
-      ) : null}
-
       {preview ? (
-        <Sheet onClose={() => setPreview(null)} testId="p08-preview" tall closeOnMask={false} title={<>导入预览</>}>
+        <Sheet onClose={() => setPreview(null)} testId="p08-preview" tall closeOnMask={false} closeDisabled={busy} title={<>导入预览</>}>
             <div className="preview-head">
               <span className="avatar-picker" aria-hidden="true">
                 {preview.card.avatar ? (
@@ -431,7 +423,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
       ) : null}
 
       {dup ? (
-        <Sheet onClose={() => setDup(null)} testId="p08-dup-dialog" closeOnMask={false} title={<>已有同网名朋友「{dup.name}」</>}>
+        <Sheet onClose={() => setDup(null)} testId="p08-dup-dialog" closeOnMask={false} closeDisabled={busy} title={<>已有同网名朋友「{dup.name}」</>}>
             <div className="leave-actions">
               <button type="button" className="primary-button" disabled={busy} onClick={() => void confirmImport("replace")} data-testid="p08-dup-replace">
                 覆盖（用导入内容替换他）
@@ -445,6 +437,17 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
             </div>
         </Sheet>
       ) : null}
+      {importError ? (
+        <Sheet onClose={() => setImportError(null)} testId="p08-import-error" closeOnMask={false} title={<>导入失败</>}>
+            <p className="form-error">{importError}</p>
+            <div className="form-actions">
+              <button type="button" className="ghost-button" onClick={() => setImportError(null)} data-testid="p08-import-error-ok">
+                知道了
+              </button>
+            </div>
+        </Sheet>
+      ) : null}
+
     </section>
   );
 }

@@ -19,6 +19,7 @@ import { applyTheme, loadTheme, saveTheme } from "../lib/theme";
 import { hideBrokenImg } from "../lib/img-fallback";
 import { PluginSlot, effectivePluginScope, loadPluginPrefs, setPluginScopeOverride, setSlotMarks, slotMarksOn } from "../components/PluginSlot";
 import { displayName } from "../lib/display";
+import { FILE_LIMITS, fileTooLarge } from "../lib/file-limit";
 import type { FriendListItem } from "../lib/api";
 
 /** 官方市场 registry 三源降级（强制 https）：官网主源 → CDN 备源 → GitHub Release 备源。 */
@@ -295,6 +296,8 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
   };
 
   const doLocalImport = async (file: File) => {
+    const tooLarge = fileTooLarge(file, FILE_LIMITS.plugin, "插件包");
+    if (tooLarge) { setToast(tooLarge); return; }
     setBusy("local");
     try {
       const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -701,7 +704,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
       ) : null}
 
       {detail ? (
-        <Sheet onClose={() => setDetail(null)} testId="p11-detail" title={<>{detail.name}</>}>
+        <Sheet onClose={() => setDetail(null)} testId="p11-detail" closeDisabled={busy === detail.id || toggling != null} title={<>{detail.name}</>}>
             <p className="field-note">
               v{detail.version} · {detail.author || "未知作者"} · {KIND_LABEL[detail.kind]} · {fmtSize(detail.size)}
             </p>
@@ -785,7 +788,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
               </li>
             </ul>
             <div className="form-actions">
-              <button type="button" className="ghost-button" onClick={() => setDetail(null)}>
+              <button type="button" className="ghost-button" disabled={busy === detail.id || toggling != null} onClick={() => setDetail(null)}>
                 取消
               </button>
               {detailKind === "installed" && detailInstalled ? (
@@ -831,13 +834,13 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
       ) : null}
 
       {packEdit ? (
-        <Sheet onClose={() => setPackEdit(null)} testId="p11-pack-edit" tall closeOnMask={false}
+        <Sheet onClose={() => setPackEdit(null)} testId="p11-pack-edit" tall closeOnMask={false} closeDisabled={packBusy}
           title={<>{packEdit.id ? "编辑提示词包" : "新建提示词包"}</>}>
           <label className="field"><span className="field__label">名称</span>
-            <input className="field__input" value={packEdit.name} data-testid="p11-pack-name" placeholder="比如：说话简短些"
+            <input className="field__input" value={packEdit.name} maxLength={30} data-testid="p11-pack-name" placeholder="比如：说话简短些"
               onChange={(e) => setPackEdit({ ...packEdit, name: e.target.value })} /></label>
           <label className="field"><span className="field__label">内容</span>
-            <textarea className="text-input" rows={5} value={packEdit.content} data-testid="p11-pack-content"
+            <textarea className="text-input" rows={5} maxLength={2000} value={packEdit.content} data-testid="p11-pack-content"
               placeholder="启用后每轮都会带上这段要求"
               onChange={(e) => setPackEdit({ ...packEdit, content: e.target.value })} /></label>
           <p className="hint-line" data-testid="p11-pack-estimate">预计每轮约 {Math.ceil(packEdit.content.length / 2)} Token（按字数粗估，实际以接口 usage 为准）；启用的包每轮自动注入并计入上下文条，表情面板芯片只临时插入一次。</p>
@@ -875,7 +878,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                   catch { setToast("删除没成功，再试一次"); } finally { setPackBusy(false); }
                 }}>删除</button>
             ) : null}
-            <button type="button" className="ghost-button" onClick={() => setPackEdit(null)}>取消</button>
+            <button type="button" className="ghost-button" disabled={packBusy} onClick={() => setPackEdit(null)}>取消</button>
             <button type="button" className="primary-button" data-testid="p11-pack-save" disabled={packBusy}
               onClick={async () => {
                 if (!packEdit.name.trim() || !packEdit.content.trim()) { setToast("名称和内容都要填"); return; }
@@ -897,7 +900,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
       ) : null}
 
       {confirmRemove ? (
-        <Sheet onClose={() => setConfirmRemove(null)} testId="p11-remove-dialog" closeOnMask={false} title={<>卸载「{confirmRemove.name}」？</>}>
+        <Sheet onClose={() => setConfirmRemove(null)} testId="p11-remove-dialog" closeOnMask={false} closeDisabled={removing} title={<>卸载「{confirmRemove.name}」？</>}>
             <p className="form-error">将删除插件文件并恢复原有外观/提示词/表情状态，不影响聊天数据。</p>
             <div className="form-actions">
               <button type="button" className="ghost-button" disabled={removing} onClick={() => setConfirmRemove(null)}>

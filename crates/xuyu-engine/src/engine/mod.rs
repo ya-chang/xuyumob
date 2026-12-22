@@ -59,6 +59,10 @@ impl Default for EmotionalState {
 /// 记忆检索注入上下文（移植自桌面 engine::stubs::MemoryContext）。
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct MemoryContext {
+    /// 核心锚点（layer0/tau_core）：每轮强制注入，600 Token 注入上限内
+    /// 裁剪优先级最高（临时→活跃→锚点最后裁）。旧序列化缺字段时默认空。
+    #[serde(default)]
+    pub core_anchors: Vec<String>,
     pub relevant_memories: Vec<String>,
     pub summaries: Vec<String>,
     pub recent_messages: Vec<String>,

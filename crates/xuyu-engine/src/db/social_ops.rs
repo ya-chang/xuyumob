@@ -317,7 +317,10 @@ fn snippet_of(text: &str, max: usize) -> String {
 
 /// 朋友名/备注/签名 + 聊天记录全文搜索（FTS trigram + 短查询兜底，全部本地）。
 pub fn search_all(conn: &Connection, query: &str, limit: u32) -> Result<SearchHits> {
-    let q = query.trim();
+    // 查询词截断 ~200 字：超长词会触发 SQLite "LIKE pattern too complex"
+    // 报错整页无结果；截断后按前 200 字正常搜索（与 search_messages 封顶同口径）。
+    let q_owned: String = query.trim().chars().take(200).collect();
+    let q = q_owned.as_str();
     let mut hits = SearchHits::default();
     if q.is_empty() {
         return Ok(hits);

@@ -26,5 +26,10 @@ export default defineConfig({
     target: "es2020",
     sourcemap: false,
     minify: "esbuild",
+    // 审计修复 B 组：表情 GIF 等资源永不内联进 JS（按需以文件加载，
+    // 面板打开/气泡渲染时才取，首屏不预载 60 个 GIF）；
+    // Tauri WebView 原生支持 modulepreload，不打 polyfill。
+    assetsInlineLimit: 0,
+    modulePreload: { polyfill: false },
   },
 });

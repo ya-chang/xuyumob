@@ -254,13 +254,17 @@ function safeParse<T>(raw: string, fallback: T): T {
 
 function hydrateBinding(raw: string | null): ModelBinding | null {
   if (!raw) return null;
+  const trimmed = raw.trim();
+  // "null"/"[]"/"123" 等 JSON 字面量不是裸 provider id（与 Rust parse_model_binding 同口径）
+  if (trimmed === "null" || trimmed.startsWith("[")) return null;
   const v = safeParse<Record<string, unknown>>(raw, {});
   if (!v || typeof v !== "object" || !("providerId" in v) && !("provider_id" in v)) {
     // M0 遗留裸 provider id 容错
-    if (raw && !raw.trim().startsWith("{")) return { providerId: raw, model: null, contextWindow: null };
+    if (trimmed && !trimmed.startsWith("{")) return { providerId: trimmed, model: null, contextWindow: null };
     return null;
   }
-  const providerId = String(v.providerId ?? v.provider_id ?? "");
+  const pidRaw = v.providerId ?? v.provider_id;
+  const providerId = typeof pidRaw === "string" ? pidRaw.trim() : "";
   if (!providerId) return null;
   const windowRaw = v.contextWindow ?? v.context_window;
   const windowNum = windowRaw == null ? null : Number(windowRaw);
@@ -272,31 +276,74 @@ function hydrateBinding(raw: string | null): ModelBinding | null {
   };
 }
 
-function hydrateFriend(raw: FriendFullRaw): FriendFull {
-  const persona = safeParse<Partial<PersonaInput>>(raw.persona, {});
+function hydrateFriend(rawIn: FriendFullRaw): FriendFull {
+  const raw = (rawIn ?? {}) as FriendFullRaw;
+  // 字段类型守卫：存量/导入坏行可能把字符串字段存成数字/对象、数字字段存成
+  // 字符串等，逐字段归一到声明类型，不让坏值进 UI 崩渲染（persona.fields 等）。
+  const asStr = (v: unknown): string => (typeof v === "string" ? v : "");
+  const asStrOrNull = (v: unknown): string | null => (typeof v === "string" ? v : null);
+  const asNumOrNull = (v: unknown): number | null =>
+    typeof v === "number" && Number.isFinite(v) ? v : null;
+  const asNum = (v: unknown): number => asNumOrNull(v) ?? 0;
+  const persona = safeParse<Partial<PersonaInput>>(asStr(raw.persona), {});
+  const fieldsRaw = (persona.fields ?? {}) as Partial<PersonaFields>;
+  const samplingRaw = persona.sampling;
+  const sampling: SamplingInput | null =
+    samplingRaw != null && typeof samplingRaw === "object" && !Array.isArray(samplingRaw)
+      ? {
+          temperature: asNumOrNull(samplingRaw.temperature),
+          topP: asNumOrNull(samplingRaw.topP),
+          presencePenalty: asNumOrNull(samplingRaw.presencePenalty),
+          frequencyPenalty: asNumOrNull(samplingRaw.frequencyPenalty),
+          maxReplyTokens: asNumOrNull(samplingRaw.maxReplyTokens),
+          carryTurns: asNumOrNull(samplingRaw.carryTurns),
+        }
+      : null;
+  const scheduleRaw = safeParse<Partial<ScheduleInput>>(asStr(raw.schedule), {});
+  const empty = emptyPersona();
   return {
-    id: raw.id,
-    name: raw.name,
-    remark: raw.remark,
-    avatarPath: raw.avatarPath,
-    coverPath: raw.coverPath,
-    signature: raw.signature,
-    gender: raw.gender,
-    age: raw.age,
-    birthday: raw.birthday,
-    region: raw.region,
-    tags: safeParse<string[]>(raw.tags, []),
-    groupName: raw.groupName,
+    id: asStr(raw.id),
+    name: asStr(raw.name),
+    remark: asStrOrNull(raw.remark),
+    avatarPath: asStrOrNull(raw.avatarPath),
+    coverPath: asStrOrNull(raw.coverPath),
+    signature: asStrOrNull(raw.signature),
+    gender: asStrOrNull(raw.gender),
+    age: asNumOrNull(raw.age),
+    birthday: asStrOrNull(raw.birthday),
+    region: asStrOrNull(raw.region),
+    tags: safeParse<unknown[]>(asStr(raw.tags), []).filter(
+      (t): t is string => typeof t === "string",
+    ),
+    groupName: asStrOrNull(raw.groupName),
     persona: {
-      ...emptyPersona(),
-      ...persona,
-      fields: { ...emptyPersona().fields, ...(persona.fields ?? {}) },
-      sampling: persona.sampling ?? null,
+      mode: typeof persona.mode === "string" ? persona.mode : empty.mode,
+      fields: {
+        personality: asStr(fieldsRaw.personality),
+        background: asStr(fieldsRaw.background),
+        speaking: asStr(fieldsRaw.speaking),
+        relation: asStr(fieldsRaw.relation),
+        bottomLine: asStr(fieldsRaw.bottomLine),
+      },
+      text: asStr(persona.text),
+      greeting: asStr(persona.greeting),
+      examples: asStr(persona.examples),
+      systemPromptOverride: asStr(persona.systemPromptOverride),
+      sampling,
+      promptPacks: Array.isArray(persona.promptPacks)
+        ? persona.promptPacks.filter((x): x is string => typeof x === "string")
+        : undefined,
     },
-    schedule: { ...emptySchedule(), ...safeParse<Partial<ScheduleInput>>(raw.schedule, {}) },
-    modelBinding: hydrateBinding(raw.modelBinding),
-    createdAt: raw.createdAt,
-    updatedAt: raw.updatedAt,
+    schedule: {
+      start: typeof scheduleRaw.start === "string" && scheduleRaw.start ? scheduleRaw.start : emptySchedule().start,
+      end: typeof scheduleRaw.end === "string" && scheduleRaw.end ? scheduleRaw.end : emptySchedule().end,
+      enabled: typeof scheduleRaw.enabled === "boolean" ? scheduleRaw.enabled : true,
+      restReply: typeof scheduleRaw.restReply === "string" ? scheduleRaw.restReply : "normal",
+      patSuffix: asStr(scheduleRaw.patSuffix),
+    },
+    modelBinding: hydrateBinding(asStrOrNull(raw.modelBinding)),
+    createdAt: asNum(raw.createdAt),
+    updatedAt: asNum(raw.updatedAt),
   };
 }
 
@@ -767,8 +814,14 @@ export const appApi = {
   lockSetConfig: (enabled: boolean, timing: LockTiming) =>
     invoke<{ ok: boolean }>("app_lock_set_config", { enabled, timing }),
   lockAuth: (reason?: string) => invoke<{ ok: boolean }>("app_lock_auth", { reason: reason ?? null }),
-  notifyPost: (title: string, body: string) =>
-    invoke<NotifyPostResult>("app_notify_post", { title, body }),
+  /** sound/vibrate 传给 Kotlin 选通知渠道：sound = notifySound && soundChoice!=="silent"。 */
+  notifyPost: (title: string, body: string, opts?: { sound?: boolean; vibrate?: boolean }) =>
+    invoke<NotifyPostResult>("app_notify_post", {
+      title,
+      body,
+      sound: opts?.sound ?? true,
+      vibrate: opts?.vibrate ?? true,
+    }),
   notifyRequest: () =>
     invoke<{ granted: boolean; requested?: boolean }>("app_notify_request"),
   notifyGranted: () => invoke<{ granted: boolean }>("app_notify_granted"),
@@ -822,9 +875,9 @@ export interface MemoryEntryView {
 }
 
 /** M9⑤：上下文分层用量（全部为本地粗估，只作占比参考、不计量）。
- * totalTokens = 人设 + 记忆 + 历史三项估算之和——注意它不含发送时另行注入的
- * 系统规则段、当前时间、触发世界书、情绪提示与引用段，故系统性小于上一轮
- * 真实 usage 输入，UI 必须标注「估算」且不得拿它当真实占用（真实占用只认 usage）。
+ * fromLastRound=true 时三项来自引擎上一轮真实组装估算（系统规则/时间/世界书/
+ * 情绪/引用等全部段已映射进三层）；false 时为静态估算兜底（不含上述注入段，
+ * 系统性偏小）。两种口径 UI 都必须标注「估算」，真实占用只认 usage。
  * thinkingTokens 为历史思考、发送不进 prompt，单列仅供参考不计 total；
  * promptPackTokens 为提示词包自动注入块，是 personaTokens 的子集（已含在内，
  * 展示净人设时应扣本字段而非 chat_init 的同名字段，两次取数时点不同会串数）。 */
@@ -836,6 +889,7 @@ export interface ContextUsageView {
   thinkingTokens: number;
   totalTokens: number;
   contextWindow: number | null;
+  fromLastRound?: boolean;
 }
 
 export interface RegenerateSummaryResult {
@@ -1119,15 +1173,18 @@ export function playNotifySound(): Promise<boolean> {
   });
 }
 
-/** 免打扰判定：start-end 跨午夜支持；开关关闭或时段外返回 false。 */
+/** 免打扰判定：start-end 跨午夜支持；时段外返回 false。
+ * 坏值（非数字/空）按无免打扰处理；超界时分钳到 23:59 内，不让判定漂移。 */
 export function inQuietHours(now: Date, start: string, end: string): boolean {
-  const toMin = (t: string) => {
-    const [h, m] = t.split(":").map((x) => Number(x));
-    return (h || 0) * 60 + (m || 0);
+  const toMin = (t: string): number | null => {
+    const [h, m] = (t ?? "").split(":").map((x) => Number(x));
+    if (!Number.isFinite(h) || !Number.isFinite(m)) return null;
+    return Math.min(23, Math.max(0, h)) * 60 + Math.min(59, Math.max(0, m));
   };
+  if (!Number.isFinite(now.getTime())) return false;
   const cur = now.getHours() * 60 + now.getMinutes();
   const s = toMin(start);
   const e = toMin(end);
-  if (s === e) return false;
+  if (s == null || e == null || s === e) return false;
   return s < e ? cur >= s && cur < e : cur >= s || cur < e;
 }

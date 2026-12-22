@@ -21,27 +21,50 @@ class AppearanceArgs {
  * 絮语系统栏 insets 插件（M0 地基）。
  * 应用启用 edge-to-edge，Android WebView 不支持 env(safe-area-inset-*)，
  * 因此由原生读取 systemBars / displayCutout / ime，转成 CSS px 交给前端写变量。
+ *
+ * C 组审计：命令可能在 Rust 线程池执行，Window/decorView 只能主线程碰
+ * （旧实现直接跨线程读 insets / 改状态栏图标，个别 ROM 抛 CalledFromWrongThread），
+ * 现统一切主线程同步执行，超时如实失败。
  */
 @TauriPlugin
 class SystemUiPlugin(private val activity: Activity) : Plugin(activity) {
+
+    private fun <T> onMain(block: () -> T): T {
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) return block()
+        val latch = java.util.concurrent.CountDownLatch(1)
+        var result: Result<T>? = null
+        activity.runOnUiThread {
+            result = runCatching(block)
+            latch.countDown()
+        }
+        if (!latch.await(2, java.util.concurrent.TimeUnit.SECONDS)) {
+            throw IllegalStateException("main thread timeout")
+        }
+        return result!!.getOrThrow()
+    }
+
     @Command
     fun getInsets(invoke: Invoke) {
         try {
-            val decor = activity.window.decorView
-            val root = ViewCompat.getRootWindowInsets(decor)
-            val density = activity.resources.displayMetrics.density.coerceAtLeast(1f)
-            val bars = root?.getInsets(WindowInsetsCompat.Type.systemBars()) ?: Insets.NONE
-            val cutout = root?.getInsets(WindowInsetsCompat.Type.displayCutout()) ?: Insets.NONE
-            val ime = root?.getInsets(WindowInsetsCompat.Type.ime()) ?: Insets.NONE
-            fun dp(px: Int): Double = px.toDouble() / density
+            val res = onMain {
+                val decor = activity.window.decorView
+                val root = ViewCompat.getRootWindowInsets(decor)
+                val density = activity.resources.displayMetrics.density.coerceAtLeast(0.1f)
+                val bars = root?.getInsets(WindowInsetsCompat.Type.systemBars()) ?: Insets.NONE
+                val cutout =
+                    root?.getInsets(WindowInsetsCompat.Type.displayCutout()) ?: Insets.NONE
+                val ime = root?.getInsets(WindowInsetsCompat.Type.ime()) ?: Insets.NONE
+                fun dp(px: Int): Double = px.toDouble() / density
 
-            val res = JSObject()
-            res.put("top", dp(maxOf(bars.top, cutout.top)))
-            res.put("right", dp(maxOf(bars.right, cutout.right)))
-            res.put("bottom", dp(maxOf(bars.bottom, cutout.bottom)))
-            res.put("left", dp(maxOf(bars.left, cutout.left)))
-            res.put("imeBottom", dp(maxOf(ime.bottom, 0)))
-            res.put("density", density.toDouble())
+                JSObject().apply {
+                    put("top", dp(maxOf(bars.top, cutout.top)))
+                    put("right", dp(maxOf(bars.right, cutout.right)))
+                    put("bottom", dp(maxOf(bars.bottom, cutout.bottom)))
+                    put("left", dp(maxOf(bars.left, cutout.left)))
+                    put("imeBottom", dp(maxOf(ime.bottom, 0)))
+                    put("density", density.toDouble())
+                }
+            }
             invoke.resolve(res)
         } catch (e: Exception) {
             invoke.reject(e.message ?: "system insets failed")
@@ -55,9 +78,12 @@ class SystemUiPlugin(private val activity: Activity) : Plugin(activity) {
     fun setAppearance(invoke: Invoke) {
         try {
             val args = invoke.parseArgs(AppearanceArgs::class.java)
-            val controller = WindowCompat.getInsetsController(activity.window, activity.window.decorView)
-            controller.isAppearanceLightStatusBars = !args.dark
-            controller.isAppearanceLightNavigationBars = !args.dark
+            onMain {
+                val controller =
+                    WindowCompat.getInsetsController(activity.window, activity.window.decorView)
+                controller.isAppearanceLightStatusBars = !args.dark
+                controller.isAppearanceLightNavigationBars = !args.dark
+            }
             val res = JSObject()
             res.put("ok", true)
             invoke.resolve(res)

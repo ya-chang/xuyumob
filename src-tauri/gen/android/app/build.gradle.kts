@@ -32,7 +32,6 @@ android {
     compileSdk = 37
     namespace = "app.xuyu.mobile"
     defaultConfig {
-        manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = "app.xuyu.mobile"
         minSdk = 29
         targetSdk = 37
@@ -51,7 +50,8 @@ android {
                 storePassword = releaseProps.getProperty("storePassword")
                 keyAlias = releaseProps.getProperty("keyAlias")
                 keyPassword = releaseProps.getProperty("keyPassword")
-                enableV1Signing = true
+                // minSdk 29 只需 v2/v3；v1（JAR 签名）徒增旧签名面。
+                enableV1Signing = false
                 enableV2Signing = true
                 enableV3Signing = true
             }
@@ -59,7 +59,6 @@ android {
     }
     buildTypes {
         getByName("debug") {
-            manifestPlaceholders["usesCleartextTraffic"] = "false"
             isDebuggable = true
             isJniDebuggable = true
             isMinifyEnabled = false
@@ -74,7 +73,6 @@ android {
         getByName("release") {
             isDebuggable = false
             isJniDebuggable = false
-            manifestPlaceholders["usesCleartextTraffic"] = "false"
             optimization {
                enable = true
             }

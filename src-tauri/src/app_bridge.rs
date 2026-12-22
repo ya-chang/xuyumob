@@ -115,17 +115,59 @@ pub async fn app_lock_auth(app: AppHandle<Wry>, reason: Option<String>) -> Resul
     Ok(json!({ "ok": true, "backend": "desktop-noop" }))
 }
 
-/// 发一条系统通知（需 POST_NOTIFICATIONS）。
+/// 发一条系统通知（需 POST_NOTIFICATIONS）。sound/vibrate 由前端按
+/// notifySound && soundChoice!=="silent" 与 notify.vibrate 传入，Kotlin
+/// 按四组合选渠道；旧调用方未传时默认 true（保持旧行为）。
 #[tauri::command]
-pub fn app_notify_post(app: AppHandle<Wry>, title: String, body: String) -> Result<Value, String> {
+pub fn app_notify_post(
+    app: AppHandle<Wry>,
+    title: String,
+    body: String,
+    sound: Option<bool>,
+    vibrate: Option<bool>,
+) -> Result<Value, String> {
     if let Some(handle) = notify_handle(&app)? {
         return call_plugin(
             &handle,
             "notify",
-            json!({ "title": title, "body": body, "tag": "xuyu" }),
+            json!({
+                "title": title,
+                "body": body,
+                "tag": "xuyu",
+                "sound": sound.unwrap_or(true),
+                "vibrate": vibrate.unwrap_or(true),
+            }),
         );
     }
     Ok(json!({ "sent": false, "reason": "unsupported" }))
+}
+
+/// 清空全部数据后同步重置应用锁/通知的 Kotlin prefs（settings 表已清空，
+/// 镜像不清会留「库里无锁、系统仍锁/通知权限标记残留」的不一致）。
+/// 专用重置路径：不注册为 Tauri 命令、前端不可直调，仅 data_wipe_all 在
+/// 全量数据已删除后调用——此时关锁不构成绕过（受保护数据已不存在），
+/// 故不走关锁的 60 秒鉴权窗。返回失败清单供上层如实回报。
+pub fn reset_lock_and_notify_prefs(app: &AppHandle<Wry>) -> Vec<String> {
+    let mut failures = Vec::new();
+    match lock_handle(app) {
+        Ok(Some(handle)) => {
+            if let Err(e) = call_plugin(&handle, "resetConfig", json!({})) {
+                failures.push(format!("应用锁配置重置失败: {e}"));
+            }
+        }
+        Ok(None) => {}
+        Err(e) => failures.push(format!("应用锁配置重置失败: {e}")),
+    }
+    match notify_handle(app) {
+        Ok(Some(handle)) => {
+            if let Err(e) = call_plugin(&handle, "resetConfig", json!({})) {
+                failures.push(format!("通知配置重置失败: {e}"));
+            }
+        }
+        Ok(None) => {}
+        Err(e) => failures.push(format!("通知配置重置失败: {e}")),
+    }
+    failures
 }
 
 /// 申请通知权限。

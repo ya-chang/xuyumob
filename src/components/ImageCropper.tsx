@@ -226,7 +226,7 @@ export function ImageCropper({ file, aspect, title, onCancel, onConfirm }: Image
   const scale = baseScale * tf.zoom;
 
   return (
-    <Sheet title={title} onClose={onCancel} testId="image-cropper" tall closeOnMask={false}>
+    <Sheet title={title} onClose={onCancel} testId="image-cropper" tall closeOnMask={false} closeDisabled={busy}>
       <div className="cropper">
         <p className="cropper__hint">拖动调整位置，双指或滑杆缩放。本地处理，原图不外发。</p>
         <div
@@ -308,7 +308,7 @@ export function ImageCropper({ file, aspect, title, onCancel, onConfirm }: Image
           </button>
         </div>
         <div className="cropper__actions">
-          <button type="button" className="ghost-button" data-testid="cropper-cancel" onClick={onCancel}>
+          <button type="button" className="ghost-button" data-testid="cropper-cancel" disabled={busy} onClick={onCancel}>
             <Icon name="x" size={18} />
             取消
           </button>

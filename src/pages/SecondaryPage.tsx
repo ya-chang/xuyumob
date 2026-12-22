@@ -1,20 +1,29 @@
+import { Suspense, lazy, type ReactElement } from "react";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
 import { goBack, type Route } from "../lib/router";
-import { AboutPage } from "./AboutPage";
-import { BackupPage } from "./BackupPage";
-import { AppearancePage } from "./AppearancePage";
-import { ChatPage } from "./ChatPage";
-import { FriendDetailPage } from "./FriendDetailPage";
-import { FriendEditPage } from "./FriendEditPage";
-import { MeEditPage } from "./MeEditPage";
-import { MomentDetailPage, MomentListPage, MomentPublishPage } from "./MomentPages";
-import { NewFriendPage } from "./NewFriendPage";
-import { OnboardingPage } from "./OnboardingPage";
-import { PluginCenterPage } from "./PluginCenterPage";
-import { ProviderPage } from "./ProviderPage";
-import { SettingsPage } from "./SettingsPage";
-import { TokenspecPage } from "./TokenspecPage";
+
+// 审计修复 B 组：二级页全部 React.lazy 代码分割——首屏只打 Tab 主页与壳，
+// 二级页（含聊天页与其表情清单）首次进入时才从本地包加载对应 chunk。
+// Tauri 本地资源加载无网络往返，回退态只是一闪而过的页头骨架；
+// 回退保留 secondary-{pageId} 根节点与页头（返回键可用、标题唯一），
+// 与真实页同 testid 口径，避免加载瞬间无返回路径。
+const ChatPage = lazy(() => import("./ChatPage").then((m) => ({ default: m.ChatPage })));
+const ProviderPage = lazy(() => import("./ProviderPage").then((m) => ({ default: m.ProviderPage })));
+const NewFriendPage = lazy(() => import("./NewFriendPage").then((m) => ({ default: m.NewFriendPage })));
+const FriendEditPage = lazy(() => import("./FriendEditPage").then((m) => ({ default: m.FriendEditPage })));
+const FriendDetailPage = lazy(() => import("./FriendDetailPage").then((m) => ({ default: m.FriendDetailPage })));
+const MeEditPage = lazy(() => import("./MeEditPage").then((m) => ({ default: m.MeEditPage })));
+const MomentPublishPage = lazy(() => import("./MomentPages").then((m) => ({ default: m.MomentPublishPage })));
+const MomentDetailPage = lazy(() => import("./MomentPages").then((m) => ({ default: m.MomentDetailPage })));
+const MomentListPage = lazy(() => import("./MomentPages").then((m) => ({ default: m.MomentListPage })));
+const AppearancePage = lazy(() => import("./AppearancePage").then((m) => ({ default: m.AppearancePage })));
+const PluginCenterPage = lazy(() => import("./PluginCenterPage").then((m) => ({ default: m.PluginCenterPage })));
+const SettingsPage = lazy(() => import("./SettingsPage").then((m) => ({ default: m.SettingsPage })));
+const BackupPage = lazy(() => import("./BackupPage").then((m) => ({ default: m.BackupPage })));
+const AboutPage = lazy(() => import("./AboutPage").then((m) => ({ default: m.AboutPage })));
+const TokenspecPage = lazy(() => import("./TokenspecPage").then((m) => ({ default: m.TokenspecPage })));
+const OnboardingPage = lazy(() => import("./OnboardingPage").then((m) => ({ default: m.OnboardingPage })));
 
 type SecondaryRoute = Extract<Route, { kind: "secondary" }>;
 
@@ -24,8 +33,30 @@ interface SecondaryPageProps {
   route: SecondaryRoute;
 }
 
-/** 二级页统一分发：P05–P16 全部接入真实页面，占位仅兜底未知 pageId。 */
-export function SecondaryPage({ route }: SecondaryPageProps) {
+/** 懒加载回退：页头 + 加载提示，返回路径与标题口径与真实页一致。 */
+function SecondaryFallback({ route }: SecondaryPageProps): ReactElement {
+  return (
+    <section
+      className="secondary-page"
+      data-testid={`secondary-${route.pageId}`}
+      data-page-id={route.pageId}
+      aria-label={route.title}
+    >
+      <PageHeader
+        title={route.title}
+        onBack={() => goBack(route.parentTab)}
+        testId={`secondary-header-${route.pageId}`}
+      />
+      <div className="page-scroll" data-testid={`secondary-scroll-${route.pageId}`}>
+        <div className="state-card" role="status" data-testid="secondary-loading">
+          加载中…
+        </div>
+      </div>
+    </section>
+  );
+}
+
+function secondaryContent(route: SecondaryRoute): ReactElement | null {
   if (route.pageId === "P05") {
     return <ChatPage parentTab={route.parentTab} friendId={route.params.friendId ?? ""} />;
   }
@@ -73,6 +104,15 @@ export function SecondaryPage({ route }: SecondaryPageProps) {
   }
   if (route.pageId === "P00") {
     return <OnboardingPage />;
+  }
+  return null;
+}
+
+/** 二级页统一分发：P05–P16 全部接入真实页面（懒加载），占位仅兜底未知 pageId。 */
+export function SecondaryPage({ route }: SecondaryPageProps) {
+  const content = secondaryContent(route);
+  if (content) {
+    return <Suspense fallback={<SecondaryFallback route={route} />}>{content}</Suspense>;
   }
   return (
     <section

@@ -1800,21 +1800,44 @@ pub fn auto_backup(
 
 // ---------------------------------------------------------------------------
 // M9⑩ 备份加密（exportZip 密码参数；加密导出/解密导入）
-//   格式：magic "XUYUENC1" + salt(16) + nonce(12) + AES-256-GCM 密文。
-//   KDF：迭代 SHA-256（10 万轮，salt 混入）——本 crate 零新依赖（sha2/aes-gcm 已有）。
+//   v1 格式（旧包，只解密不新写）：magic "XUYUENC1" + salt(16) + nonce(12)
+//     + AES-256-GCM 密文；KDF 为迭代 SHA-256 10 万轮（无内存硬度、非标准 KDF）。
+//   v2 格式（新写）：magic "XUYUENC2" + kdf_id(1) + iterations(u32 LE)
+//     + salt(16) + nonce(12) + AES-256-GCM 密文；整个头部作 GCM AAD，
+//     篡改 KDF 参数/盐/nonce 即解密失败（防降迭代攻击）。
+//   v2 KDF：PBKDF2-HMAC-SHA256，600,000 轮（OWASP 2023 推荐值）。
+//     选型：已有依赖无 argon2/pbkdf2/scrypt；引入 argon2 需连带
+//     password-hash/blake2 等一串新依赖，与「轻量化」核心相悖且增大包体，
+//     PBKDF2 可用已有 sha2 手写 HMAC 实现（零新增依赖、零体积增量）。
+//     代价写明：PBKDF2 无内存硬度，GPU/ASIC 并行爆破弱密码仍快于 Argon2id；
+//     60 万轮把单次猜测成本抬到旧格式的约 3 倍（每轮 2 次 SHA-256），
+//     备份密码强度仍是主要防线。格式已版本化，后续可加 kdf_id=2（Argon2id）
+//     而不破坏旧包解密。
 //   API Key 永不进包的口径不变：加密只保护包体，providers.key_ref 仍在导出前剔除。
 // ---------------------------------------------------------------------------
 
-const ENC_MAGIC: &[u8] = b"XUYUENC1";
-const ENC_KDF_ROUNDS: u32 = 100_000;
+const ENC_MAGIC_V1: &[u8] = b"XUYUENC1";
+const ENC_MAGIC_V2: &[u8] = b"XUYUENC2";
+/// 兼容旧引用名：v1 magic。
+const ENC_MAGIC: &[u8] = ENC_MAGIC_V1;
+const ENC_KDF_ROUNDS_V1: u32 = 100_000;
+/// kdf_id=1：PBKDF2-HMAC-SHA256。
+const KDF_ID_PBKDF2_SHA256: u8 = 1;
+/// v2 新写迭代数（OWASP 2023 对 PBKDF2-HMAC-SHA256 的推荐值）。
+pub const ENC_KDF_ITERATIONS_V2: u32 = 600_000;
+/// 解密侧接受的迭代数区间：下限防造假包把成本降到可忽略（头部有 AAD 保护，
+/// 此为纵深防御）；上限防造假包用天文数字迭代数把导入卡死（DoS）。
+const ENC_KDF_ITERATIONS_MIN: u32 = 10_000;
+const ENC_KDF_ITERATIONS_MAX: u32 = 5_000_000;
 
-fn derive_key(password: &str, salt: &[u8]) -> [u8; 32] {
+/// v1 KDF（仅供旧包解密，勿用于新写）：迭代 SHA-256。
+fn derive_key_v1(password: &str, salt: &[u8]) -> [u8; 32] {
     use sha2::{Digest, Sha256};
     let mut acc = Sha256::new();
     acc.update(salt);
     acc.update(password.as_bytes());
     let mut key = acc.finalize();
-    for _ in 0..ENC_KDF_ROUNDS {
+    for _ in 0..ENC_KDF_ROUNDS_V1 {
         let mut h = Sha256::new();
         h.update(key);
         h.update(password.as_bytes());
@@ -1822,6 +1845,52 @@ fn derive_key(password: &str, salt: &[u8]) -> [u8; 32] {
     }
     let mut out = [0u8; 32];
     out.copy_from_slice(&key);
+    out
+}
+
+/// PBKDF2-HMAC-SHA256（RFC 8018），输出固定 32 字节（单块）。
+/// HMAC（RFC 2104）用已有 sha2 实现，零新增依赖；ipad/opad 的哈希
+/// 中间态只算一次、每轮克隆复用（60 万轮下省约 1/3 压缩次数）。
+fn derive_key_pbkdf2(password: &str, salt: &[u8], iterations: u32) -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    let key = password.as_bytes();
+    let mut key_block = [0u8; 64];
+    if key.len() > 64 {
+        let hashed = Sha256::digest(key);
+        key_block[..32].copy_from_slice(&hashed);
+    } else {
+        key_block[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0u8; 64];
+    let mut opad = [0u8; 64];
+    for i in 0..64 {
+        ipad[i] = key_block[i] ^ 0x36;
+        opad[i] = key_block[i] ^ 0x5c;
+    }
+    let mut inner0 = Sha256::new();
+    inner0.update(ipad);
+    let mut outer0 = Sha256::new();
+    outer0.update(opad);
+    let hmac = |parts: &[&[u8]]| -> [u8; 32] {
+        let mut inner = inner0.clone();
+        for part in parts {
+            inner.update(part);
+        }
+        let inner_hash = inner.finalize();
+        let mut outer = outer0.clone();
+        outer.update(inner_hash);
+        let mut out = [0u8; 32];
+        out.copy_from_slice(&outer.finalize());
+        out
+    };
+    let mut u = hmac(&[salt, &1u32.to_be_bytes()]);
+    let mut out = u;
+    for _ in 1..iterations.max(1) {
+        u = hmac(&[&u]);
+        for i in 0..32 {
+            out[i] ^= u[i];
+        }
+    }
     out
 }
 
@@ -1861,7 +1930,16 @@ pub fn open_pack_with_password(
     decrypt_blob(blob, pwd)
 }
 pub fn encrypt_blob(plain: &[u8], password: &str) -> Result<Vec<u8>, EngineError> {
-    use aes_gcm::aead::{Aead, KeyInit};
+    encrypt_blob_with_iterations(plain, password, ENC_KDF_ITERATIONS_V2)
+}
+
+/// v2 加密（迭代数参数化仅供测试降速；生产入口固定 ENC_KDF_ITERATIONS_V2）。
+fn encrypt_blob_with_iterations(
+    plain: &[u8],
+    password: &str,
+    iterations: u32,
+) -> Result<Vec<u8>, EngineError> {
+    use aes_gcm::aead::{Aead, KeyInit, Payload};
     use aes_gcm::{Aes256Gcm, Nonce};
     use rand::RngCore;
     // 密码规范化与解密侧一致（trim）：旧实现加密用原文、解密先 trim，
@@ -1874,39 +1952,80 @@ pub fn encrypt_blob(plain: &[u8], password: &str) -> Result<Vec<u8>, EngineError
     let mut nonce_bytes = [0u8; 12];
     rand::rngs::OsRng.fill_bytes(&mut salt);
     rand::rngs::OsRng.fill_bytes(&mut nonce_bytes);
-    let key = derive_key(password, &salt);
+    // 头部：magic + kdf_id + iterations + salt + nonce，整体作 AAD。
+    let mut header = Vec::with_capacity(ENC_MAGIC_V2.len() + 1 + 4 + 16 + 12);
+    header.extend_from_slice(ENC_MAGIC_V2);
+    header.push(KDF_ID_PBKDF2_SHA256);
+    header.extend_from_slice(&iterations.to_le_bytes());
+    header.extend_from_slice(&salt);
+    header.extend_from_slice(&nonce_bytes);
+    let key = derive_key_pbkdf2(password, &salt, iterations);
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| err(e.to_string()))?;
     let ct = cipher
-        .encrypt(Nonce::from_slice(&nonce_bytes), plain)
+        .encrypt(
+            Nonce::from_slice(&nonce_bytes),
+            Payload { msg: plain, aad: &header },
+        )
         .map_err(|_| err("备份加密失败"))?;
-    let mut out = Vec::with_capacity(ENC_MAGIC.len() + 16 + 12 + ct.len());
-    out.extend_from_slice(ENC_MAGIC);
-    out.extend_from_slice(&salt);
-    out.extend_from_slice(&nonce_bytes);
+    let mut out = Vec::with_capacity(header.len() + ct.len());
+    out.extend_from_slice(&header);
     out.extend_from_slice(&ct);
     Ok(out)
 }
 
-/// 是否为加密包（magic 判定）。
+/// 是否为加密包（v1/v2 magic 判定）。
 pub fn is_encrypted(blob: &[u8]) -> bool {
-    blob.starts_with(ENC_MAGIC)
+    blob.starts_with(ENC_MAGIC_V1) || blob.starts_with(ENC_MAGIC_V2)
 }
 
-/// 解密整包字节；密码错/损坏均报错（不猜、不降级）。
+/// 解密整包字节；密码错/损坏/篡改均报错（不猜、不降级）。
+/// v1 旧包按旧 KDF 解密（向后兼容），v2 按头部 kdf_id/iterations 解密。
 pub fn decrypt_blob(blob: &[u8], password: &str) -> Result<Vec<u8>, EngineError> {
     let password = password.trim();
-    use aes_gcm::aead::{Aead, KeyInit};
+    use aes_gcm::aead::{Aead, KeyInit, Payload};
     use aes_gcm::{Aes256Gcm, Nonce};
-    if !is_encrypted(blob) {
+    if blob.starts_with(ENC_MAGIC_V2) {
+        let header_len = ENC_MAGIC_V2.len() + 1 + 4 + 16 + 12;
+        if blob.len() < header_len + 16 {
+            return Err(err("加密备份包已损坏（长度不足）"));
+        }
+        let (header, ct) = blob.split_at(header_len);
+        let kdf_id = header[ENC_MAGIC_V2.len()];
+        if kdf_id != KDF_ID_PBKDF2_SHA256 {
+            return Err(err(format!(
+                "加密备份包 KDF 版本过新（kdf_id={kdf_id}），请升级应用后再导入"
+            )));
+        }
+        let iterations = u32::from_le_bytes(
+            header[ENC_MAGIC_V2.len() + 1..ENC_MAGIC_V2.len() + 5]
+                .try_into()
+                .unwrap(),
+        );
+        if !(ENC_KDF_ITERATIONS_MIN..=ENC_KDF_ITERATIONS_MAX).contains(&iterations) {
+            return Err(err("加密备份包 KDF 参数非法，整包已拒绝"));
+        }
+        let salt = &header[ENC_MAGIC_V2.len() + 5..ENC_MAGIC_V2.len() + 21];
+        let nonce_bytes = &header[ENC_MAGIC_V2.len() + 21..];
+        let key = derive_key_pbkdf2(password, salt, iterations);
+        let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| err(e.to_string()))?;
+        return cipher
+            .decrypt(
+                Nonce::from_slice(nonce_bytes),
+                Payload { msg: ct, aad: header },
+            )
+            .map_err(|_| err("解密失败：密码错误或备份已损坏"));
+    }
+    if !blob.starts_with(ENC_MAGIC) {
         return Err(err("不是加密备份包"));
     }
+    // v1 旧格式：magic + salt(16) + nonce(12) + 密文，迭代 SHA-256 KDF。
     let body = &blob[ENC_MAGIC.len()..];
     if body.len() < 16 + 12 + 16 {
         return Err(err("加密备份包已损坏（长度不足）"));
     }
     let (salt, rest) = body.split_at(16);
     let (nonce_bytes, ct) = rest.split_at(12);
-    let key = derive_key(password, salt);
+    let key = derive_key_v1(password, salt);
     let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| err(e.to_string()))?;
     cipher
         .decrypt(Nonce::from_slice(nonce_bytes), ct)
@@ -2750,4 +2869,123 @@ pub fn import_friend_pack(
         migrated_from: None,
         file_errors,
     })
+}
+
+#[cfg(test)]
+mod kdf_tests {
+    use super::*;
+
+    /// 按 v1 旧格式规范手工构造 fixture（固定 salt/nonce），
+    /// 证明旧备份在新代码下仍可解密（向后兼容）。
+    fn legacy_v1_blob(plain: &[u8], password: &str) -> Vec<u8> {
+        use aes_gcm::aead::{Aead, KeyInit};
+        use aes_gcm::{Aes256Gcm, Nonce};
+        let salt = [7u8; 16];
+        let nonce_bytes = [9u8; 12];
+        let key = derive_key_v1(password, &salt);
+        let cipher = Aes256Gcm::new_from_slice(&key).unwrap();
+        let ct = cipher
+            .encrypt(Nonce::from_slice(&nonce_bytes), plain)
+            .unwrap();
+        let mut out = Vec::new();
+        out.extend_from_slice(b"XUYUENC1");
+        out.extend_from_slice(&salt);
+        out.extend_from_slice(&nonce_bytes);
+        out.extend_from_slice(&ct);
+        out
+    }
+
+    #[test]
+    fn pbkdf2_hmac_sha256_known_vector() {
+        // RFC 8018 测试向量：password/salt，1 轮，dkLen=32。
+        let dk = derive_key_pbkdf2("password", b"salt", 1);
+        assert_eq!(
+            dk.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            "120fb6cffcf8b32c43e7225256c4f837a86548c92ccc35480805987cb70be17b"
+        );
+        // 4096 轮向量。
+        let dk = derive_key_pbkdf2("password", b"salt", 4096);
+        assert_eq!(
+            dk.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            "c5e478d59288c841aa530db6845c4c8d962893a001ce4e11a4963873aa98134a"
+        );
+    }
+
+    #[test]
+    fn legacy_v1_backup_still_decrypts() {
+        let blob = legacy_v1_blob("旧备份内容".as_bytes(), "old-pass");
+        assert!(is_encrypted(&blob));
+        assert_eq!(
+            decrypt_blob(&blob, "old-pass").unwrap(),
+            "旧备份内容".as_bytes()
+        );
+        assert!(decrypt_blob(&blob, "wrong-pass").is_err(), "旧包错密码必须拒绝");
+        // open_pack_with_password 入口同样兼容旧包。
+        assert_eq!(
+            open_pack_with_password(&blob, Some("old-pass")).unwrap(),
+            "旧备份内容".as_bytes()
+        );
+    }
+
+    #[test]
+    fn v2_roundtrip_wrong_password_and_tamper_rejected() {
+        // 测试用低迭代降速（格式/路径与生产一致，迭代数走头部字段）。
+        let blob = encrypt_blob_with_iterations(b"hello backup", "s3cret", 10_000).unwrap();
+        assert!(blob.starts_with(b"XUYUENC2"), "新写必须是 v2 格式");
+        assert_eq!(blob[8], KDF_ID_PBKDF2_SHA256);
+        assert_eq!(
+            u32::from_le_bytes(blob[9..13].try_into().unwrap()),
+            10_000
+        );
+        assert!(is_encrypted(&blob));
+        assert_eq!(decrypt_blob(&blob, "s3cret").unwrap(), b"hello backup");
+        assert!(decrypt_blob(&blob, "wrong").is_err(), "错密码必须拒绝");
+
+        // 篡改密文一位 → GCM 校验失败。
+        let mut tampered = blob.clone();
+        let last = tampered.len() - 1;
+        tampered[last] ^= 1;
+        assert!(decrypt_blob(&tampered, "s3cret").is_err(), "篡改密文必须拒绝");
+
+        // 篡改迭代数（降成本攻击）→ 头部 AAD 不符，拒绝。
+        let mut downgraded = blob.clone();
+        downgraded[9..13].copy_from_slice(&10_001u32.to_le_bytes());
+        assert!(
+            decrypt_blob(&downgraded, "s3cret").is_err(),
+            "篡改 KDF 迭代数必须拒绝"
+        );
+
+        // 篡改 salt → 拒绝。
+        let mut salt_tampered = blob.clone();
+        salt_tampered[13] ^= 1;
+        assert!(decrypt_blob(&salt_tampered, "s3cret").is_err());
+
+        // 未知 kdf_id → 明确报错不猜。
+        let mut future = blob.clone();
+        future[8] = 99;
+        let e = decrypt_blob(&future, "s3cret").unwrap_err();
+        assert!(e.to_string().contains("KDF"), "未知 kdf 应明示: {e}");
+
+        // 迭代数越界（过低/天文数字 DoS）→ 派生前直接拒绝。
+        for bad in [1u32, u32::MAX] {
+            let mut crafted = blob.clone();
+            crafted[9..13].copy_from_slice(&bad.to_le_bytes());
+            assert!(
+                decrypt_blob(&crafted, "s3cret").is_err(),
+                "迭代数 {bad} 必须拒绝"
+            );
+        }
+    }
+
+    #[test]
+    fn production_encrypt_writes_v2_with_600k_iterations() {
+        let blob = encrypt_blob(b"prod", "pw").unwrap();
+        assert!(blob.starts_with(b"XUYUENC2"));
+        assert_eq!(
+            u32::from_le_bytes(blob[9..13].try_into().unwrap()),
+            ENC_KDF_ITERATIONS_V2
+        );
+        assert_eq!(ENC_KDF_ITERATIONS_V2, 600_000);
+        assert_eq!(decrypt_blob(&blob, "pw").unwrap(), b"prod");
+    }
 }

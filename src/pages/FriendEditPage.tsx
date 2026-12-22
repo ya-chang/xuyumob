@@ -403,9 +403,10 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
   const resolveDup = async (mode: "replace" | "copy" | "cancel") => {
     if (!dup) return;
     if (mode === "cancel") {
-      setDup(null);
+      if (!saving) setDup(null);
       return;
     }
+    if (saving) return;
     setSaving(true);
     try {
       // M5 修复轮 P1-32：重名覆盖且编辑页世界书为空时保留原世界书（旧：静默清空）。
@@ -1310,6 +1311,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
           testId="p07-pack-edit-sheet"
           tall
           closeOnMask={false}
+          closeDisabled={packBusy}
           title={<>{packEdit.id ? "编辑提示词包" : "新建提示词包"}</>}
         >
           <label className="field">
@@ -1374,7 +1376,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
             />
           </label>
           <div className="form-actions">
-            <button type="button" className="ghost-button" onClick={() => setPackEdit(null)}>
+            <button type="button" className="ghost-button" disabled={packBusy} onClick={() => setPackEdit(null)}>
               取消
             </button>
             <button
@@ -1433,7 +1435,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
       ) : null}
 
       {deleteOpen ? (
-        <Sheet onClose={() => setDeleteOpen(false)} testId="p07-delete-sheet" closeOnMask={false} title={<>删除这位朋友？</>}>
+        <Sheet onClose={() => setDeleteOpen(false)} testId="p07-delete-sheet" closeOnMask={false} closeDisabled={deleting} title={<>删除这位朋友？</>}>
           <p className="form-error">
             人设、记忆、聊天记录与他的动态会一并删除，无法恢复。建议先把这位朋友的数据单独导出留底。
           </p>
@@ -1470,7 +1472,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
             >
               {deleting ? "删除中…" : "确认删除"}
             </button>
-            <button type="button" className="ghost-button" onClick={() => setDeleteOpen(false)}>
+            <button type="button" className="ghost-button" disabled={deleting} onClick={() => setDeleteOpen(false)}>
               取消
             </button>
           </div>
@@ -1496,7 +1498,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
         />
       ) : null}
       {leaveDialog ? (
-        <Sheet onClose={() => setLeaveDialog(null)} testId="p07-leave-dialog" closeOnMask={false} title={<>有未保存的修改</>}>
+        <Sheet onClose={() => setLeaveDialog(null)} testId="p07-leave-dialog" closeOnMask={false} closeDisabled={saving} title={<>有未保存的修改</>}>
             <p className="hint-line">离开前要保存对这位朋友的修改吗？</p>
             <div className="leave-actions">
               <button type="button" className="primary-button" disabled={saving} onClick={() => void saveAndExit(leaveDialog)} data-testid="p07-leave-save">
@@ -1517,7 +1519,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                 <Icon name="trash-2" size={20} />
                 不保存退出
               </button>
-              <button type="button" className="ghost-button" onClick={() => setLeaveDialog(null)} data-testid="p07-leave-stay">
+              <button type="button" className="ghost-button" disabled={saving} onClick={() => setLeaveDialog(null)} data-testid="p07-leave-stay">
                 <Icon name="pencil" size={20} />
                 继续编辑
               </button>
@@ -1526,7 +1528,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
       ) : null}
 
       {dup ? (
-        <Sheet onClose={() => void resolveDup("cancel")} testId="p07-dup-dialog" closeOnMask={false} title={<>已有同网名朋友「{dup.name}」</>}>
+        <Sheet onClose={() => void resolveDup("cancel")} testId="p07-dup-dialog" closeOnMask={false} closeDisabled={saving} title={<>已有同网名朋友「{dup.name}」</>}>
             <div className="leave-actions">
               <button type="button" className="primary-button" disabled={saving} onClick={() => void resolveDup("replace")} data-testid="p07-dup-replace">
                 覆盖（用当前内容替换他）

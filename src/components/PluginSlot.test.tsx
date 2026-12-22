@@ -25,6 +25,10 @@ vi.mock("../lib/api", () => ({
   },
 }));
 vi.mock("../lib/router", () => ({
+  registerBackInterceptor: () => () => undefined,
+  suppressNextPopstate: vi.fn(),
+  setLeaveGuard: vi.fn(),
+  forceLeave: vi.fn(),
   navigate: vi.fn(),
   TABS: [
     { key: "messages", path: "/messages", label: "消息", icon: "message-circle" },

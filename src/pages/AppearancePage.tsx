@@ -21,7 +21,7 @@ import {
 } from "../lib/theme";
 import { navHint } from "../lib/nav-hint";
 import { displayName } from "../lib/display";
-import { Avatar } from "./TabPages";
+import { Avatar } from "../components/Avatar";
 
 /** 页面层补充净化（Demo 安全界限）：拒绝全局选择器与全屏覆盖类写法，
  *  与 theme.ts sanitizeCustomCss 叠加；任一不过整段不保存、不注入。 */

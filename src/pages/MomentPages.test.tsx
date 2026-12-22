@@ -22,6 +22,10 @@ vi.mock("../lib/api", () => ({
   m9Api: m9ApiMock,
 }));
 vi.mock("../lib/router", () => ({
+  registerBackInterceptor: () => () => undefined,
+  suppressNextPopstate: vi.fn(),
+  setLeaveGuard: vi.fn(),
+  forceLeave: vi.fn(),
   goBack: vi.fn(),
   navigate: vi.fn(),
   useNav: () => ({ route: { kind: "secondary" } }),

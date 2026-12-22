@@ -129,6 +129,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
   const [cacheBytes, setCacheBytes] = useState<number | null>(null);
   const [folds, setFolds] = useState<Record<string, boolean>>(loadFolds);
   const [lockPreview, setLockPreview] = useState(false);
+  const [lockAuthBusy, setLockAuthBusy] = useState(false);
   const [pluginCounts, setPluginCounts] = useState<{ total: number; enabled: number } | null>(null);
 
   const measureCache = async () => {
@@ -176,24 +177,40 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
   };
 
   /** 锁配置写 settings 后镜像到 Kotlin 侧（冷启动恒锁 + 离开后三档时机真锁消费）。
-   *  关闭应用锁先走生物验证（后端鉴权窗校验，防未鉴权关锁绕过）。
+   *  关闭应用锁、放宽时机（immediate→1m/5m、1m→5m）先走生物验证
+   *  （Kotlin 鉴权窗校验，防未鉴权弱化绕过）；收紧/开启不需验证。
+   *  Kotlin 拒绝时回滚 settings 旧值，避免 settings 与 Kotlin 镜像不一致。
    *  旧值 cold/background 迁移口径：cold→immediate、background→immediate。 */
   const normalizeLockTiming = (v: string | undefined): LockTiming =>
     v === "1m" || v === "5m" ? v : "immediate";
+  const timingRank = (v: LockTiming): number => (v === "5m" ? 2 : v === "1m" ? 1 : 0);
   const setLock = (key: string, value: string) => {
-    const enabled = key === SETTING_KEYS.lockEnabled ? value === "1" : fmtToggle(values[SETTING_KEYS.lockEnabled] ?? null, false);
+    const wasEnabled = fmtToggle(values[SETTING_KEYS.lockEnabled] ?? null, false);
+    const enabled = key === SETTING_KEYS.lockEnabled ? value === "1" : wasEnabled;
+    const oldTiming = normalizeLockTiming(values[SETTING_KEYS.lockTiming]);
     const timing = normalizeLockTiming(key === SETTING_KEYS.lockTiming ? value : values[SETTING_KEYS.lockTiming]);
-    const apply = () => {
-      void set(key, value);
-      void appApi.lockSetConfig(enabled, timing).catch((e) => setToast(String(e)));
+    const apply = async () => {
+      const prev = values[key] ?? "";
+      if (!(await set(key, value))) return; // settings 写失败已回滚提示，不镜像 Kotlin
+      try {
+        await appApi.lockSetConfig(enabled, timing);
+      } catch (e) {
+        // Kotlin 拒绝（如鉴权窗过期/无凭据）：回滚 settings 与镜像保持一致。
+        const rolled = await set(key, prev);
+        setToast(rolled ? String(e) : `${String(e)}；设置回滚失败，请重进设置页确认`);
+      }
     };
-    if (key === SETTING_KEYS.lockEnabled && !enabled) {
+    const disabling = wasEnabled && !enabled;
+    const relaxing = wasEnabled && enabled && timingRank(timing) > timingRank(oldTiming);
+    if (disabling || relaxing) {
       void appApi
-        .lockAuth(t("lock.disableAuth"))
-        .then((r) => (r.ok ? apply() : setToast(t("lock.disableCancelled"))))
+        .lockAuth(t(disabling ? "lock.disableAuth" : "lock.relaxAuth"))
+        .then((r) =>
+          r.ok ? apply() : setToast(t(disabling ? "lock.disableCancelled" : "lock.relaxCancelled")),
+        )
         .catch((e) => setToast(String(e)));
     } else {
-      apply();
+      void apply();
     }
   };
 
@@ -589,7 +606,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
       ) : null}
 
       {confirmWipe ? (
-        <Sheet onClose={() => setConfirmWipe(false)} testId="p14-wipe-dialog" closeOnMask={false} title={<>{t("danger.wipeTitle")}</>}>
+        <Sheet onClose={() => { setConfirmWipe(false); setWipeAck(false); }} testId="p14-wipe-dialog" closeOnMask={false} closeDisabled={wiping} title={<>{t("danger.wipeTitle")}</>}>
             <p className="form-error">{t("danger.wipeBody")}</p>
             <label className="switch-row">
               <span>{t("danger.wipeAck")}</span>
@@ -641,12 +658,15 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
             <Icon name="lock" size={28} />
             <p className="lock-preview__title">絮语已锁定</p>
             <p className="lock-preview__hint">验证身份后继续使用</p>
-            <button type="button" className="primary-button" data-testid="p14-lock-preview-auth"
+            <button type="button" className="primary-button" data-testid="p14-lock-preview-auth" disabled={lockAuthBusy}
               onClick={() => {
+                if (lockAuthBusy) return;
+                setLockAuthBusy(true);
                 void appApi.lockAuth("预览验证身份")
                   .then((r) => setToast(r.ok ? "验证通过（预览）" : "验证未完成"))
-                  .catch((e) => setToast(String(e)));
-              }}>验证身份解锁</button>
+                  .catch((e) => setToast(String(e)))
+                  .finally(() => setLockAuthBusy(false));
+              }}>{lockAuthBusy ? "验证中…" : "验证身份解锁"}</button>
             <button type="button" className="ghost-button" onClick={() => setLockPreview(false)}>关闭预览</button>
           </div>
         </Sheet>

@@ -194,14 +194,56 @@ pub fn sanitize_prompt_text(s: &str) -> String {
     out
 }
 
+/// 本轮上下文占用估算（本地粗估，标注估算：只作占比参考、不计量，
+/// 真实用量以服务商 usage 为准）。口径与 build_system_prompt 真实组装
+/// 同源——同一批带标签分段逐段 est_tokens 求和，此前漏计的系统规则、
+/// 当前时间、世界书、情绪、引用、用户名字规则、人设约束全部纳入；
+/// 历史与本条按 build_messages 同口径（净化 data URL、跳空、每条 +4 框架）。
+#[derive(Debug, Clone, Default, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ContextEstimate {
+    /// 系统规则段（默认规则或系统提示词覆盖）
+    pub system_rules_tokens: usize,
+    /// 角色人设段（含壳层拼入的提示词包自动注入块）
+    pub persona_tokens: usize,
+    /// 人设约束段（关系阶段/人设强度）
+    pub persona_constraint_tokens: usize,
+    /// 当前时间段
+    pub time_tokens: usize,
+    /// 用户名字规则 + 用户信息段
+    pub user_name_tokens: usize,
+    /// 引用段
+    pub quote_tokens: usize,
+    /// 世界书段
+    pub lorebook_tokens: usize,
+    /// 核心锚点段（计入 600 记忆注入上限）
+    pub anchor_tokens: usize,
+    /// 相关记忆段（计入 600 记忆注入上限）
+    pub memory_tokens: usize,
+    /// 滚动摘要段
+    pub summary_tokens: usize,
+    /// 情绪段（单轮只注入一次）
+    pub emotion_tokens: usize,
+    /// 历史消息（与发送同窗口口径）
+    pub history_tokens: usize,
+    /// 本条用户消息
+    pub current_tokens: usize,
+    /// 全部段求和（估算）
+    pub total_tokens: usize,
+    /// 恒 true：本地估算标注，不得冒充真实 usage。
+    pub estimated: bool,
+}
+
 pub struct ChatEngine {
     pub memory: Arc<Memory>,
     pub emotion: Arc<Emotion>,
     recent_replies: Mutex<HashMap<String, Vec<String>>>,
     /// 本轮真实记忆注入量（估算 token，按朋友）：build_system_prompt 组装时
-    /// 按实际注入的相关记忆（去重后）+ 摘要逐条计，壳层生成结束后取走落库。
+    /// 按实际注入的锚点 + 相关记忆（去重后）+ 摘要逐条计，壳层生成结束后取走落库。
     /// 旧实现壳层在 prepare 时读回上轮落库值再写回（循环自证，永不更新）。
     last_inject_tokens: Mutex<HashMap<String, usize>>,
+    /// 本轮上下文占用估算（按朋友）：与组装同源，壳层取走展示占用条。
+    last_context_estimate: Mutex<HashMap<String, ContextEstimate>>,
 }
 
 impl ChatEngine {
@@ -211,6 +253,7 @@ impl ChatEngine {
             emotion,
             recent_replies: Mutex::new(HashMap::new()),
             last_inject_tokens: Mutex::new(HashMap::new()),
+            last_context_estimate: Mutex::new(HashMap::new()),
         }
     }
 
@@ -222,6 +265,9 @@ impl ChatEngine {
             m.remove(id);
         }
         if let Ok(mut m) = self.last_inject_tokens.lock() {
+            m.remove(id);
+        }
+        if let Ok(mut m) = self.last_context_estimate.lock() {
             m.remove(id);
         }
     }
@@ -236,12 +282,25 @@ impl ChatEngine {
         if let Ok(mut m) = self.last_inject_tokens.lock() {
             m.clear();
         }
+        if let Ok(mut m) = self.last_context_estimate.lock() {
+            m.clear();
+        }
     }
 
     /// 取走某朋友最近一轮的真实记忆注入量（取后清除，防下一轮未组 prompt 时
     /// 把旧值冒充本轮）。本轮未组 system prompt（模板/跳过回复等）返回 None。
     pub fn take_last_inject_tokens(&self, friend_id: &str) -> Option<usize> {
         self.last_inject_tokens
+            .lock()
+            .ok()
+            .and_then(|mut map| map.remove(friend_id))
+    }
+
+    /// 取走某朋友最近一轮的上下文占用估算（取后清除，口径同上）。
+    /// 估算与真实组装同源（含系统规则/时间/世界书/情绪/引用等全部段），
+    /// estimated 恒 true，展示时必须标注估算、不得冒充真实 usage。
+    pub fn take_last_context_estimate(&self, friend_id: &str) -> Option<ContextEstimate> {
+        self.last_context_estimate
             .lock()
             .ok()
             .and_then(|mut map| map.remove(friend_id))
@@ -448,68 +507,112 @@ fn est_tokens(text: &str) -> usize {
 
 impl ChatEngine {
     fn build_system_prompt(&self, params: &SendParams, persona_prompt: &str, emotion: &str) -> String {
+        // 带标签分段组装：prompt 与上下文占用估算同源（同一批分段），
+        // 估算不再漏计系统规则/时间/世界书/情绪/引用等段。
+        #[derive(Clone, Copy, PartialEq)]
+        enum Part {
+            SystemRules,
+            Persona,
+            Time,
+            PersonaConstraint,
+            UserName,
+            Quote,
+            Lorebook,
+            Anchors,
+            Memory,
+            Summary,
+            Emotion,
+        }
+        let mut parts: Vec<(Part, String)> = Vec::new();
+
+        // 用户名字规则置顶（旧实现 insert(0)，顺序不变）。
+        if let Some(name) = &params.user_name {
+            parts.push((
+                Part::UserName,
+                format!(
+                    "【重要规则】用户的名字是\"{}\"，你必须用\"{}\"来称呼用户。不要用其他人设中提到的任何名字。",
+                    name, name
+                ),
+            ));
+        }
+
         // 层 1：系统规则段（「系统提示词覆盖」只接管规则段）+ 角色人设段。
         // M5 修复轮 P1-31：旧实现 override 非空时人设正文被整体吞掉；现规则与人设分段，
         // persona（结构化拼接或自由文本）始终注入。
-        let mut parts: Vec<String> = vec![match &params.system_prompt_override {
-            Some(override_text) if !override_text.trim().is_empty() => override_text.clone(),
-            _ => DEFAULT_PERSONA.to_string(),
-        }];
+        parts.push((
+            Part::SystemRules,
+            match &params.system_prompt_override {
+                Some(override_text) if !override_text.trim().is_empty() => override_text.clone(),
+                _ => DEFAULT_PERSONA.to_string(),
+            },
+        ));
         if let Some(persona_text) = &params.persona {
             if !persona_text.trim().is_empty() {
-                parts.push(format!("\n=== 角色人设（最高优先级，严格按此说话）===\n{}", persona_text.trim()));
+                parts.push((
+                    Part::Persona,
+                    format!("\n=== 角色人设（最高优先级，严格按此说话）===\n{}", persona_text.trim()),
+                ));
             }
         }
 
         // 当前时间：模型自带知识里没有「现在」，问时间/日期/星期几会瞎猜，注入真实本地时间。
         // M5 修复轮 P1-14：时间粒度降到小时（旧精确到秒——system prompt 每条消息都不同，
         // provider 侧 prompt cache 永不命中）。小时粒度下问「几点」答到小时，语义损失可接受。
-        parts.push(format!(
-            "\n## 当前时间\n现在是 {}（用户本地时间，精确到小时）。回答时间、日期、星期几、几点等问题一律以此为准，不要凭训练记忆猜测。",
-            chrono::Local::now().format("%Y-%m-%d %H 时 %A")
+        parts.push((
+            Part::Time,
+            format!(
+                "\n## 当前时间\n现在是 {}（用户本地时间，精确到小时）。回答时间、日期、星期几、几点等问题一律以此为准，不要凭训练记忆猜测。",
+                chrono::Local::now().format("%Y-%m-%d %H 时 %A")
+            ),
         ));
 
         if !persona_prompt.is_empty() {
-            parts.push(format!("\n=== 人设约束 ===\n{}", persona_prompt));
+            parts.push((
+                Part::PersonaConstraint,
+                format!("\n=== 人设约束 ===\n{}", persona_prompt),
+            ));
         }
         if let Some(name) = &params.user_name {
-            parts.insert(
-                0,
-                format!(
-                    "【重要规则】用户的名字是\"{}\"，你必须用\"{}\"来称呼用户。不要用其他人设中提到的任何名字。",
-                    name, name
-                ),
-            );
-            parts.push(format!("\n## 用户信息\n- 名字：{}", name));
+            parts.push((Part::UserName, format!("\n## 用户信息\n- 名字：{}", name)));
         }
 
         if let Some(quote) = &params.quote_content {
-            parts.push(format!("\n## 内部提示（不要复述、不要提及本段）\n用户引用了之前的消息：\"{}\"。回复时自然带到这条引用的内容即可，不要解释引用、不要说「看到引用」之类的话。", quote));
+            parts.push((
+                Part::Quote,
+                format!("\n## 内部提示（不要复述、不要提及本段）\n用户引用了之前的消息：\"{}\"。回复时自然带到这条引用的内容即可，不要解释引用、不要说「看到引用」之类的话。", quote),
+            ));
         }
 
         // 层 2：触发的世界书条目。
         if let Some(lorebook) = &params.lorebook_context {
             if !lorebook.trim().is_empty() {
-                parts.push(format!("\n## 世界观设定\n{}", lorebook));
+                parts.push((Part::Lorebook, format!("\n## 世界观设定\n{}", lorebook)));
             }
         }
 
-        // 层 3/4：预算内记忆 + 滚动摘要（fit_budget 已按 600 Token 注入上限裁剪；
-        // 相关命中单条 120 字、摘要单条 100 字，命中条目永不裁）。
+        // 层 3/4：核心锚点（强制注入）+ 预算内记忆 + 滚动摘要
+        // （fit_budget_layered 已按 600 Token 注入上限分层裁剪：
+        // 临时先裁、活跃其次、锚点最后裁）。
         // M5 修复轮 P1-10：记忆是「先记后取」，检索可能命中刚写入的本条消息，
-        // 与消息本体注入形成同句双注入——去重（与本条正文完全相同的记忆不注入）。
+        // 与消息本体注入形成同句双注入——去重（与本条正文完全相同的记忆不注入；
+        // 锚点是核心事实，不因与本条同文而去掉）。
         // 注入记忆关：不取记忆上下文（连检索计数副作用一并跳过），
-        // 相关记忆与滚动摘要都不进 prompt，本轮注入量为真实 0。
+        // 锚点/相关记忆/滚动摘要都不进 prompt，本轮注入量为真实 0。
         let context = if params.memory_inject {
             self.memory.get_context(&params.content)
         } else {
             Default::default()
         };
         let relevant = Self::dedupe_relevant(&context.relevant_memories, params.content.trim());
-        // 本轮真实注入量：实际进 prompt 的相关记忆（去重后）+ 摘要逐条估算，
-        // 与 fit_budget 的 600 上限同口径；recent_messages 不经记忆块注入
+        // 本轮真实注入量：实际进 prompt 的锚点 + 相关记忆（去重后）+ 摘要逐条估算，
+        // 与 fit_budget_layered 的 600 上限同口径；recent_messages 不经记忆块注入
         // （历史走消息数组），不计。壳层生成结束后 take 落库。
-        let injected_tokens: usize = relevant.iter().map(|item| est_tokens(item)).sum::<usize>()
+        let injected_tokens: usize = context
+            .core_anchors
+            .iter()
+            .map(|item| est_tokens(item))
+            .sum::<usize>()
+            + relevant.iter().map(|item| est_tokens(item)).sum::<usize>()
             + context
                 .summaries
                 .iter()
@@ -518,44 +621,131 @@ impl ChatEngine {
         if let Ok(mut map) = self.last_inject_tokens.lock() {
             map.insert(params.friend_id.clone(), injected_tokens);
         }
+        if !context.core_anchors.is_empty() {
+            parts.push((
+                Part::Anchors,
+                format!(
+                    "\n## 核心锚点（长期事实，始终记住）\n{}",
+                    context
+                        .core_anchors
+                        .iter()
+                        .map(|item| format!("- {}", item))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                ),
+            ));
+        }
         if !relevant.is_empty() {
-            parts.push(format!(
-                "\n## 相关记忆\n{}",
-                relevant
-                    .iter()
-                    .map(|item| format!("- {}", item))
-                    .collect::<Vec<_>>()
-                    .join("\n")
+            parts.push((
+                Part::Memory,
+                format!(
+                    "\n## 相关记忆\n{}",
+                    relevant
+                        .iter()
+                        .map(|item| format!("- {}", item))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                ),
             ));
         }
         if !context.summaries.is_empty() {
-            parts.push(format!(
-                "\n## 最近话题\n{}",
-                context
-                    .summaries
-                    .iter()
-                    .map(|item| format!("- {}", item))
-                    .collect::<Vec<_>>()
-                    .join("\n")
+            parts.push((
+                Part::Summary,
+                format!(
+                    "\n## 最近话题\n{}",
+                    context
+                        .summaries
+                        .iter()
+                        .map(|item| format!("- {}", item))
+                        .collect::<Vec<_>>()
+                        .join("\n")
+                ),
             ));
         }
 
-        // 豆包共情提示：只在本轮确实识别到情绪（label 非「未知」）时注入。
+        // 情绪单轮只注入一次：旧实现三重注入——人设约束里的情绪摘要
+        // （心情/开心/思念）+ 共情回应参考 + 用户当前情绪段，同一情绪
+        // 信息在 prompt 里出现三遍，费 Token 且互相稀释。现合并为单段：
+        // 心情一行 + 共情提示一行（豆包提示只在本轮确实识别到情绪时带）。
         let response_hint = self.emotion.get_response_hint();
         let emotion_label = self.emotion.doubao_state().label;
-        if !response_hint.is_empty() && emotion_label != "未知" {
-            parts.push(format!(
-                "\n## 共情回应参考（自然融入，不要逐字照搬）\n{}",
-                response_hint
+        let hint = if !response_hint.is_empty() && emotion_label != "未知" {
+            Some(response_hint.as_str())
+        } else {
+            None
+        };
+        let mood = if !emotion.is_empty() && emotion != "neutral" {
+            Some(emotion)
+        } else {
+            None
+        };
+        if mood.is_some() || hint.is_some() {
+            let mut lines: Vec<String> = Vec::new();
+            if let Some(mood) = mood {
+                lines.push(mood.to_string());
+            }
+            if let Some(hint) = hint {
+                lines.push(format!("共情回应参考（自然融入，不要逐字照搬）：{}", hint));
+            }
+            parts.push((
+                Part::Emotion,
+                format!("\n## 用户当前情绪\n{}", lines.join("\n")),
             ));
         }
 
-        if !emotion.is_empty() && emotion != "neutral" {
-            parts.push(format!("\n## 用户当前情绪\n{}", emotion));
+        // 上下文占用估算：与组装同源逐段计，历史/本条按 build_messages 口径。
+        let mut estimate = ContextEstimate {
+            estimated: true,
+            ..Default::default()
+        };
+        for (part, text) in &parts {
+            if text.is_empty() {
+                continue;
+            }
+            let tokens = est_tokens(text);
+            match part {
+                Part::SystemRules => estimate.system_rules_tokens += tokens,
+                Part::Persona => estimate.persona_tokens += tokens,
+                Part::Time => estimate.time_tokens += tokens,
+                Part::PersonaConstraint => estimate.persona_constraint_tokens += tokens,
+                Part::UserName => estimate.user_name_tokens += tokens,
+                Part::Quote => estimate.quote_tokens += tokens,
+                Part::Lorebook => estimate.lorebook_tokens += tokens,
+                Part::Anchors => estimate.anchor_tokens += tokens,
+                Part::Memory => estimate.memory_tokens += tokens,
+                Part::Summary => estimate.summary_tokens += tokens,
+                Part::Emotion => estimate.emotion_tokens += tokens,
+            }
+        }
+        estimate.history_tokens = params
+            .history
+            .iter()
+            .filter_map(|message| message.get("content").and_then(Value::as_str))
+            .map(sanitize_prompt_text)
+            .filter(|text| !text.trim().is_empty())
+            .map(|text| est_tokens(&text) + 4)
+            .sum();
+        estimate.current_tokens = est_tokens(&sanitize_prompt_text(&params.content)) + 4;
+        estimate.total_tokens = estimate.system_rules_tokens
+            + estimate.persona_tokens
+            + estimate.persona_constraint_tokens
+            + estimate.time_tokens
+            + estimate.user_name_tokens
+            + estimate.quote_tokens
+            + estimate.lorebook_tokens
+            + estimate.anchor_tokens
+            + estimate.memory_tokens
+            + estimate.summary_tokens
+            + estimate.emotion_tokens
+            + estimate.history_tokens
+            + estimate.current_tokens;
+        if let Ok(mut map) = self.last_context_estimate.lock() {
+            map.insert(params.friend_id.clone(), estimate);
         }
 
         parts
             .into_iter()
+            .map(|(_, text)| text)
             .filter(|part| !part.is_empty())
             .collect::<Vec<_>>()
             .join("\n")
@@ -790,17 +980,12 @@ fn build_messages(&self, params: &SendParams, system_prompt: &str) -> Vec<Value>
         // 3. 记忆（NMAFC 真实实现）：先记后取（检索在 add 之后与桌面一致）。
         self.memory.add_message("user", &params.content);
 
-        // 4. 人设强化：关系阶段 + 人设强度 + 情绪摘要。
+        // 4. 人设强化：关系阶段 + 人设强度。情绪不再拼进人设约束——
+        // 旧实现情绪摘要（心情/开心/思念）+ 共情提示 + 用户当前情绪段
+        // 三重注入；现情绪只由 build_system_prompt 的单段注入一次。
         let stage = relationship_stage(emotional_state.intimacy);
         let strength = persona_strength(stage, emotional_state.trust, emotional_state.intimacy);
-        let emotion_summary = format!(
-            "心情: {}, 开心: {}, 思念: {}",
-            emotional_state.current_mood, emotional_state.happiness, emotional_state.miss_level
-        );
-        let persona_prompt = format!(
-            "[关系阶段: {}] [人设强度: {:.2}] [{}]",
-            stage, strength, emotion_summary
-        );
+        let persona_prompt = format!("[关系阶段: {}] [人设强度: {:.2}]", stage, strength);
 
         // 5. system prompt 分层组装
         let system_prompt = self.build_system_prompt(
@@ -1063,6 +1248,112 @@ mod tests {
             .expect("组 prompt 后应记录本轮注入量");
         assert!(injected > 0, "有记忆注入时注入量应 >0，实际 {injected}");
         assert!(injected <= 600, "注入量不得突破 600 口径，实际 {injected}");
+    }
+
+    #[test]
+    #[test]
+    fn emotion_injected_exactly_once() {
+        // 旧三重注入：人设约束情绪摘要 + 共情参考段 + 用户当前情绪段。
+        // 现单段注入：情绪段标题与心情值在 prompt 中各只出现一次。
+        let engine = engine();
+        let params = base_params();
+        let prompt = engine.build_system_prompt(
+            &params,
+            "[关系阶段: friend] [人设强度: 0.50]",
+            "焦虑不安XYZ",
+        );
+        assert_eq!(
+            prompt.matches("用户当前情绪").count(),
+            1,
+            "情绪段只能出现一次: {prompt}"
+        );
+        assert_eq!(
+            prompt.matches("焦虑不安XYZ").count(),
+            1,
+            "心情值只能出现一次: {prompt}"
+        );
+        assert!(
+            !prompt.contains("心情:"),
+            "人设约束不得再带情绪摘要: {prompt}"
+        );
+        // neutral 不注入情绪段。
+        let prompt = engine.build_system_prompt(&params, "", "neutral");
+        assert!(!prompt.contains("用户当前情绪"));
+    }
+
+    #[test]
+    fn context_estimate_covers_all_parts_and_reconciles() {
+        let engine = engine();
+        engine.memory.set_character("f1");
+        engine.memory.mutate_session("f1", |session| {
+            let mut anchor =
+                crate::engine::memory::Entry::new_memory("anchor", "用户生日是三月五日", 10, 0);
+            anchor.tau = crate::engine::memory::TAU_CORE;
+            session.mem.push(anchor);
+        });
+        engine.memory.add_message("user", "我们约定去海边看日出，还要带上相机和野餐垫");
+        let mut params = base_params();
+        params.content = "还记得去海边的约定吗".to_string();
+        params.user_name = Some("小明".to_string());
+        params.quote_content = Some("一起去海边看日出".to_string());
+        params.lorebook_context = Some("海边小镇有一座灯塔。".to_string());
+        params.history = vec![
+            json!({"role": "user", "content": "之前的话"}),
+            json!({"role": "assistant", "content": "之前的回复"}),
+            json!({"role": "user", "content": "   "}),
+        ];
+        let prompt = engine.build_system_prompt(
+            &params,
+            "[关系阶段: friend] [人设强度: 0.50]",
+            "happy",
+        );
+        // 锚点强制注入进 prompt 且只出现一次。
+        assert!(prompt.contains("核心锚点"), "锚点段缺失: {prompt}");
+        assert_eq!(prompt.matches("用户生日是三月五日").count(), 1);
+
+        let est = engine
+            .take_last_context_estimate("f1")
+            .expect("组 prompt 后应记录上下文估算");
+        assert!(est.estimated, "必须标注估算");
+        // 此前漏计项全部纳入：系统规则/时间/世界书/情绪/引用/名字/约束。
+        assert!(est.system_rules_tokens > 0, "系统规则漏计");
+        assert!(est.persona_tokens > 0, "人设漏计");
+        assert!(est.persona_constraint_tokens > 0, "人设约束漏计");
+        assert!(est.time_tokens > 0, "时间漏计");
+        assert!(est.user_name_tokens > 0, "用户名字规则漏计");
+        assert!(est.quote_tokens > 0, "引用漏计");
+        assert!(est.lorebook_tokens > 0, "世界书漏计");
+        assert!(est.anchor_tokens > 0, "锚点漏计");
+        assert!(est.emotion_tokens > 0, "情绪漏计");
+        assert!(est.history_tokens > 0, "历史漏计");
+        assert!(est.current_tokens > 0, "本条漏计");
+        // 对账 1：total = 各段求和。
+        let sum = est.system_rules_tokens
+            + est.persona_tokens
+            + est.persona_constraint_tokens
+            + est.time_tokens
+            + est.user_name_tokens
+            + est.quote_tokens
+            + est.lorebook_tokens
+            + est.anchor_tokens
+            + est.memory_tokens
+            + est.summary_tokens
+            + est.emotion_tokens
+            + est.history_tokens
+            + est.current_tokens;
+        assert_eq!(est.total_tokens, sum);
+        // 对账 2：system 各段求和与整段 prompt 估算一致（差仅逐段取整，≤段数）。
+        let system_sum = sum - est.history_tokens - est.current_tokens;
+        let whole = est_tokens(&prompt);
+        assert!(
+            system_sum.abs_diff(whole) <= 12,
+            "估算与真实组装不对账: 分段 {system_sum} vs 整段 {whole}"
+        );
+        // take 后清除，不冒充下一轮。
+        assert!(engine.take_last_context_estimate("f1").is_none());
+        // 注入量含锚点且不破 600。
+        let injected = engine.take_last_inject_tokens("f1").unwrap();
+        assert!(injected > 0 && injected <= 600, "注入量 {injected}");
     }
 
     #[test]

@@ -23,6 +23,8 @@ describe("ImageCropper", () => {
     fireEvent.click(screen.getByTestId("cropper-confirm"));
     await vi.waitFor(() => expect(onConfirm).toHaveBeenCalled());
     expect(String(onConfirm.mock.calls[0][0]).startsWith("data:image/png")).toBe(true);
+    // 处理中取消禁用（防取消后确认回调又写入），处理完恢复
+    await vi.waitFor(() => expect(screen.getByTestId("cropper-cancel")).not.toBeDisabled());
     fireEvent.click(screen.getByTestId("cropper-cancel"));
     expect(onCancel).toHaveBeenCalled();
   });

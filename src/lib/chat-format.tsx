@@ -8,7 +8,10 @@ import type { ReactNode } from "react";
 import { STICKER_BY_CHAR } from "./stickers";
 
 export function fmtTime(ms: number): string {
+  // NaN/Infinity/超界时间戳兜底为空，不渲染「NaN:NaN」。
+  if (!Number.isFinite(ms)) return "";
   const d = new Date(ms);
+  if (!Number.isFinite(d.getTime())) return "";
   const now = new Date();
   const sameDay = d.toDateString() === now.toDateString();
   const hh = String(d.getHours()).padStart(2, "0");

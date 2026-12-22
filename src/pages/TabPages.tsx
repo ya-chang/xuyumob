@@ -1,7 +1,7 @@
 import { Sheet } from "../components/Sheet";
 import { useToast } from "../hooks/useToast";
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { PointerEvent as ReactPointerEvent, ReactElement, ReactNode } from "react";
+import type { ReactElement } from "react";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
 import {
@@ -23,145 +23,20 @@ import { PluginSlot } from "../components/PluginSlot";
 import { ImageCropper } from "../components/ImageCropper";
 import { SETTING_KEYS } from "../lib/api";
 import { hideBrokenImg } from "../lib/img-fallback";
+import { Avatar, LongPressable } from "../components/Avatar";
+import { MomentPreview } from "../components/MomentPreview";
 import {
-  MomentPreview,
   clearReducedAuthors,
   momentAuthorKey,
   reduceAuthor,
   reducedAuthors,
-} from "./MomentPages";
+} from "../lib/moment-reduced";
+
+export { Avatar, LongPressable, avatarColor, useLongPress } from "../components/Avatar";
 
 // ---------------------------------------------------------------------------
 // 共用小组件
 // ---------------------------------------------------------------------------
-
-// 定版 Demo 头像色板（muted 蓝灰/灰紫/橄榄/灰绿）：按网名 hash 稳定取色，白字。
-const AVATAR_COLORS = ["#5f7186", "#4e5f75", "#7a6872", "#7d7461", "#64755f", "#5c6a84"] as const; // 白字均 ≥4.5:1
-/** 全 App 唯一头像取色（列表/聊天/动态同名同色，勿在各页另设色板）。 */
-export function avatarColor(name: string): string {
-  const key = name.trim();
-  if (key === "我") return "#4e5f75"; // Demo me-ava
-  let hash = 0;
-  for (const ch of key) hash = (hash * 109 + (ch.codePointAt(0) ?? 0)) >>> 0;
-  hash ^= hash >> 11;
-  return AVATAR_COLORS[hash % AVATAR_COLORS.length];
-}
-function avatarRadius(size: number): number {
-  if (size >= 60) return 16;
-  if (size >= 44) return 14;
-  return 10;
-}
-
-export function Avatar({ src, name, size = 48 }: { src?: string | null; name: string; size?: number }) {
-  // UI 重做轮 M6U-B：图片 onError 兜底——加载失败降级为首字占位，不显破图
-  const [broken, setBroken] = useState(false);
-  if (src && !broken) {
-    return (
-      <img
-        src={src}
-        alt=""
-        className="avatar"
-        style={{ width: size, height: size, borderRadius: `var(--avatar-radius-override, ${avatarRadius(size)}px)` }}
-        onError={() => setBroken(true)}
-      />
-    );
-  }
-  const ch = name.trim().slice(0, 1) || "友";
-  return (
-    <span
-      className="avatar avatar--placeholder"
-      style={{
-        width: size,
-        height: size,
-        fontSize: Math.round(size * 0.4),
-        borderRadius: `var(--avatar-radius-override, ${avatarRadius(size)}px)`,
-        background: avatarColor(name),
-        color: "#fff",
-      }}
-      aria-hidden="true"
-    >
-      {ch}
-    </span>
-  );
-}
-
-/** 长按菜单（定版 Demo：550ms 触发、移动 >10px 取消、触发后抑制随之而来的 click 防误导航）。 */
-export function useLongPress(onLongPress: () => void) {
-  const timer = useRef<number | null>(null);
-  const start = useRef<{ x: number; y: number } | null>(null);
-  const firedUntil = useRef(0);
-  const cancel = () => {
-    if (timer.current != null) window.clearTimeout(timer.current);
-    timer.current = null;
-    start.current = null;
-  };
-  return {
-    handlers: {
-      onPointerDown: (e: ReactPointerEvent) => {
-        start.current = { x: e.clientX, y: e.clientY };
-        timer.current = window.setTimeout(() => {
-          firedUntil.current = Date.now() + 700;
-          onLongPress();
-        }, 550);
-      },
-      onPointerMove: (e: ReactPointerEvent) => {
-        if (start.current && Math.hypot(e.clientX - start.current.x, e.clientY - start.current.y) > 10) cancel();
-      },
-      onPointerUp: cancel,
-      onPointerLeave: cancel,
-      onPointerCancel: cancel,
-    },
-    shouldSuppressClick: () => Date.now() < firedUntil.current,
-  };
-}
-
-/** 可点 + 长按出菜单的行容器（键盘 Enter/Space 可达，长按后不误触点按）。 */
-export function LongPressable({
-  className,
-  testId,
-  ariaLabel,
-  onClick,
-  onLongPress,
-  nested = false,
-  children,
-}: {
-  className: string;
-  testId?: string;
-  ariaLabel?: string;
-  onClick: () => void;
-  onLongPress: () => void;
-  /** 内含真按钮（点赞/图片/详情）时卡本身不作 button，避免嵌套交互与重复焦点 */
-  nested?: boolean;
-  children: ReactNode;
-}) {
-  const lp = useLongPress(onLongPress);
-  return (
-    <div
-      className={className}
-      role={nested ? undefined : "button"}
-      tabIndex={nested ? undefined : 0}
-      data-testid={testId}
-      aria-label={nested ? undefined : ariaLabel}
-      {...lp.handlers}
-      onClick={() => {
-        if (!lp.shouldSuppressClick()) onClick();
-      }}
-      onKeyDown={(e) => {
-        if (e.target !== e.currentTarget) return;
-        if (e.key === "Enter" || e.key === " ") {
-          e.preventDefault();
-          onClick();
-        }
-      }}
-      onContextMenu={(e) => {
-        e.preventDefault();
-        onLongPress();
-      }}
-    >
-      {children}
-    </div>
-  );
-}
 
 function fmtWhen(ms: number | null): string {
   if (!ms) return "";
@@ -808,10 +683,10 @@ function MessagesTab() {
       ) : null}
 
       {confirmDelete ? (
-        <Sheet onClose={() => setConfirmDelete(null)} testId="conversation-delete-dialog" closeOnMask={false} title={<>删除与「{displayName(confirmDelete)}」的会话？</>}>
+        <Sheet onClose={() => setConfirmDelete(null)} testId="conversation-delete-dialog" closeOnMask={false} closeDisabled={deleteBusy} title={<>删除与「{displayName(confirmDelete)}」的会话？</>}>
             <p className="form-error">只删除聊天记录，朋友与记忆保留。</p>
             <div className="form-actions">
-              <button type="button" className="ghost-button" onClick={() => setConfirmDelete(null)}>
+              <button type="button" className="ghost-button" disabled={deleteBusy} onClick={() => setConfirmDelete(null)}>
                 取消
               </button>
               <button
@@ -1072,6 +947,7 @@ function ContactsTab() {
   // 管理分组新增（定版：新增后 chip 与分组段立即出现，空组也显示）
   const [newGroupName, setNewGroupName] = useState("");
   const [groupAddBusy, setGroupAddBusy] = useState(false);
+  const [groupOpBusy, setGroupOpBusy] = useState(false);
   const addGroup = async () => {
     const name = newGroupName.trim();
     if (!name || groupAddBusy) return;
@@ -1441,14 +1317,18 @@ function ContactsTab() {
       ) : null}
 
       {confirmDelete ? (
-        <Sheet onClose={() => setConfirmDelete(null)} testId="contacts-delete-dialog" closeOnMask={false} title={<>删除这位朋友？</>}>
+        <Sheet onClose={() => setConfirmDelete(null)} testId="contacts-delete-dialog" closeOnMask={false} closeDisabled={deleting} title={<>删除这位朋友？</>}>
             <p className="sheet__hint">
               {displayName(confirmDelete)}的人设、记忆、聊天记录与他的动态会一并删除，无法恢复。建议先把这位朋友的数据单独导出留底。
             </p>
             <div className="form-actions form-actions--column">
-              <button type="button" className="ghost-button" data-testid="contacts-delete-export-first"
+              <button type="button" className="ghost-button" data-testid="contacts-delete-export-first" disabled={deleting}
                 onClick={() => { const f = confirmDelete; setConfirmDelete(null); void exportFriendData(f); }}>
                 先导出他的数据
+              </button>
+              <button type="button" className="ghost-button" data-testid="contacts-delete-cancel" disabled={deleting}
+                onClick={() => setConfirmDelete(null)}>
+                取消
               </button>
               <button
                 type="button"
@@ -1480,9 +1360,10 @@ function ContactsTab() {
         </div>
       ) : null}
       {manageGroupsOpen ? (
-        <Sheet onClose={() => setManageGroupsOpen(false)} testId="contacts-manage-groups-sheet" title={<>管理分组</>}>
+        <Sheet onClose={() => { setManageGroupsOpen(false); setRenameFor(null); }} testId="contacts-manage-groups-sheet" closeDisabled={groupOpBusy || groupAddBusy} title={<>管理分组</>}>
             {/* M9⑧：分组管理（改名 / 删除）——空组也在，删除不删朋友只清归属 */}
             <div className="group-manage" data-testid="contacts-group-manage">
+              {knownGroups.length === 0 ? <p className="hint-line">还没有分组，在下方添加第一个。</p> : null}
               {knownGroups.map((g) => (
                 <div className="group-manage__row" key={g}>
                   {renameFor === g ? (
@@ -1490,9 +1371,13 @@ function ContactsTab() {
                       <input className="text-input" data-testid="contacts-group-rename-input" aria-label="分组名称" value={renameText} maxLength={8}
                         onChange={(e) => setRenameText(e.target.value)} />
                       <button type="button" className="ghost-button" data-testid="contacts-group-rename-ok"
+                        disabled={groupOpBusy}
                         onClick={async () => {
                           const name = renameText.trim();
                           if (!name || name === g) { setRenameFor(null); return; }
+                          if (groupOpBusy) return;
+                          if (knownGroups.includes(name)) { setToast(`已有分组「${name}」`); return; }
+                          setGroupOpBusy(true);
                           try {
                             const gs = await m9Api.groupList();
                             const target = gs.find((x) => x.name === g);
@@ -1503,6 +1388,8 @@ function ContactsTab() {
                             void reload();
                           } catch {
                             setToast("改名没成功，再试一次");
+                          } finally {
+                            setGroupOpBusy(false);
                           }
                         }}>保存</button>
                       <button type="button" className="ghost-button" onClick={() => setRenameFor(null)}>取消</button>
@@ -1513,8 +1400,10 @@ function ContactsTab() {
                       <span className="group-manage__count">{groupCounts.find(([name]) => name === g)?.[1] ?? 0} 位朋友</span>
                       <button type="button" className="ghost-button" data-testid="contacts-group-rename"
                         onClick={() => { setRenameFor(g); setRenameText(g); }}>改名</button>
-                      <button type="button" className="danger-button" data-testid="contacts-group-delete"
+                      <button type="button" className="danger-button" data-testid="contacts-group-delete" disabled={groupOpBusy}
                         onClick={async () => {
+                          if (groupOpBusy) return;
+                          setGroupOpBusy(true);
                           try {
                             const gs = await m9Api.groupList();
                             const target = gs.find((x) => x.name === g);
@@ -1524,6 +1413,8 @@ function ContactsTab() {
                             void reload();
                           } catch {
                             setToast("删除没成功，再试一次");
+                          } finally {
+                            setGroupOpBusy(false);
                           }
                         }}>删除</button>
                     </>
@@ -1554,14 +1445,14 @@ function ContactsTab() {
             </div>
             <p className="hint-line">分组只在本机整理联系人；新增后通讯录筛选与分组段立即出现（空组也显示），删分组不删朋友，朋友回到未分组。</p>
             <div className="form-actions">
-              <button type="button" className="ghost-button" onClick={() => setManageGroupsOpen(false)}>
+              <button type="button" className="ghost-button" disabled={groupOpBusy || groupAddBusy} onClick={() => { setManageGroupsOpen(false); setRenameFor(null); }}>
                 完成
               </button>
             </div>
         </Sheet>
       ) : null}
       {moveFor ? (
-        <Sheet onClose={() => setMoveFor(null)} testId="contacts-move-group-sheet" title={<>为{displayName(moveFor)}设置分组</>}>
+        <Sheet onClose={() => { setMoveFor(null); setRenameFor(null); }} testId="contacts-move-group-sheet" closeDisabled={moveBusy || groupOpBusy} title={<>为{displayName(moveFor)}设置分组</>}>
             <div className="group-chip-row" role="group" aria-label="选择分组">
               {groupCounts.map(([g, count]) => (
                 <button
@@ -1594,9 +1485,13 @@ function ContactsTab() {
                       <input className="text-input" data-testid="contacts-group-rename-input" aria-label="分组名称" value={renameText} maxLength={8}
                         onChange={(e) => setRenameText(e.target.value)} />
                       <button type="button" className="ghost-button" data-testid="contacts-group-rename-ok"
+                        disabled={groupOpBusy}
                         onClick={async () => {
                           const name = renameText.trim();
                           if (!name || name === g) { setRenameFor(null); return; }
+                          if (groupOpBusy) return;
+                          if (knownGroups.includes(name)) { setToast(`已有分组「${name}」`); return; }
+                          setGroupOpBusy(true);
                           try {
                             const gs = await m9Api.groupList();
                             const target = gs.find((x) => x.name === g);
@@ -1607,6 +1502,8 @@ function ContactsTab() {
                             void reload();
                           } catch {
                             setToast("改名没成功，再试一次");
+                          } finally {
+                            setGroupOpBusy(false);
                           }
                         }}>保存</button>
                       <button type="button" className="ghost-button" onClick={() => setRenameFor(null)}>取消</button>
@@ -1617,8 +1514,10 @@ function ContactsTab() {
                       <span className="group-manage__count">{groupCounts.find(([name]) => name === g)?.[1] ?? 0} 位朋友</span>
                       <button type="button" className="ghost-button" data-testid="contacts-group-rename"
                         onClick={() => { setRenameFor(g); setRenameText(g); }}>改名</button>
-                      <button type="button" className="danger-button" data-testid="contacts-group-delete"
+                      <button type="button" className="danger-button" data-testid="contacts-group-delete" disabled={groupOpBusy}
                         onClick={async () => {
+                          if (groupOpBusy) return;
+                          setGroupOpBusy(true);
                           try {
                             const gs = await m9Api.groupList();
                             const target = gs.find((x) => x.name === g);
@@ -1628,6 +1527,8 @@ function ContactsTab() {
                             void reload();
                           } catch {
                             setToast("删除没成功，再试一次");
+                          } finally {
+                            setGroupOpBusy(false);
                           }
                         }}>删除</button>
                     </>
@@ -1636,7 +1537,7 @@ function ContactsTab() {
               ))}
             </div>
             <div className="form-actions">
-              <button type="button" className="ghost-button" onClick={() => setMoveFor(null)}>
+              <button type="button" className="ghost-button" disabled={moveBusy} onClick={() => { setMoveFor(null); setRenameFor(null); }}>
                 取消
               </button>
               <button
@@ -2062,10 +1963,10 @@ function MomentsTab() {
       ) : null}
 
       {confirmDelete ? (
-        <Sheet onClose={() => setConfirmDelete(null)} closeOnMask={false} title={<>删除这条动态？</>}>
+        <Sheet onClose={() => setConfirmDelete(null)} closeOnMask={false} closeDisabled={deleteBusy} title={<>删除这条动态？</>}>
             <p className="form-error">删除后不可恢复。</p>
             <div className="form-actions">
-              <button type="button" className="ghost-button" onClick={() => setConfirmDelete(null)}>
+              <button type="button" className="ghost-button" disabled={deleteBusy} onClick={() => setConfirmDelete(null)}>
                 取消
               </button>
               <button
@@ -2079,12 +1980,9 @@ function MomentsTab() {
                   setDeleteBusy(true);
                   void socialApi
                     .momentDelete(target.id)
-                    .then(reload)
+                    .then(() => { setConfirmDelete(null); reload(); })
                     .catch(() => setToast("删除没成功，再试一次"))
-                    .finally(() => {
-                      setDeleteBusy(false);
-                      setConfirmDelete(null);
-                    });
+                    .finally(() => setDeleteBusy(false));
                 }}
               >
                 {deleteBusy ? "删除中…" : "确认删除"}

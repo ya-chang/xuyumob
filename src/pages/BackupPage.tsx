@@ -20,6 +20,7 @@ import {
 } from "../lib/api";
 import { m9Api, type FriendPackPreviewView } from "../lib/api";
 import { goBack, type TabKey } from "../lib/router";
+import { FILE_LIMITS, fileTooLarge } from "../lib/file-limit";
 
 function fmtBytes(n: number): string {
   // UI 重做轮 M6U-B：NaN/负数防御（旧版 NaN 直接渲染成「NaN MB」）
@@ -30,7 +31,7 @@ function fmtBytes(n: number): string {
 }
 
 function fmtTimeMs(ms: number): string {
-  if (!ms) return "从未";
+  if (!ms || !Number.isFinite(ms)) return "从未";
   return new Date(ms).toLocaleString();
 }
 
@@ -66,6 +67,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
   const [snapshots, setSnapshots] = useState<SnapshotItem[]>([]);
   const [dbRecovery, setDbRecovery] = useState<string | null>(null);
   const [rollbackTarget, setRollbackTarget] = useState<SnapshotItem | null>(null);
+  const [rollbackBusy, setRollbackBusy] = useState(false);
   // UI 重做轮 M6U-B：一屏分段（导出/导入/自动/互通）
   const [seg, setSeg] = useState<"export" | "import" | "auto" | "interop">("export");
   const fileRef = useRef<HTMLInputElement>(null);
@@ -170,6 +172,8 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
   };
 
   const onPickFile = async (file: File) => {
+    const tooLarge = fileTooLarge(file, FILE_LIMITS.backup, "备份文件");
+    if (tooLarge) { setToast(tooLarge); return; }
     setBusy("preview");
     try {
       const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -190,6 +194,8 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
 
   // T3A 桌面互通：读桌面数据包（zip）→ 转换层 → 预览 → 合并/覆盖导入（复用快照机制）
   const onPickDesktopFile = async (file: File) => {
+    const tooLarge = fileTooLarge(file, FILE_LIMITS.backup, "桌面数据包");
+    if (tooLarge) { setToast(tooLarge); return; }
     setBusy("desktop");
     try {
       const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -224,6 +230,8 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
 
   // M9⑩：单朋友 .xuyu 包导入（预览 → 合并/覆盖恢复；与全量备份分开入口）
   const onPickPack = async (file: File) => {
+    const tooLarge = fileTooLarge(file, FILE_LIMITS.backup, "单朋友数据包");
+    if (tooLarge) { setToast(tooLarge); return; }
     setPackBusy(true);
     try {
       const dataUrl = await new Promise<string>((resolve, reject) => {
@@ -243,7 +251,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
   };
 
   const doPackImport = async (mode: "merge" | "overwrite") => {
-    if (!packPreview) return;
+    if (!packPreview || packBusy) return;
     setPackBusy(true);
     try {
       const rep = await m9Api.friendPackImport(packPreview.b64, importPw || null, mode);
@@ -259,7 +267,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
   };
 
   const doImport = async (mode: "merge" | "overwrite") => {
-    if (!preview) return;
+    if (!preview || busy === "import") return;
     setBusy("import");
     try {
       const rep = preview.desktop
@@ -606,7 +614,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
       {/* 导入预览（O2A：内容构成/来源版本/Key 重填明示） */}
       {/* M9⑩：单朋友包预览 → 合并 / 覆盖恢复 */}
       {packPreview ? (
-        <Sheet onClose={() => setPackPreview(null)} testId="p13-pack-preview" title={<>恢复这位朋友</>}>
+        <Sheet onClose={() => setPackPreview(null)} testId="p13-pack-preview" closeDisabled={packBusy} title={<>恢复这位朋友</>}>
           <p className="hint-line">
             {packPreview.fileName} · {packPreview.view.encrypted ? "已加密（密码验证通过）" : "未加密"} ·
             来自絮语 {packPreview.view.appVersion}（格式 {packPreview.view.format}）
@@ -618,6 +626,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
                 <Icon name="check" size={14} /> {t}：{n} 条
               </li>
             ))}
+            {Object.keys(packPreview.view.counts).length === 0 ? <li>暂无可恢复的内容</li> : null}
             {packPreview.view.imageFiles > 0 ? (
               <li>
                 <Icon name="check" size={14} /> 动态图片：{packPreview.view.imageFiles} 个
@@ -633,7 +642,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
               disabled={packBusy} onClick={() => void doPackImport("overwrite")}>
               覆盖恢复（先留快照，可回滚）
             </button>
-            <button type="button" className="ghost-button" onClick={() => setPackPreview(null)}>取消</button>
+            <button type="button" className="ghost-button" disabled={packBusy} onClick={() => setPackPreview(null)}>取消</button>
           </div>
         </Sheet>
       ) : null}
@@ -650,6 +659,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
                   <Icon name="check" size={14} /> {t}：{n} 条
                 </li>
               ))}
+              {Object.keys(preview.view.counts).length === 0 ? <li>暂无可导入的内容</li> : null}
               {preview.view.imageFiles > 0 ? (
                 <li>
                   <Icon name="check" size={14} /> 动态图片：{preview.view.imageFiles} 个
@@ -680,7 +690,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
 
       {/* 冲突弹窗（O3A：合并 / 覆盖 二选一） */}
       {conflict && preview ? (
-        <Sheet onClose={() => setConflict(false)} testId="p13-conflict-dialog" title={<>选择导入方式</>}>
+        <Sheet onClose={() => setConflict(false)} testId="p13-conflict-dialog" closeDisabled={busy === "import"} title={<>选择导入方式</>}>
             <p>检测到现有数据，两种方式都先自动留快照：</p>
             <div className="form-actions form-actions--column">
               <button
@@ -703,7 +713,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
               </button>
             </div>
             <div className="form-actions">
-              <button type="button" className="ghost-button" onClick={() => setConflict(false)}>
+              <button type="button" className="ghost-button" disabled={busy === "import"} onClick={() => setConflict(false)}>
                 取消
               </button>
             </div>
@@ -715,33 +725,38 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
           onClose={() => setRollbackTarget(null)}
           testId="p13-rollback-dialog"
           closeOnMask={false}
+          closeDisabled={rollbackBusy}
           title={<>回滚到这份快照？</>}
         >
           <p className="form-error">
             将用 {fmtTimeMs(rollbackTarget.atMs)} 的快照覆盖当前数据；回滚前会自动再留一份当前快照，随时能滚回来。
           </p>
           <div className="form-actions">
-            <button type="button" className="ghost-button" onClick={() => setRollbackTarget(null)}>
+            <button type="button" className="ghost-button" disabled={rollbackBusy} onClick={() => setRollbackTarget(null)}>
               取消
             </button>
             <button
               type="button"
               className="danger-button"
               data-testid="p13-rollback-confirm"
+              disabled={rollbackBusy}
               onClick={() => {
+                if (rollbackBusy) return;
                 const target = rollbackTarget;
-                setRollbackTarget(null);
+                setRollbackBusy(true);
                 void backupApi
                   .rollback(target.name)
                   .then((rep) => {
+                    setRollbackTarget(null);
                     setReport(rep);
                     setToast("已回滚到该快照");
                     refresh();
                   })
-                  .catch((e) => setToast(String(e)));
+                  .catch((e) => setToast(String(e)))
+                  .finally(() => setRollbackBusy(false));
               }}
             >
-              确认回滚
+              {rollbackBusy ? "回滚中…" : "确认回滚"}
             </button>
           </div>
         </Sheet>

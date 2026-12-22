@@ -111,6 +111,9 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
   const [anchorDraft, setAnchorDraft] = useState("");
   const [memBusy, setMemBusy] = useState(false);
   const [memClearConfirm, setMemClearConfirm] = useState(false);
+  const [memLoadError, setMemLoadError] = useState(false);
+  const [confirmBusy, setConfirmBusy] = useState(false);
+  const [providersLoadError, setProvidersLoadError] = useState(false);
 
   // M9⑩：导出弹层打开时按勾选范围估大小（后端 friend_pack_estimate）
   useEffect(() => {
@@ -121,7 +124,11 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
       memories: exportScope.stats,
       moments: exportScope.moments,
     };
-    m9Api.friendPackEstimate(friendId, sections).then(setPackEstimate).catch(() => setPackEstimate(null));
+    let alive = true;
+    m9Api.friendPackEstimate(friendId, sections)
+      .then((v) => { if (alive) setPackEstimate(v); })
+      .catch(() => { if (alive) setPackEstimate(null); });
+    return () => { alive = false; };
   }, [exportOpen, exportScope, friendId]);
 
   // 人设简介摘要（M2-B）：结构化取背景/性格，自由文本取全文。
@@ -160,8 +167,10 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
           },
         });
         setView((cur) => (cur ? { ...cur, full: saved.full } : cur));
+        return true;
       } catch {
         setToast("作息设置保存失败，请重试");
+        return false;
       }
     },
     [],
@@ -218,7 +227,9 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
 
   const openBinding = async () => {
     setBindError(null);
-    const list = await api.providerList().catch(() => [] as ProviderView[]);
+    let loadFailed = false;
+    const list = await api.providerList().catch(() => { loadFailed = true; return [] as ProviderView[]; });
+    setProvidersLoadError(loadFailed);
     setProviders(list);
     const first = list[0];
     setPick({
@@ -231,18 +242,20 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
   };
 
   const fetchModels = async () => {
-    if (!pick.providerId) return;
+    if (!pick.providerId || fetchingModels) return;
+    const providerId = pick.providerId;
     setFetchingModels(true);
     try {
       // 用该服务商已存 Key 拉模型列表（用户主动动作；结果刷新连接状态）
-      const result = await api.providerTest(pick.providerId);
-      setPick((p) => ({ ...p, models: result.models.map((m) => m.id) }));
+      const result = await api.providerTest(providerId);
+      // 拉取期间切换了服务商：旧结果不串到新服务商
+      setPick((p) => (p.providerId === providerId ? { ...p, models: result.models.map((m) => m.id) } : p));
       if (!result.ok) setBindError(result.errorDetail ?? "拉取模型列表失败");
       else {
         // 审计⑪：服务商标注的窗口要带入绑定，不得丢弃自动识别结果。
         const chosen = result.models.find((m) => m.id === pick.model.trim());
         if (chosen && chosen.contextWindow != null) {
-          setPick((p) => ({ ...p, contextWindow: String(chosen.contextWindow) }));
+          setPick((p) => (p.providerId === providerId ? { ...p, contextWindow: String(chosen.contextWindow) } : p));
         }
       }
     } catch (e) {
@@ -288,11 +301,19 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
     if (!view || patSaving) return;
     setPatSaving(true);
     try {
-      await persistSchedule(view, { patSuffix: patDraft.trim() });
+      const ok = await persistSchedule(view, { patSuffix: patDraft.trim() });
+      if (!ok) return; // 失败不关抽屉、不报假成功，草稿保留可重试
       try {
         localStorage.setItem(`xuyu.chat.patSuffix.${friendId}`, patDraft.trim());
       } catch { /* 镜像失败以后端为准 */ }
-      if (typeof api.settingSet === "function") await api.settingSet("me.pat_suffix", selfPatDraft.trim()).catch(() => undefined);
+      if (typeof api.settingSet === "function") {
+        try {
+          await api.settingSet("me.pat_suffix", selfPatDraft.trim());
+        } catch {
+          setToast("朋友后缀已保存，但「拍自己」后缀保存失败，请重试");
+          return;
+        }
+      }
       setPatOpen(false);
       setToast("拍一拍后缀已保存");
     } finally {
@@ -307,8 +328,9 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
     if (typeof m9Api.memoryStats === "function") {
       m9Api.memoryStats(friendId).then(setMemStats).catch(() => undefined);
     }
+    setMemLoadError(false);
     if (typeof m9Api.memoryEntries === "function") {
-      m9Api.memoryEntries(friendId).then(setMemEntries).catch(() => setMemEntries([]));
+      m9Api.memoryEntries(friendId).then(setMemEntries).catch(() => { setMemEntries([]); setMemLoadError(true); });
     } else {
       setMemEntries([]);
     }
@@ -869,7 +891,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
       ) : null}
 
       {confirmAction ? (
-        <Sheet onClose={() => setConfirmAction(null)} closeOnMask={false} title={<>{confirmAction === "clear" ? "清空聊天记录？" : "删除这位朋友？"}</>}>
+        <Sheet onClose={() => setConfirmAction(null)} closeOnMask={false} closeDisabled={confirmBusy} title={<>{confirmAction === "clear" ? "清空聊天记录？" : "删除这位朋友？"}</>}>
             <p className="form-error">
               {confirmAction === "clear"
                 ? "与这位朋友的对话会被删除，朋友人设与记忆保留。上下文占用随之归零。"
@@ -889,19 +911,22 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
               </button>
             ) : null}
             <div className="form-actions">
-              <button type="button" className="ghost-button" onClick={() => setConfirmAction(null)}>
+              <button type="button" className="ghost-button" disabled={confirmBusy} onClick={() => setConfirmAction(null)}>
                 取消
               </button>
               <button
                 type="button"
                 className="danger-button"
                 data-testid="p06-confirm-yes"
+                disabled={confirmBusy}
                 onClick={async () => {
+                  if (confirmBusy) return;
                   const action = confirmAction;
-                  setConfirmAction(null);
+                  setConfirmBusy(true);
                   try {
                     if (action === "clear") {
                       await socialApi.conversationClear(friendId);
+                      setConfirmAction(null);
                       setToast("已清空会话");
                     } else {
                       await api.friendDelete(friendId);
@@ -910,10 +935,12 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                     }
                   } catch (e) {
                     setToast(String(e));
+                  } finally {
+                    setConfirmBusy(false);
                   }
                 }}
               >
-                {confirmAction === "clear" ? "确认清空" : "确认删除"}
+                {confirmBusy ? "处理中…" : confirmAction === "clear" ? "确认清空" : "确认删除"}
               </button>
             </div>
         </Sheet>
@@ -926,7 +953,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
       ) : null}
 
       {groupOpen ? (
-        <Sheet onClose={() => setGroupOpen(false)} testId="p06-group-sheet" title={<>分组</>}>
+        <Sheet onClose={() => setGroupOpen(false)} testId="p06-group-sheet" closeDisabled={groupSaving} title={<>分组</>}>
           <p className="hint-line">一位朋友只在一个分组；切换或新建后通讯录立即同步。留空为未分组。</p>
           <div className="group-chip-row" role="group" aria-label="选择分组">
             {groupOptions.map((g) => (
@@ -961,7 +988,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
             onChange={(e) => setGroupDraft(e.target.value)}
           />
           <div className="form-actions">
-            <button type="button" className="ghost-button" onClick={() => setGroupOpen(false)}>
+            <button type="button" className="ghost-button" disabled={groupSaving} onClick={() => setGroupOpen(false)}>
               取消
             </button>
             <button type="button" className="primary-button" data-testid="p06-group-save" disabled={groupSaving} onClick={() => void saveGroup()}>
@@ -972,7 +999,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
       ) : null}
 
       {patOpen ? (
-        <Sheet onClose={() => setPatOpen(false)} testId="p06-pat-sheet" title={<>拍一拍后缀</>}>
+        <Sheet onClose={() => setPatOpen(false)} testId="p06-pat-sheet" closeDisabled={patSaving} title={<>拍一拍后缀</>}>
           <label className="field">
             <span className="field__label">拍{view ? displayName(view.full) : ""}时</span>
             <input
@@ -1016,7 +1043,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
             <span className="hint-line">预览：你拍了拍自己{selfPatDraft.trim()}</span>
           </label>
           <div className="form-actions">
-            <button type="button" className="ghost-button" onClick={() => setPatOpen(false)}>
+            <button type="button" className="ghost-button" disabled={patSaving} onClick={() => setPatOpen(false)}>
               取消
             </button>
             <button
@@ -1057,7 +1084,9 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
           ) : (
             <p className="hint-line" data-testid="p06-memory-count">已有 {stats?.memoryCount ?? 0} 条记忆，聊天时按三层衰减自动注入。</p>
           )}
-          {memEntries === null ? (
+          {memLoadError ? (
+            <p className="form-error" role="alert">记忆明细读取失败，下方为空不代表没有记忆，关掉重开再试。</p>
+          ) : memEntries === null ? (
             <p className="hint-line">正在读取记忆明细…</p>
           ) : memEntries.length === 0 ? (
             <div className="state-card" data-testid="p06-memory-empty">
@@ -1217,7 +1246,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
       ) : null}
 
       {exportOpen ? (
-        <Sheet onClose={() => setExportOpen(false)} testId="p06-export-data-sheet" tall closeOnMask={false} title={<>导出数据</>}>
+        <Sheet onClose={() => setExportOpen(false)} testId="p06-export-data-sheet" tall closeOnMask={false} closeDisabled={exporting} title={<>导出数据</>}>
           <p className="hint-line" data-testid="p06-export-scope-note">
             只导出这位朋友的数据，生成单朋友数据包在本机分享/保存（.xuyu 可选密码加密 / JSON 明文）。
             绝不包含 API Key，也不包含其他朋友的数据。这与「导出角色卡」不同：
@@ -1300,7 +1329,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
           ) : null}
           <div className="memory-kv"><span>永不包含</span><b>API 密钥、其他朋友的数据</b></div>
           <div className="form-actions">
-            <button type="button" className="ghost-button" onClick={() => setExportOpen(false)}>
+            <button type="button" className="ghost-button" disabled={exporting} onClick={() => setExportOpen(false)}>
               取消
             </button>
             <button
@@ -1317,7 +1346,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
       ) : null}
 
       {cardOpen ? (
-        <Sheet onClose={() => setCardOpen(false)} testId="p06-export-card-sheet" closeOnMask={false} title={<>导出角色卡</>}>
+        <Sheet onClose={() => setCardOpen(false)} testId="p06-export-card-sheet" closeOnMask={false} closeDisabled={exportingCard} title={<>导出角色卡</>}>
           <p className="hint-line" data-testid="p06-export-card-note">
             格式：角色卡 V2（高级）。包含人设、开场白、世界书；
             不包含聊天记录、记忆、API 密钥。角色卡适合把人设分享给别人；
@@ -1344,7 +1373,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
             >
               改为导出数据（可选范围）
             </button>
-            <button type="button" className="ghost-button" onClick={() => setCardOpen(false)}>
+            <button type="button" className="ghost-button" disabled={exportingCard} onClick={() => setCardOpen(false)}>
               取消
             </button>
           </div>
@@ -1352,10 +1381,10 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
       ) : null}
 
       {bindingOpen ? (
-        <Sheet onClose={() => setBindingOpen(false)} testId="p06-binding-sheet" tall closeOnMask={false} title={<>为{view ? displayName(view.full) : ""}绑定模型</>}>
+        <Sheet onClose={() => setBindingOpen(false)} testId="p06-binding-sheet" tall closeOnMask={false} closeDisabled={bindingSaving} title={<>为{view ? displayName(view.full) : ""}绑定模型</>}>
             {providers.length === 0 ? (
               <p data-testid="p06-binding-empty">
-                还没有模型服务商。
+                {providersLoadError ? "服务商列表读取失败，关掉重开再试。" : "还没有模型服务商。"}
                 <button type="button" className="ghost-button ghost-button--sm" onClick={() => navigate("/model-service")}>
                   去添加
                 </button>
@@ -1472,7 +1501,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                   </div>
                 ) : null}
                 <div className="form-actions">
-                  <button type="button" className="ghost-button" onClick={() => setBindingOpen(false)}>
+                  <button type="button" className="ghost-button" disabled={bindingSaving} onClick={() => setBindingOpen(false)}>
                     取消
                   </button>
                   <button type="button" className="primary-button" disabled={bindingSaving} onClick={() => void saveBinding()} data-testid="p06-binding-save">

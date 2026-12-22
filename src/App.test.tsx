@@ -302,7 +302,7 @@ describe("移动壳骨架（M0）", () => {
     fireEvent.click(await screen.findByTestId("contacts-friend-f1"));
     // 通讯录点朋友进 P06 详情，再点「发消息」进 P05（S2 决定表 D5）
     expect(await screen.findByTestId("secondary-P06")).toBeInTheDocument();
-    fireEvent.click(screen.getByTestId("p06-message"));
+    fireEvent.click(await screen.findByTestId("p06-message"));
     expect(await screen.findByTestId("page-chat")).toBeInTheDocument();
     expect(await screen.findByTestId("chat-input")).toBeInTheDocument();
     expect(screen.queryByTestId("tabbar")).not.toBeInTheDocument();

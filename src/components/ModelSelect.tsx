@@ -89,6 +89,8 @@ export function ModelSelect({ value, options, onChange, testId, placeholder }: M
           }}
           onKeyDown={(e) => {
             if (e.key === "Escape") {
+              // 只关下拉，不冒泡到 Sheet 的 Esc 把整张抽屉一起关掉
+              if (open) e.stopPropagation();
               setOpen(false);
               setActiveIdx(-1);
             } else if (e.key === "ArrowDown" || e.key === "ArrowUp") {

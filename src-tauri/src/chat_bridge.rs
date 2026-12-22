@@ -20,7 +20,7 @@ use xuyu_engine::db::chat_ops::{
     list_chat_messages, list_reply_group, soft_delete_chat_message, usage_summary,
     ChatMessageRow, NewChatMessage, UsageSummary,
 };
-use xuyu_engine::db::ops::{get_friend_full, get_provider, get_setting, list_lorebook};
+use xuyu_engine::db::ops::{get_friend_full, get_provider, get_setting, list_lorebook, set_setting};
 use xuyu_engine::engine::chat_engine::{
     build_lorebook_context, stream_channel, LorebookEntryLite, SendParams,
 };
@@ -93,9 +93,11 @@ fn is_resting_now(cfg: &ScheduleCfg, schedule_json: &str, now: chrono::DateTime<
     }
     let cur = now.hour() as i32 * 60 + now.minute() as i32;
     let to_min = |s: &str, fallback: i32| -> i32 {
-        let parts: Vec<i32> = s.split(':').filter_map(|p| p.parse().ok()).collect();
+        // 坏作息值（导入的 "99999999:99" 等）钳到合法时分，与前端 presence
+        // 同口径；旧实现 parts[0]*60 直接溢出 panic（debug）/回绕（release）。
+        let parts: Vec<i32> = s.split(':').filter_map(|p| p.trim().parse().ok()).collect();
         if parts.len() >= 2 {
-            parts[0] * 60 + parts[1]
+            parts[0].clamp(0, 23) * 60 + parts[1].clamp(0, 59)
         } else {
             fallback
         }
@@ -334,6 +336,9 @@ fn memory_usage_tokens(conn: &rusqlite::Connection, friend_id: &str) -> i64 {
 /// thinkingTokens 是历史 meta 思考、发送时不进 prompt，单列仅供参考、不计 total；
 /// promptPackTokens 单列提示词包自动注入块占用，是 personaTokens 的子集（已含在内，
 /// 不重复加进 total）。
+/// 跨界收口：优先用引擎上一轮真实组装的上下文估算（take_last_context_estimate，
+/// 含系统规则/时间/世界书/情绪/引用等全部段）映射三层；take 后落库 settings，
+/// 复开占用明细读落库值不跳数；从未发送过才走下方静态估算兜底。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextUsageView {
@@ -351,6 +356,25 @@ pub struct ContextUsageView {
     pub total_tokens: i64,
     /// 上下文窗口（绑定/服务商 context_window，未知为 None）
     pub context_window: Option<i64>,
+    /// true = 上一轮真实组装估算（引擎口径）；false = 静态估算兜底
+    pub from_last_round: bool,
+}
+
+/// 引擎 ContextEstimate 分段 → 三层映射：系统侧各段（系统规则/人设/约束/时间/
+/// 名字/引用/世界书/情绪）归人设层；锚点+相关记忆归记忆层（600 上限口径）；
+/// 历史+本条+滚动摘要归历史层。返回 (人设, 记忆, 历史, 合计)。
+fn estimate_layers(get: impl Fn(&str) -> i64) -> (i64, i64, i64, i64) {
+    let persona = get("systemRulesTokens")
+        + get("personaTokens")
+        + get("personaConstraintTokens")
+        + get("timeTokens")
+        + get("userNameTokens")
+        + get("quoteTokens")
+        + get("lorebookTokens")
+        + get("emotionTokens");
+    let memory = get("anchorTokens") + get("memoryTokens");
+    let history = get("historyTokens") + get("currentTokens") + get("summaryTokens");
+    (persona, memory, history, persona + memory + history)
 }
 
 /// M9⑤：分层用量视图（聊天页上下文占用条「后端返回」数据源）。
@@ -418,6 +442,57 @@ pub fn context_usage_view(
     }
 
     let memory_tokens = memory_usage_tokens(conn, friend_id);
+
+    // 上一轮真实组装估算优先：先 take 引擎本轮记录并落库（复开读落库值，
+    // 数字不因 take 清除而跳回静态口径）；无新记录时读上次落库值。
+    let estimate_key = format!("context.last_estimate.{friend_id}");
+    let last_round = match state.engine.take_last_context_estimate(friend_id) {
+        Some(est) => {
+            if let Ok(json) = serde_json::to_string(&est) {
+                let _ = set_setting(conn, &estimate_key, &json, now_ms());
+            }
+            Some(estimate_layers(|k| match k {
+                "systemRulesTokens" => est.system_rules_tokens as i64,
+                "personaTokens" => est.persona_tokens as i64,
+                "personaConstraintTokens" => est.persona_constraint_tokens as i64,
+                "timeTokens" => est.time_tokens as i64,
+                "userNameTokens" => est.user_name_tokens as i64,
+                "quoteTokens" => est.quote_tokens as i64,
+                "lorebookTokens" => est.lorebook_tokens as i64,
+                "emotionTokens" => est.emotion_tokens as i64,
+                "anchorTokens" => est.anchor_tokens as i64,
+                "memoryTokens" => est.memory_tokens as i64,
+                "historyTokens" => est.history_tokens as i64,
+                "currentTokens" => est.current_tokens as i64,
+                "summaryTokens" => est.summary_tokens as i64,
+                _ => 0,
+            }))
+        }
+        None => get_setting(conn, &estimate_key)
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
+            .map(|v| {
+                estimate_layers(|k| {
+                    v.get(k).and_then(Value::as_i64).unwrap_or(0).max(0)
+                })
+            })
+            .filter(|(_, _, _, total)| *total > 0),
+    };
+    if let Some((persona_tokens, memory_tokens, history_tokens, total_tokens)) = last_round {
+        return Ok(ContextUsageView {
+            persona_tokens,
+            memory_tokens,
+            history_tokens,
+            // 提示词包块已含在引擎人设段内；静态包占用作子集明示，钳到人设层内。
+            prompt_pack_tokens: prompt_pack_tokens.min(persona_tokens),
+            thinking_tokens,
+            total_tokens,
+            context_window,
+            from_last_round: true,
+        });
+    }
+
     Ok(ContextUsageView {
         persona_tokens,
         memory_tokens,
@@ -427,20 +502,35 @@ pub fn context_usage_view(
         // thinking 发送时不进 prompt，不计 total（单列仅供参考）。
         total_tokens: persona_tokens + memory_tokens + history_tokens,
         context_window,
+        from_last_round: false,
     })
 }
 fn classify_error(err: &str) -> &'static str {
     let lower = err.to_lowercase();
     if lower.contains("401") || lower.contains("403") || lower.contains("auth") || lower.contains("unauthorized") {
         "auth"
-    } else if lower.contains("429") || lower.contains("rate") {
+    } else if lower.contains("insufficient") || lower.contains("quota") || lower.contains("额度") || lower.contains("余额") {
+        // 前端 describeError 已有 quota 文案，旧分类从不产出（断网/额度一律 unknown）。
+        "quota"
+    } else if lower.contains("429") || lower.contains("rate limit") || lower.contains("rate_limit") || lower.contains("too many requests") {
+        // 旧实现裸 contains("rate") 会把 "generated/separate" 等误判限流。
         "rateLimited"
-    } else if lower.contains("timeout") || lower.contains("timed out") {
+    } else if lower.contains("timeout") || lower.contains("timed out") || lower.contains("超时") {
         "timeout"
     } else if lower.contains("context") || lower.contains("too long") || lower.contains("maximum") {
         "contextTooLong"
-    } else if lower.contains("connect") || lower.contains("dns") || lower.contains("地址") || lower.contains("连接") {
+    } else if lower.contains("地址") || lower.contains("baseurl") {
         "address"
+    } else if lower.contains("connect")
+        || lower.contains("dns")
+        || lower.contains("network")
+        || lower.contains("broken pipe")
+        || lower.contains("connection reset")
+        || lower.contains("连接")
+        || lower.contains("网络")
+    {
+        // 前端已有 network 文案（网络中断，请重试），旧分类从不产出。
+        "network"
     } else {
         "unknown"
     }
@@ -575,7 +665,8 @@ fn prepare(
             .and_then(|v| v.parse::<i64>().ok())
             .unwrap_or(90)
             .clamp(10, 100);
-        let eff_window = window * compress_pct / 100;
+        // 坏 binding 的 contextWindow 可为 i64::MAX：乘法须饱和，防溢出 panic。
+        let eff_window = window.saturating_mul(compress_pct) / 100;
         let mut budget = eff_window - reserve;
         budget -= est(content) as i64;
         budget -= est(&persona.persona_prompt) as i64;
@@ -955,7 +1046,9 @@ pub fn chat_init(state: State<'_, AppState>, friend_id: String) -> Result<ChatIn
         schedule_enabled: parse_schedule_cfg(&friend.schedule).enabled,
         rest_reply: parse_schedule_cfg(&friend.schedule).rest_reply,
         pat_suffix: parse_schedule_cfg(&friend.schedule).pat_suffix,
-        bound: binding.is_some(),
+        // bound 须服务商真实存在：绑定指向已删服务商时报未绑定，走绑定引导，
+        // 不让前端以为已绑定、发送时才报「服务商已删除」。
+        bound: binding.is_some() && provider.is_some(),
         model,
         context_window,
         prompt_pack_tokens,
@@ -1065,6 +1158,11 @@ pub fn chat_send(
         release_slot(state.inner(), &friend_id);
         return Err("消息内容为空".to_string());
     }
+    // 后端兜底上限（前端单条 2000 字）：防异常调用把 MB 级正文写库/进 prompt。
+    if content.chars().count() > 10_000 {
+        release_slot(state.inner(), &friend_id);
+        return Err("单条消息过长（上限 10000 字）".to_string());
+    }
 
     let prepared = match prepare(
         state.inner(),
@@ -1118,20 +1216,15 @@ pub fn chat_retry(
     // 先取组内最早的失败回复时间，据此找它对应的用户消息，再清理组。
     // M5 修复轮 P0-3：list_chat_messages 返回按时间倒序（新→旧），直接取第一条 user
     // 即「该回复之前最近的用户消息」；旧实现 .rev() 后取到窗口最旧的 user。
-    let (user_message_id, content, quote, quote_id, quote_author) = {
+    // D 组边界审计：占位后所有失败路径必须释放槽位——旧实现下方三处 `?`
+    // 直接返回，幽灵占位让该朋友此后永远发不出消息（直到重启）。整段收进
+    // 闭包统一处理 Err，杜绝漏放。
+    let retry_target = (|| -> Result<_, String> {
         let db = crate::state::lock_recover(&state.db);
         let conn = db.conn();
-        let group = match list_reply_group(conn, &friend_id, &reply_group_id) {
-            Ok(g) => g,
-            Err(e) => {
-                drop(db);
-                release_slot(state.inner(), &friend_id);
-                return Err(e.to_string());
-            }
-        };
+        let group = list_reply_group(conn, &friend_id, &reply_group_id)
+            .map_err(|e| e.to_string())?;
         if group.is_empty() {
-            drop(db);
-            release_slot(state.inner(), &friend_id);
             return Err("回复已不存在".to_string());
         }
         let first_ts = group[0].created_at;
@@ -1159,7 +1252,14 @@ pub fn chat_retry(
             .as_ref()
             .and_then(|v| v.get("quoteRole").and_then(|q| q.as_str()).map(|s| s.to_string()));
         delete_reply_group(conn, &friend_id, &reply_group_id).map_err(|e| e.to_string())?;
-        (user.id, user.content, quote, quote_id, quote_author)
+        Ok((user.id, user.content, quote, quote_id, quote_author))
+    })();
+    let (user_message_id, content, quote, quote_id, quote_author) = match retry_target {
+        Ok(v) => v,
+        Err(e) => {
+            release_slot(state.inner(), &friend_id);
+            return Err(e);
+        }
     };
 
     let mut prepared = match prepare(
@@ -1484,7 +1584,20 @@ fn start_generation(
 
         // M2 审计⑥：LLM 摘要调用记账行（role='system' + meta.kind=summary，不进聊天列表、
         // 只进用量汇总；messages 表 role CHECK 只允许 user/assistant/system）。
-        if summary_called {
+        // 朋友在收尾期间被删时不写记账行防复活（与 write_reply_rows 复检同口径）。
+        let friend_alive = {
+            let db_guard = crate::state::lock_recover(&db);
+            db_guard
+                .conn()
+                .query_row(
+                    "SELECT count(*) FROM friends WHERE id = ?1 AND deleted_at IS NULL",
+                    [&friend2],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(0)
+                > 0
+        };
+        if summary_called && friend_alive {
             let sid = new_id();
             let (u_in, u_out, u_total, u_src) = match &summary_usage {
                 Some(u) => (
@@ -1558,6 +1671,19 @@ fn write_reply_rows(
     // 整组同事务：中途失败整体回滚，不留半组气泡。
     if let Err(e) = conn.execute("BEGIN IMMEDIATE", []) {
         return (Vec::new(), Some(e.to_string()));
+    }
+    // D 组并发审计：外层 stale 检查与此处落库之间朋友可能刚被删除，
+    // 事务内复检，防回复写回已删朋友（复活消息/会话摘要）。
+    let friend_alive: i64 = conn
+        .query_row(
+            "SELECT count(*) FROM friends WHERE id = ?1 AND deleted_at IS NULL",
+            [friend_id],
+            |r| r.get(0),
+        )
+        .unwrap_or(0);
+    if friend_alive == 0 {
+        let _ = conn.execute("ROLLBACK", []);
+        return (Vec::new(), Some("朋友已删除，回复未落库".to_string()));
     }
     let now = now_ms();
     let mut written = Vec::new();
@@ -2552,3 +2678,26 @@ mod tests {
         assert!(s.persona_prompt.contains("示例对话") && s.persona_prompt.contains("好呀"));
     }
 
+
+    /// D 组边界审计：断网/额度错误分类产出前端已有文案类别；rate 子串不误判。
+    #[test]
+    fn classify_error_network_quota_and_no_rate_substring_false_positive() {
+        assert_eq!(classify_error("API 调用失败: error sending request: dns error"), "network");
+        assert_eq!(classify_error("connection reset by peer"), "network");
+        assert_eq!(classify_error("insufficient_quota: 额度不足"), "quota");
+        assert_eq!(classify_error("429 rate limit exceeded"), "rateLimited");
+        assert_eq!(classify_error("generated separate content"), "unknown");
+        assert_eq!(classify_error("request timed out"), "timeout");
+    }
+
+    /// D 组边界审计：坏作息值不溢出 panic，钳制后判定稳定。
+    #[test]
+    fn resting_now_clamps_corrupt_schedule() {
+        let cfg = ScheduleCfg { enabled: true, rest_reply: "normal".into(), pat_suffix: String::new() };
+        let now = chrono::Local::now();
+        // 99999999:99 钳为 23:59，-5:-9 钳为 00:00：清醒段 23:59→00:00 跨夜，
+        // 任意时刻判定不 panic 即可（结果随当前时间，不作具体断言）。
+        let _ = is_resting_now(&cfg, r#"{"start":"99999999:99","end":"-5:-9"}"#, now);
+        let _ = is_resting_now(&cfg, "坏 JSON", now);
+        let _ = is_resting_now(&cfg, "{}", now);
+    }

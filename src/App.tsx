@@ -4,7 +4,7 @@ import { useKeyboardWatcher } from "./hooks/useKeyboardWatcher";
 import { api, backupApi } from "./lib/api";
 import { HOME_PATH, TABS, navigate, useNav } from "./lib/router";
 import { applyCustomCss, applyTheme, loadTheme, saveTheme } from "./lib/theme";
-import { onboardingDone } from "./pages/OnboardingPage";
+import { onboardingDone } from "./lib/onboarding";
 import { SecondaryPage } from "./pages/SecondaryPage";
 import { TAB_CONTENT } from "./pages/TabPages";
 

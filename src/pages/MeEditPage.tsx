@@ -7,7 +7,7 @@ import { PageHeader } from "../components/ShellParts";
 import { api, socialApi, type MeProfile } from "../lib/api";
 import { ImageCropper } from "../components/ImageCropper";
 import { forceLeave, goBack, setLeaveGuard, type LeaveIntent } from "../lib/router";
-import { Avatar } from "./TabPages";
+import { Avatar } from "../components/Avatar";
 
 /**
  * P04 编辑资料（J5A：独立二级页，昵称/头像/签名，本地保存零 Token）。
@@ -216,7 +216,7 @@ export function MeEditPage(): ReactElement {
 
       {confirmLeave ? (
         // 审计⑫：未保存返回三选一（保存并退出 / 不保存退出 / 继续编辑）
-        <Sheet onClose={() => setConfirmLeave(null)} testId="me-edit-leave-dialog" closeOnMask={false} title={<>有未保存的修改</>}>
+        <Sheet onClose={() => setConfirmLeave(null)} testId="me-edit-leave-dialog" closeOnMask={false} closeDisabled={saving} title={<>有未保存的修改</>}>
             <p className="hint-line">离开前要保存资料的修改吗？</p>
             <div className="leave-actions">
               <button
@@ -253,6 +253,7 @@ export function MeEditPage(): ReactElement {
               <button
                 type="button"
                 className="ghost-button"
+                disabled={saving}
                 data-testid="me-edit-leave-stay"
                 onClick={() => setConfirmLeave(null)}
               >

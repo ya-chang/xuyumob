@@ -269,7 +269,9 @@ function PluginDetailSheet({
 
   const applyScope = (next: string) => {
     setScope(next);
-    setPluginScopeOverride(plugin.id, next);
+    // 未选朋友时不落 friend:（空）——那会让入口在所有朋友处消失且关抽屉不回滚；
+    // 与插件中心详情同口径，选了朋友再落。
+    if (next !== "friend:") setPluginScopeOverride(plugin.id, next);
     setNote(
       next === "global"
         ? "启用范围：全局，各入口立即出现"
@@ -410,6 +412,7 @@ function PluginDetailSheet({
           <button
             type="button"
             className="danger-button"
+            disabled={busy}
             data-testid="plugin-detail-uninstall"
             onClick={() => setConfirmUninstall(true)}
           >

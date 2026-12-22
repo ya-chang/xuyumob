@@ -166,7 +166,7 @@ pub fn list_chat_messages(
     let mut stmt = conn.prepare(&format!(
         "SELECT {CHAT_COLS} FROM messages
          WHERE friend_id = ?1 AND deleted_at IS NULL
-           AND meta NOT LIKE '%\"kind\":\"summary\"%'
+           AND (meta IS NULL OR meta NOT LIKE '%\"kind\":\"summary\"%')
            AND (?2 IS NULL OR created_at < ?2
                 OR (created_at = ?2 AND ?3 IS NOT NULL AND rowid < ?3))
          ORDER BY created_at DESC, rowid DESC

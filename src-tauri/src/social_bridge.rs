@@ -4,7 +4,7 @@
 
 use base64::{engine::general_purpose::STANDARD as B64, Engine as _};
 use std::path::PathBuf;
-use tauri::State;
+use tauri::{AppHandle, State, Wry};
 use xuyu_engine::db::social_ops::{self, MomentRow, NewMoment};
 use xuyu_engine::time::{new_id, now_ms};
 
@@ -319,7 +319,7 @@ pub fn moment_delete(state: State<'_, AppState>, id: String) -> Result<bool, Str
 /// P14 清空全部数据（危险区）：删库内业务数据 + 动态图片文件 + 密钥库 Key。
 /// 保留 schema；应用回到首次使用状态（示例朋友由 init 逻辑重新预置）。
 #[tauri::command]
-pub async fn data_wipe_all(state: State<'_, AppState>) -> Result<(), String> {
+pub async fn data_wipe_all(app: AppHandle<Wry>, state: State<'_, AppState>) -> Result<(), String> {
     // 先递增纪元、停在途生成并等引擎管线停下，防清空后被旧回复写回。
     state
         .data_epoch
@@ -373,6 +373,9 @@ pub async fn data_wipe_all(state: State<'_, AppState>) -> Result<(), String> {
         }
     }
     state.engine.invalidate_all();
+    // settings 已清空：同步重置应用锁/通知 Kotlin prefs（专用重置路径，
+    // 见 app_bridge::reset_lock_and_notify_prefs），防镜像与库不一致。
+    failures.extend(crate::app_bridge::reset_lock_and_notify_prefs(&app));
     if failures.is_empty() {
         Ok(())
     } else {

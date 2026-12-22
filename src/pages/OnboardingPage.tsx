@@ -5,16 +5,10 @@
 import type { ReactElement } from "react";
 import { PageHeader } from "../components/ShellParts";
 import { goBack, navigate } from "../lib/router";
+import { ONBOARDING_FLAG as FLAG } from "../lib/onboarding";
 
-const FLAG = "xuyu.onboarding.done";
+export { onboardingDone } from "../lib/onboarding";
 
-export const onboardingDone = (): boolean => {
-  try {
-    return localStorage.getItem(FLAG) === "1";
-  } catch {
-    return true; // 存储不可用时不重复打扰
-  }
-};
 
 const STEPS: Array<{ title: string; line: string }> = [
   {

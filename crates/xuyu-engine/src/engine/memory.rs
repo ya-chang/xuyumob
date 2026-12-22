@@ -1340,6 +1340,70 @@ fn local_recall_heuristic(message: &str) -> bool {
     has_question && message.chars().count() >= 12
 }
 
+/// 分层预算分配：groups 按保留优先级从高到低排列，依次占用 TOKEN_BUDGET
+/// （600 Token 注入硬上限）。即裁剪顺序与优先级相反——排在后面的组先被裁：
+/// 临时状态最先裁，其次活跃上下文，核心锚点最后裁（锚点组排第一位）。
+/// 每组参数：(条目, 单条字符上限 0=不截断, 超预算时是否允许把首个放不下的
+/// 条目截短到剩余预算)。组内顺序即保留顺序，首个放不下（且不可截短）即停。
+fn fit_groups(groups: Vec<(Vec<String>, usize, bool)>) -> Vec<Vec<String>> {
+    let mut used: usize = 0;
+    let mut out: Vec<Vec<String>> = Vec::with_capacity(groups.len());
+    for (items, char_cap, allow_partial) in groups {
+        let mut kept: Vec<String> = Vec::new();
+        for line in items {
+            let truncated = if char_cap > 0 {
+                truncate_smart(&line, char_cap)
+            } else {
+                line
+            };
+            let cost = est_tokens(&truncated);
+            if used + cost <= TOKEN_BUDGET {
+                used += cost;
+                kept.push(truncated);
+                continue;
+            }
+            // 超预算：允许截短的组把该条截到剩余预算（中文 1 字 1 token），
+            // 剩余不足 2 字则舍弃该条与本组后续条目。
+            let remain = TOKEN_BUDGET - used;
+            if allow_partial && remain >= 2 {
+                let shortened: String = truncated.chars().take(remain).collect();
+                used = TOKEN_BUDGET;
+                kept.push(shortened);
+            }
+            break;
+        }
+        out.push(kept);
+    }
+    out
+}
+
+/// 三层记忆分层裁剪（600 Token 注入上限内）：保留优先级
+/// 核心锚点 > 活跃上下文 > 摘要 > 临时状态 > 最近对话，
+/// 即裁剪顺序：临时先裁、活跃其次、锚点最后裁。
+/// 返回 (锚点, 相关记忆[活跃在前+临时在后], 摘要, 最近对话)。
+pub fn fit_budget_layered(
+    anchors: Vec<String>,
+    active: Vec<String>,
+    ephemeral: Vec<String>,
+    summaries: Vec<String>,
+    recent: Vec<String>,
+) -> (Vec<String>, Vec<String>, Vec<String>, Vec<String>) {
+    let mut groups = fit_groups(vec![
+        (anchors, RELEVANT_CHAR_CAP, true),
+        (active, RELEVANT_CHAR_CAP, true),
+        (summaries, SUMMARY_CHAR_CAP, false),
+        (ephemeral, RELEVANT_CHAR_CAP, false),
+        (recent, 0, false),
+    ])
+    .into_iter();
+    let anchors = groups.next().unwrap_or_default();
+    let mut relevant = groups.next().unwrap_or_default();
+    let summaries = groups.next().unwrap_or_default();
+    relevant.extend(groups.next().unwrap_or_default());
+    let recent = groups.next().unwrap_or_default();
+    (anchors, relevant, summaries, recent)
+}
+
 /// 检索命中条目按优先级保留（单条内容按 RELEVANT_CHAR_CAP 截断），但整体受
 /// TOKEN_BUDGET 硬上限约束（M2 审计⑤：「永不裁」不得突破预算）——命中超预算时
 /// 先截短最后一条到剩余预算，仍放不下则舍弃其后条目；摘要与最近对话随后按剩余预算逐条淘汰。
@@ -1348,48 +1412,17 @@ pub fn fit_budget(
     summaries: Vec<String>,
     recent: Vec<String>,
 ) -> (Vec<String>, Vec<String>, Vec<String>) {
-    let mut kept_relevant: Vec<String> = Vec::new();
-    let mut used: usize = 0;
-    for line in relevant {
-        let truncated = truncate_smart(&line, RELEVANT_CHAR_CAP);
-        let cost = est_tokens(&truncated);
-        if used + cost <= TOKEN_BUDGET {
-            used += cost;
-            kept_relevant.push(truncated);
-            continue;
-        }
-        // 超预算：把该条截短到剩余预算可容纳的字符数（中文 1 字 1 token），
-        // 剩余不足 1 字则舍弃该条与后续命中。
-        let remain = TOKEN_BUDGET - used;
-        if remain >= 2 {
-            let shortened: String = truncated.chars().take(remain).collect();
-            used = TOKEN_BUDGET;
-            kept_relevant.push(shortened);
-        }
-        break;
-    }
-    let mut kept_summaries = Vec::new();
-    for line in summaries {
-        let truncated = truncate_smart(&line, SUMMARY_CHAR_CAP);
-        let cost = est_tokens(&truncated);
-        if used + cost <= TOKEN_BUDGET {
-            kept_summaries.push(truncated);
-            used += cost;
-        } else {
-            break;
-        }
-    }
-    let mut kept_recent = Vec::new();
-    for line in recent {
-        let cost = est_tokens(&line);
-        if used + cost <= TOKEN_BUDGET {
-            kept_recent.push(line);
-            used += cost;
-        } else {
-            break;
-        }
-    }
-    (kept_relevant, kept_summaries, kept_recent)
+    let mut groups = fit_groups(vec![
+        (relevant, RELEVANT_CHAR_CAP, true),
+        (summaries, SUMMARY_CHAR_CAP, false),
+        (recent, 0, false),
+    ])
+    .into_iter();
+    (
+        groups.next().unwrap_or_default(),
+        groups.next().unwrap_or_default(),
+        groups.next().unwrap_or_default(),
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -1515,19 +1548,60 @@ impl Memory {
                 (Vec::new(), None)
             };
             // M5 修复轮 P1-35：召回去重——同一命中/摘要重复注入浪费预算且干扰回答。
+            // 去重顺序即保留优先级：锚点先占位，命中/摘要与锚点同文时不再重复注入。
             let mut seen_text: std::collections::HashSet<String> = std::collections::HashSet::new();
-            let relevant: Vec<String> = hits
+
+            // 核心锚点强制注入：旧实现锚点（mem tau=0）只作为普通检索候选，
+            // 本轮不触发召回或关键词不命中时永不进 prompt，「核心锚点」名存实亡。
+            // 现每轮无条件取全部锚点（mem 与已晋升 core 的 sum），按重要度排序，
+            // 在 600 Token 上限内最后裁（fit_budget_layered 第一优先级）。
+            let mut anchor_entries: Vec<&Entry> = session
+                .mem
                 .iter()
-                .map(|hit| {
-                    let tag = if hit.kind == "raw" { "原文" } else { "压缩" };
-                    format!("[{}·活跃{}] {}", tag, hit.k, hit.content)
-                })
+                .chain(session.sum.iter())
+                .filter(|e| e.tau == TAU_CORE && !e.c.trim().is_empty())
+                .collect();
+            anchor_entries.sort_by(|a, b| {
+                (b.imp, b.k, b.ts).cmp(&(a.imp, a.k, a.ts))
+            });
+            let anchors: Vec<String> = anchor_entries
+                .into_iter()
+                .map(|e| e.c.clone())
                 .filter(|s| seen_text.insert(s.clone()))
                 .collect();
+
+            // 检索命中按层拆分：core 命中已由锚点覆盖（同文去重），
+            // 活跃（tau=1，含 raw 原文）与临时（tau=2）分开进分层裁剪，
+            // 临时先裁、活跃后裁。
+            let mut active: Vec<String> = Vec::new();
+            let mut ephemeral: Vec<String> = Vec::new();
+            for hit in &hits {
+                if seen_text.contains(&hit.content) {
+                    continue;
+                }
+                let tag = if hit.kind == "raw" { "原文" } else { "压缩" };
+                let layer_tag = match hit.tau {
+                    TAU_CORE => "核心",
+                    TAU_EPHEMERAL => "临时",
+                    _ => "活跃",
+                };
+                let line = format!("[{}·{}{}] {}", tag, layer_tag, hit.k, hit.content);
+                if !seen_text.insert(line.clone()) {
+                    continue;
+                }
+                // 原文内容也登记，防止摘要同文重复注入。
+                seen_text.insert(hit.content.clone());
+                if hit.tau == TAU_EPHEMERAL {
+                    ephemeral.push(line);
+                } else {
+                    active.push(line);
+                }
+            }
 
             let mut ranked: Vec<(f64, String)> = session
                 .sum
                 .iter()
+                .filter(|entry| entry.tau != TAU_CORE)
                 .map(|entry| {
                     (
                         entry.imp as f64 + entry.k as f64 * 0.05,
@@ -1550,8 +1624,10 @@ impl Memory {
                 .map(|message| format!("{}: {}", message.r, message.c))
                 .collect();
 
-            let (relevant, summaries, recent) = fit_budget(relevant, summaries, recent);
+            let (anchors, relevant, summaries, recent) =
+                fit_budget_layered(anchors, active, ephemeral, summaries, recent);
             MemoryContext {
+                core_anchors: anchors,
                 relevant_memories: relevant,
                 summaries,
                 recent_messages: recent,
@@ -1744,6 +1820,74 @@ mod tests {
             .map(|line| est_tokens(line))
             .sum();
         assert!(total <= TOKEN_BUDGET, "注入总量 {total} 突破 600 硬上限");
+    }
+
+    #[test]
+    fn layered_budget_trims_ephemeral_then_active_anchor_last() {
+        // 锚点 100 + 活跃 10×100 + 临时 10×100：600 上限内锚点全留，
+        // 活跃留到预算耗尽，临时全裁（裁剪顺序：临时→活跃→锚点最后）。
+        let anchors = vec!["锚".repeat(100)];
+        let active: Vec<String> = (0..10).map(|_| "活".repeat(100)).collect();
+        let ephemeral: Vec<String> = (0..10).map(|_| "临".repeat(100)).collect();
+        let (kept_anchors, kept_relevant, kept_summaries, kept_recent) =
+            fit_budget_layered(anchors, active, ephemeral, vec![], vec![]);
+        assert_eq!(kept_anchors.len(), 1, "锚点必须最后裁、全量保留");
+        assert_eq!(kept_anchors[0].chars().count(), 100);
+        assert!(
+            kept_relevant.iter().all(|l| l.starts_with('活')),
+            "临时条目应先于活跃被裁光: {:?}",
+            kept_relevant.iter().map(|l| l.chars().next()).collect::<Vec<_>>()
+        );
+        assert!(kept_summaries.is_empty() && kept_recent.is_empty());
+        let total: usize = kept_anchors
+            .iter()
+            .chain(kept_relevant.iter())
+            .map(|l| est_tokens(l))
+            .sum();
+        assert!(total <= TOKEN_BUDGET, "总量 {total} 突破 600 上限");
+        assert!(total > TOKEN_BUDGET - 100, "预算应被活跃条目填满而非浪费: {total}");
+    }
+
+    #[test]
+    fn layered_budget_anchors_alone_over_budget_truncated_within_cap() {
+        // 锚点自身超 600：按顺序保留、末条截短，总量仍 ≤600（强制注入≠突破上限）。
+        let anchors: Vec<String> = (0..10)
+            .map(|i| format!("锚点{i}").chars().chain("锚".repeat(118).chars()).collect())
+            .collect();
+        let (kept, relevant, _, _) =
+            fit_budget_layered(anchors, vec!["活跃条目".to_string()], vec![], vec![], vec![]);
+        let total: usize = kept.iter().map(|l| est_tokens(l)).sum();
+        assert!(total <= TOKEN_BUDGET, "锚点总量 {total} 突破 600");
+        assert!(kept.len() >= 5, "锚点应尽量多留: {}", kept.len());
+        assert!(relevant.is_empty(), "锚点占满预算时活跃全裁");
+    }
+
+    #[test]
+    fn core_anchor_force_injected_without_recall_trigger() {
+        // 无召回触发词的普通消息：旧实现锚点永不注入，现必须强制注入。
+        let memory = mem();
+        memory.set_character("anchor-friend");
+        memory.mutate_session("anchor-friend", |session| {
+            let mut anchor = Entry::new_memory("anchor", "用户生日是三月五日", 10, 0);
+            anchor.tau = TAU_CORE;
+            session.mem.push(anchor);
+            let mut ephemeral = Entry::new_memory("state", "用户今天有点累", 5, 0);
+            ephemeral.tau = TAU_EPHEMERAL;
+            session.mem.push(ephemeral);
+        });
+        let ctx = memory.get_context("今天天气不错呀");
+        assert_eq!(
+            ctx.core_anchors,
+            vec!["用户生日是三月五日".to_string()],
+            "锚点必须每轮强制注入（不依赖召回触发/关键词命中）"
+        );
+        // 锚点不得同时出现在相关记忆/摘要里重复注入。
+        assert!(
+            !ctx.relevant_memories.iter().any(|l| l.contains("三月五日")),
+            "锚点重复注入: {:?}",
+            ctx.relevant_memories
+        );
+        assert!(!ctx.summaries.iter().any(|l| l.contains("三月五日")));
     }
 
     #[test]

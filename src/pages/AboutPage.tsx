@@ -75,6 +75,7 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
   const [installMsg, setInstallMsg] = useState("");
   const [installing, setInstalling] = useState(false);
   const [diagError, setDiagError] = useState("");
+  const [diagLoading, setDiagLoading] = useState(false);
   const [infoSheet, setInfoSheet] = useState<"privacy" | "license" | null>(null);
 
   // M4-C：检查更新走 Rust 清单链路（HTTPS 白名单 + 版本码比较）
@@ -276,9 +277,14 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
             data-testid="p15-copy-diag"
             onClick={() => {
               setDiagError("");
+              setDiagLoading(true);
               void logTail()
                 .then((t) => setDiagLog(t))
-                .catch(() => setDiagLog(""));
+                .catch(() => {
+                  setDiagLog("");
+                  setDiagError("日志读取失败，预览不含最近日志");
+                })
+                .finally(() => setDiagLoading(false));
               setDiagOpen(true);
             }}
           >
@@ -316,7 +322,7 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
             <p className="placeholder-note">以下内容将复制到剪贴板（不含聊天/人设/Key）：</p>
             {diagError ? <p className="form-error" role="alert">{diagError}</p> : null}
             <pre className="diag-preview" data-testid="p15-diag-preview">
-              {buildDiagnostic(info, diagLog)}
+              {diagLoading ? "正在读取最近日志…" : buildDiagnostic(info, diagLog)}
             </pre>
             <div className="form-actions">
               <button type="button" className="ghost-button" onClick={() => setDiagOpen(false)}>
@@ -326,6 +332,7 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
                 type="button"
                 className="primary-button"
                 data-testid="p15-diag-confirm"
+                disabled={diagLoading}
                 onClick={async () => {
                   try {
                     await navigator.clipboard.writeText(buildDiagnostic(info, diagLog));

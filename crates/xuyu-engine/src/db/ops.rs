@@ -157,8 +157,14 @@ pub fn parse_model_binding(raw: Option<&str>) -> Option<ModelBinding> {
     if s.is_empty() {
         return None;
     }
+    // "null"/"[]"/"123" 等 JSON 字面量不是裸 provider id，不得误报已绑定。
+    if s == "null" || s.starts_with('[') {
+        return None;
+    }
     if s.starts_with('{') {
-        return serde_json::from_str::<ModelBinding>(s).ok();
+        return serde_json::from_str::<ModelBinding>(s)
+            .ok()
+            .filter(|b| !b.provider_id.trim().is_empty());
     }
     Some(ModelBinding {
         provider_id: s.to_string(),
@@ -862,10 +868,11 @@ fn purge_friend_inner(conn: &Connection, friend_id: &str, now: i64) -> Result<us
     )?;
     // per-friend settings 残留：记忆注入开关/计数、插件范围指向已删朋友。
     total += conn.execute(
-        "DELETE FROM settings WHERE key IN (?1, ?2)",
+        "DELETE FROM settings WHERE key IN (?1, ?2, ?3)",
         params![
             format!("memory.inject.{friend_id}"),
-            format!("memory.last_inject_tokens.{friend_id}")
+            format!("memory.last_inject_tokens.{friend_id}"),
+            format!("context.last_estimate.{friend_id}")
         ],
     )?;
     total += conn.execute(
