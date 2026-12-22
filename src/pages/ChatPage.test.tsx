@@ -661,7 +661,7 @@ describe("附件气泡专用渲染（voice/image/file/location）", () => {
     render(<ChatPage parentTab="messages" friendId="f1" />);
     const voice = await screen.findByTestId("voice-v1");
     expect(voice.className).toContain("msg-bubble--voice");
-    expect(voice.textContent).toContain("6″");
+    expect(voice.textContent).toContain("0:06");
     expect(screen.getByTestId("image-i1").querySelector("img")).toBeTruthy();
     expect(screen.getByTestId("file-f1x").textContent).toContain("报告.pdf");
     expect(screen.getByTestId("file-f1x").textContent).toContain("200 KB");

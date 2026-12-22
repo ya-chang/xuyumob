@@ -51,11 +51,11 @@ const SAFETY = [
   "卸载与备份：卸载删除入口、样式层与插件命名空间数据；备份默认不含插件数据与任何密钥。",
 ];
 
-export function TokenspecPage(): ReactElement {
+export function TokenspecPage({ parentTab }: { parentTab?: "messages" | "contacts" | "moments" | "me" } = {}): ReactElement {
   const [demoLayer, setDemoLayer] = useState<"lock" | "viewer" | null>(null);
   return (
     <section className="secondary-page" data-testid="page-tokenspec" aria-label="设计规格">
-      <PageHeader title="设计规格" onBack={() => goBack("me")} testId="tokenspec-header" />
+      <PageHeader title="设计规格" onBack={() => goBack(parentTab ?? "me")} testId="tokenspec-header" />
       <div className="page-scroll" data-testid="tokenspec-scroll">
         <p className="placeholder-note">
           原版主题 · 极简白底、克制蓝灰强调；触控目标 ≥44px，360/390/412 三档无横滚。
@@ -121,7 +121,7 @@ export function TokenspecPage(): ReactElement {
           </p>
         </FoldSection>
 
-        <FoldSection title="插件扩展挂点（12 slot）" testId="tokenspec-fold-slots">
+        <FoldSection title={`插件扩展挂点（${PLUGIN_SLOT_IDS.length} slot）`} testId="tokenspec-fold-slots">
           <div className="card">
             {PLUGIN_SLOT_IDS.map((s) => (
               <div className="spec-row" key={s}>
@@ -155,6 +155,7 @@ export function TokenspecPage(): ReactElement {
             <li>空状态：还没有内容时说清下一步做什么，并给一个可点的入口（如「新建第一位朋友」）。</li>
             <li>加载状态：骨架屏占位，不跳版。</li>
             <li>错误状态：说清失败原因、已输入内容保留、给重试入口（如局域网 Ollama 无响应）。</li>
+            <li>Toast 轻提示：2.2 秒自动消失，不打断操作。</li>
             <li>抽屉形态标注：菜单/表单类走统一底部 Sheet；附件/表情面板与设置分组为内联展开形态（一屏原则保留），与抽屉互斥、关闭即不可见。</li>
           </ul>
         </FoldSection>

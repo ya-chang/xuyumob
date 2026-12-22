@@ -75,6 +75,7 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
   const [installMsg, setInstallMsg] = useState("");
   const [installing, setInstalling] = useState(false);
   const [diagError, setDiagError] = useState("");
+  const [infoSheet, setInfoSheet] = useState<"privacy" | "license" | null>(null);
 
   // M4-C：检查更新走 Rust 清单链路（HTTPS 白名单 + 版本码比较）
   const checkUpdate = async () => {
@@ -138,33 +139,9 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
           <div className="about-hero__logo">絮</div>
           <div className="about-hero__name">絮语 Xuyu</div>
           <div className="about-hero__version" data-testid="p15-version">
-            {info?.version ?? __APP_VERSION__}（{info?.versionCode ?? "…"}）· 构建 {__BUILD_DATE__} · 数据格式 v{info?.dataFormatVersion ?? "?"}
+            版本 {info?.version ?? __APP_VERSION__} · 数据只在本机
+            <br />构建 {info?.versionCode ?? "…"} · {__BUILD_DATE__} · 数据格式 v{info?.dataFormatVersion ?? "?"}
           </div>
-        </div>
-
-        <div className="entry-list">
-          <a className="provider-row" href="https://xuyu.lxi.be" target="_blank" rel="noopener noreferrer" data-testid="p15-site">
-            <Icon name="globe" size={20} />
-            <span className="provider-row__text">
-              <span className="provider-row__name">官网</span>
-              <span className="provider-row__meta">xuyu.lxi.be（新窗口打开）</span>
-            </span>
-            <Icon name="chevron-right" size={18} className="entry-row__chevron" />
-          </a>
-          <a
-            className="provider-row"
-            href="https://github.com/ya-chang/xuyumob/issues"
-            target="_blank"
-            rel="noopener noreferrer"
-            data-testid="p15-issues"
-          >
-            <Icon name="message-square" size={20} />
-            <span className="provider-row__text">
-              <span className="provider-row__name">反馈问题</span>
-              <span className="provider-row__meta">GitHub Issues（新窗口打开）</span>
-            </span>
-            <Icon name="chevron-right" size={18} className="entry-row__chevron" />
-          </a>
         </div>
 
         <h3 className="section-title">更新</h3>
@@ -243,18 +220,44 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
           ) : null}
         </div>
 
-        <h3 className="section-title" data-testid="p15-fold-privacy">隐私说明</h3>
-          <p className="field-note" data-testid="p15-privacy">
-            朋友、聊天记录、记忆与动态只保存在本机。没有账号，没有云同步。聊天时只有对话内容发往你自己绑定的模型服务商；
-            API 密钥存本机安全区，永不进入备份包。检查更新需手动触发，不自动联网。
-          </p>
-        <h3 className="section-title" data-testid="p15-fold-license">开源许可</h3>
-          <ul className="perm-list" data-testid="p15-license">
-            <li>絮语移动端 · MIT</li>
-            <li>Tauri · MIT / Apache-2.0</li>
-            <li>SQLite · Public Domain</li>
-          </ul>
-          <p className="field-note">完整许可文本见各开源项目仓库。</p>
+        <div className="entry-list">
+          <a className="provider-row" href="https://xuyu.lxi.be" target="_blank" rel="noopener noreferrer" data-testid="p15-site">
+            <Icon name="globe" size={20} />
+            <span className="provider-row__text">
+              <span className="provider-row__name">官网与更新日志</span>
+              <span className="provider-row__meta">xuyu.lxi.be（新窗口打开）</span>
+            </span>
+            <Icon name="chevron-right" size={18} className="entry-row__chevron" />
+          </a>
+          <a
+            className="provider-row"
+            href="https://github.com/ya-chang/xuyumob/issues"
+            target="_blank"
+            rel="noopener noreferrer"
+            data-testid="p15-issues"
+          >
+            <Icon name="message-square" size={20} />
+            <span className="provider-row__text">
+              <span className="provider-row__name">反馈问题</span>
+              <span className="provider-row__meta">GitHub Issues（新窗口打开）</span>
+            </span>
+            <Icon name="chevron-right" size={18} className="entry-row__chevron" />
+          </a>
+        </div>
+
+        <p className="placeholder-note">只手动检查，不自动联网；更新包来自官网。</p>
+        <div className="entry-list">
+          <button type="button" className="provider-row" data-testid="p15-privacy-entry" onClick={() => setInfoSheet("privacy")}>
+            <Icon name="shield" size={20} />
+            <span className="provider-row__text"><span className="provider-row__name">隐私说明</span></span>
+            <Icon name="chevron-right" size={18} className="entry-row__chevron" />
+          </button>
+          <button type="button" className="provider-row" data-testid="p15-license-entry" onClick={() => setInfoSheet("license")}>
+            <Icon name="info" size={20} />
+            <span className="provider-row__text"><span className="provider-row__name">开源许可</span></span>
+            <Icon name="chevron-right" size={18} className="entry-row__chevron" />
+          </button>
+        </div>
 
         <h3 className="section-title">运行日志</h3>
         <div className="detail-actions">
@@ -289,6 +292,24 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
         </div>
       </div>
 
+      {infoSheet === "privacy" ? (
+        <Sheet onClose={() => setInfoSheet(null)} testId="p15-privacy-sheet" title={<>隐私说明</>}>
+          <p className="field-note" data-testid="p15-privacy">
+            朋友、聊天记录、记忆与动态只保存在本机。没有账号，没有云同步。聊天时只有对话内容发往你自己绑定的模型服务商；
+            API 密钥存本机安全区，永不进入备份包。检查更新需手动触发，不自动联网。
+          </p>
+        </Sheet>
+      ) : null}
+      {infoSheet === "license" ? (
+        <Sheet onClose={() => setInfoSheet(null)} testId="p15-license-sheet" title={<>开源许可</>}>
+          <ul className="perm-list" data-testid="p15-license">
+            <li>絮语移动端 · MIT</li>
+            <li>Tauri · MIT / Apache-2.0</li>
+            <li>SQLite · Public Domain</li>
+          </ul>
+          <p className="field-note">完整许可文本见各开源项目仓库。</p>
+        </Sheet>
+      ) : null}
       {/* M4 审计②：诊断信息复制前先弹预览，明示全部内容再复制 */}
       {diagOpen ? (
         <Sheet onClose={() => setDiagOpen(false)} testId="p15-diag-dialog" title={<>诊断信息预览</>}>

@@ -49,8 +49,8 @@ type LoadState = "loading" | "ready" | "error";
 const PERSONA_FIELD_LABELS: Record<keyof PersonaInput["fields"], string> = {
   personality: "性格",
   background: "背景",
-  speaking: "说话风格",
-  relation: "关系",
+  speaking: "说话方式",
+  relation: "关系定位",
   bottomLine: "底线",
 };
 
@@ -103,6 +103,8 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
   const [patOpen, setPatOpen] = useState(false);
   const [patDraft, setPatDraft] = useState("");
   const [patSaving, setPatSaving] = useState(false);
+  // 定版 sheet-pat 含「拍自己时」：与编辑资料同源 settings me.pat_suffix
+  const [selfPatDraft, setSelfPatDraft] = useState("");
   // 批次C：记忆抽屉分层明细（memory_stats / memory_entries 真数据）
   const [memStats, setMemStats] = useState<MemoryLayerStatsView | null>(null);
   const [memEntries, setMemEntries] = useState<MemoryEntryView[] | null>(null);
@@ -290,6 +292,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
       try {
         localStorage.setItem(`xuyu.chat.patSuffix.${friendId}`, patDraft.trim());
       } catch { /* 镜像失败以后端为准 */ }
+      if (typeof api.settingSet === "function") await api.settingSet("me.pat_suffix", selfPatDraft.trim()).catch(() => undefined);
       setPatOpen(false);
       setToast("拍一拍后缀已保存");
     } finally {
@@ -461,7 +464,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
           <button
             type="button"
             className="icon-button detail-topbar__btn"
-            aria-label="更多"
+            aria-label="更多操作"
             data-testid="p06-more"
             onClick={() => setMenuOpen(true)}
           >
@@ -499,7 +502,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                   <img src={view.full.avatarPath} alt={displayName(view.full)} className="detail-cover__avatar" onError={hideBrokenImg} />
                 ) : (
                   <span className="detail-cover__avatar detail-cover__avatar--placeholder" aria-hidden="true">
-                    {displayName(view.full).slice(0, 1)}
+                    {view.full.name.slice(0, 1)}
                   </span>
                 )}
                 <h2 className="detail-cover__name" data-testid="p06-name">
@@ -514,9 +517,11 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                 {view.full.remark?.trim() && view.full.remark.trim() !== view.full.name ? (
                   <p className="detail-cover__sign" data-testid="p06-net-name">网名 · {view.full.name}</p>
                 ) : null}
-                <p className="detail-cover__sign" data-testid="p06-signature">
-                  {view.full.signature || "（还没有签名）"}
-                </p>
+                {view.full.signature ? (
+                  <p className="detail-cover__sign" data-testid="p06-signature">
+                    {view.full.signature}
+                  </p>
+                ) : null}
                 {view.full.tags.length > 0 ? (
                   <div className="detail-cover__tags">
                     {view.full.tags.map((t) => (
@@ -590,6 +595,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                 data-testid="p06-pat-row"
                 onClick={() => {
                   setPatDraft(patSuffix);
+                  if (typeof api.settingGet === "function") void api.settingGet("me.pat_suffix").then((v) => setSelfPatDraft(v ?? "")).catch(() => undefined);
                   setPatOpen(true);
                 }}
               >
@@ -638,7 +644,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                   作息
                   <small>
                     {scheduleOn
-                      ? `开启：${view.full.schedule?.start ?? "08:00"}–${view.full.schedule?.end ?? "22:00"} 在线，其余时段灰点`
+                      ? `开启：${view.full.schedule?.end ?? "22:00"}–${view.full.schedule?.start ?? "08:00"} 休息，灰点时按休息时回复设置`
                       : "关闭：没有作息，随时都能聊，恒绿点"}
                   </small>
                 </span>
@@ -718,8 +724,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
             {/* 插件宿主：朋友详情槽 */}
             <PluginSlot id="friend.detail" friendId={friendId} />
 
-            {/* 人设摘要卡（定版末位） */}
-            {personaSummary ? (
+            {/* 人设摘要卡（定版末位；空人设也保留卡与下一步指引） */}
               <div className="persona-card" data-testid="p06-persona">
                 <div className="persona-card__head">
                   <span className="persona-card__title">人设摘要</span>
@@ -734,9 +739,11 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                   </button>
                 </div>
                 <p className="persona-card__text">
-                  {personaSummary.length > 48 && !personaFull
-                    ? `${personaSummary.slice(0, 48)}…`
-                    : personaSummary}
+                  {!personaSummary
+                    ? "还没有人设摘要，去「编辑朋友」补充性格与背景。"
+                    : personaSummary.length > 48 && !personaFull
+                      ? `${personaSummary.slice(0, 48)}…`
+                      : personaSummary}
                 </p>
                 {personaFull ? (
                   <div className="persona-full" data-testid="p06-persona-full">
@@ -765,14 +772,13 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                   </div>
                 ) : null}
               </div>
-            ) : null}
           </div>
         ) : null}
       </div>
 
       {/* ··· 菜单（M2-B）：编辑人设 / 清空会话 / 删除朋友（UI 重做轮：条件渲染，去掉 display 开关） */}
       {menuOpen ? (
-        <Sheet onClose={() => setMenuOpen(false)} title={<>{view ? displayName(view.full) : ""}</>}>
+        <Sheet onClose={() => setMenuOpen(false)} title={<>朋友操作</>}>
           <div className="leave-actions">
             <button
               type="button"
@@ -800,18 +806,6 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
             <button
               type="button"
               className="ghost-button"
-              data-testid="p06-chat-bg"
-              onClick={() => {
-                setMenuOpen(false);
-                navHint.appearanceFriend = friendId;
-                navigate("/appearance");
-              }}
-            >
-              聊天背景
-            </button>
-            <button
-              type="button"
-              className="ghost-button"
               data-testid="p06-menu-export-data"
               onClick={() => {
                 setMenuOpen(false);
@@ -819,7 +813,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
               }}
             >
               导出数据
-              <small className="menu-item__hint">只导出这位朋友：人设 / 聊天 / 记忆 / 动态可选范围</small>
+              <small className="menu-item__hint">只导出这位朋友：人设 / 聊天 / 记忆 / 动态可选</small>
             </button>
             <button
               type="button"
@@ -832,6 +826,18 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
             >
               导出角色卡
               <small className="menu-item__hint">高级 · V2 格式，只含人设，适合分享</small>
+            </button>
+            <button
+              type="button"
+              className="ghost-button"
+              data-testid="p06-chat-bg"
+              onClick={() => {
+                setMenuOpen(false);
+                navHint.appearanceFriend = friendId;
+                navigate("/appearance");
+              }}
+            >
+              聊天背景
             </button>
             <button
               type="button"
@@ -863,11 +869,11 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
       ) : null}
 
       {confirmAction ? (
-        <Sheet onClose={() => setConfirmAction(null)} closeOnMask={false} title={<>{confirmAction === "clear" ? "清空与他的会话？" : `删除朋友「${view ? displayName(view.full) : ""}」？`}</>}>
+        <Sheet onClose={() => setConfirmAction(null)} closeOnMask={false} title={<>{confirmAction === "clear" ? "清空聊天记录？" : "删除这位朋友？"}</>}>
             <p className="form-error">
               {confirmAction === "clear"
-                ? "只删除聊天记录，朋友与记忆保留。"
-                : "他的人设、记忆、聊天记录与他的动态会一并删除，无法恢复。建议先把这位朋友的数据单独导出留底。"}
+                ? "与这位朋友的对话会被删除，朋友人设与记忆保留。上下文占用随之归零。"
+                : "人设、记忆、聊天记录与他的动态会一并删除，无法恢复。建议先把这位朋友的数据单独导出留底。"}
             </p>
             {confirmAction === "delete" ? (
               <button
@@ -907,7 +913,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                   }
                 }}
               >
-                确认
+                {confirmAction === "clear" ? "确认清空" : "确认删除"}
               </button>
             </div>
         </Sheet>
@@ -979,7 +985,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
               onChange={(e) => setPatDraft(e.target.value)}
             />
             <span className="hint-line" data-testid="p06-pat-preview">
-              预览：你拍了拍{view ? displayName(view.full) : ""}{patDraft.trim()}。留空则只显示名字。
+              预览：你拍了拍{view ? displayName(view.full) : ""}{patDraft.trim()}。留空则只显示「你拍了拍{view ? displayName(view.full) : ""}」。
             </span>
           </label>
           <div className="group-chip-row" role="group" aria-label="常用后缀">
@@ -996,6 +1002,19 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
               </button>
             ))}
           </div>
+          <label className="field">
+            <span className="field__label">拍自己时</span>
+            <input
+              className="field__input"
+              value={selfPatDraft}
+              maxLength={12}
+              placeholder="例如：的脑袋"
+              aria-label="拍自己时的后缀"
+              data-testid="p06-pat-self-input"
+              onChange={(e) => setSelfPatDraft(e.target.value)}
+            />
+            <span className="hint-line">预览：你拍了拍自己{selfPatDraft.trim()}</span>
+          </label>
           <div className="form-actions">
             <button type="button" className="ghost-button" onClick={() => setPatOpen(false)}>
               取消
@@ -1207,15 +1226,28 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
           </p>
           {(
             [
-              ["profile", "资料与人设（网名/备注/分组/作息/人设）"],
+              ["profile", "人设与设置"],
               ["lorebook", "世界书"],
-              ["chat", "聊天记录（全部）"],
-              ["moments", "她的动态（全部）"],
-              ["stats", "长期记忆（给她的记忆条目）"],
+              ["chat", "聊天记录"],
+              ["stats", "记忆"],
+              ["moments", "他的动态"],
             ] as const
           ).map(([key, label]) => (
             <label className="switch-row" key={key} data-testid={`p06-export-scope-${key}`}>
-              <span>{label}</span>
+              <span>
+                {label}
+                <small>
+                  {key === "profile"
+                    ? "性格、背景、说话方式、作息、网名、备注与分组"
+                    : key === "lorebook"
+                      ? "触发式注入的设定条目"
+                      : key === "chat"
+                        ? "与他的全部对话"
+                        : key === "stats"
+                          ? "核心锚点与活跃上下文"
+                          : "他发布的动态与图片"}
+                </small>
+              </span>
               <input
                 type="checkbox"
                 checked={exportScope[key]}
@@ -1233,10 +1265,15 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                 data-testid={`p06-pack-format-${f}`}
                 onClick={() => setPackFormat(f)}
               >
-                {f === "xuyu" ? ".xuyu（可加密）" : "JSON（明文）"}
+                {f === "xuyu" ? "絮语数据包" : "通用 JSON"}
               </button>
             ))}
           </div>
+          <p className="hint-line">
+            {packFormat === "xuyu"
+              ? "数据包（.xuyu）可再导入絮语恢复这位朋友，可选密码加密。"
+              : "JSON 是通用文本，方便自己查看或迁移到别处。"}
+          </p>
           {packFormat === "xuyu" ? (
             <>
               <label className="field">
@@ -1257,10 +1294,11 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
             <p className="hint-line" data-testid="p06-pack-estimate">
               预计大小：{Math.max(1, Math.round(packEstimate.sizeBytes / 1024))} KB
               {Object.entries(packEstimate.counts)
-                .map(([k, n]) => `${k} ${n} 条`)
+                .map(([k, n]) => `${{ persona: "人设", chat: "聊天", memories: "记忆", moments: "动态", lorebook: "世界书" }[k] ?? k} ${n} 条`)
                 .join("，")}
             </p>
           ) : null}
+          <div className="memory-kv"><span>永不包含</span><b>API 密钥、其他朋友的数据</b></div>
           <div className="form-actions">
             <button type="button" className="ghost-button" onClick={() => setExportOpen(false)}>
               取消
@@ -1272,7 +1310,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
               disabled={exporting || !Object.values(exportScope).some(Boolean)}
               onClick={() => void doExportData()}
             >
-              {exporting ? "导出中…" : "导出数据包"}
+              {exporting ? "导出中…" : "导出文件"}
             </button>
           </div>
         </Sheet>
@@ -1314,7 +1352,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
       ) : null}
 
       {bindingOpen ? (
-        <Sheet onClose={() => setBindingOpen(false)} testId="p06-binding-sheet" tall closeOnMask={false} title={<>绑定模型（每位朋友单独绑定）</>}>
+        <Sheet onClose={() => setBindingOpen(false)} testId="p06-binding-sheet" tall closeOnMask={false} title={<>为{view ? displayName(view.full) : ""}绑定模型</>}>
             {providers.length === 0 ? (
               <p data-testid="p06-binding-empty">
                 还没有模型服务商。
@@ -1368,7 +1406,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                     });
                   })}
                 </div>
-                <p className="hint-line">每位朋友单独绑定，没有全局默认模型。未绑定的朋友会在聊天前提示绑定。列表里没有的模型可在下方手动输入。</p>
+                <p className="hint-line">每位朋友单独绑定，没有全局默认模型。未绑定的朋友会在聊天前提示绑定。</p>
                 <label className="field">
                   <span className="field__label">服务商</span>
                   <select

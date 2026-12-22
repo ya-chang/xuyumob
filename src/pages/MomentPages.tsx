@@ -172,7 +172,7 @@ export function MomentPublishPage(): ReactElement {
     publishLock.current = true;
     if (!draft.content.trim() && draft.images.length === 0) {
       publishLock.current = false;
-      setToast("写点什么或加张图吧");
+      setToast("写点什么，或加一张图片");
       return;
     }
     setPublishing(true);
@@ -190,7 +190,7 @@ export function MomentPublishPage(): ReactElement {
       } catch {
         // 忽略
       }
-      setToast("已发布");
+      setToast("动态已发布");
       setTimeout(() => navigate("/moments"), 400);
     } catch (e) {
       setToast(String(e));
@@ -244,10 +244,13 @@ export function MomentPublishPage(): ReactElement {
         </div>
         <p className="moment-field-hint">以朋友身份发布时，内容由你代写，不消耗 Token。</p>
 
+        <p className="moment-field-label">内容</p>
         <textarea
           className="moment-editor"
           aria-label="动态内容"
-          placeholder="记录一段日常…"
+          rows={5}
+          maxLength={500}
+          placeholder="分享这一刻…"
           value={draft.content}
           onChange={(e) => setDraft((d) => ({ ...d, content: e.target.value }))}
           data-testid="moment-content"
@@ -328,38 +331,42 @@ export function MomentPublishPage(): ReactElement {
           }}
         />
 
-        {/* 插件宿主：动态发布区槽 */}
-        <PluginSlot id="moments.compose" />
-
         <label className="moment-location">
-          <Icon name="map-pin" size={16} />
+          <span className="moment-location__label">所在位置</span>
           <input
             type="text"
             aria-label="所在位置"
             maxLength={50}
-            placeholder="所在位置（可选）"
+            placeholder="不显示"
             value={draft.location}
             onChange={(e) => setDraft((d) => ({ ...d, location: e.target.value }))}
             data-testid="moment-location"
           />
         </label>
         {/* M9⑦：谁可以看（全部朋友 / 仅自己）真生效，随 moment_save 的 visibility 入库 */}
-        <div className="moment-visibility" role="radiogroup" aria-label="谁可以看" data-testid="moment-visibility">
+        <div className="moment-visibility" role="group" aria-label="谁可以看" data-testid="moment-visibility">
           <p className="moment-visibility__title">谁可以看</p>
-          <label className="moment-visibility__row">
-            <input type="radio" name="moment-visibility" data-testid="moment-visibility-all"
-              checked={draft.visibility !== "private"}
-              onChange={() => setDraft((d) => ({ ...d, visibility: "all" }))} />
-            <span>全部朋友</span>
-          </label>
-          <label className="moment-visibility__row">
-            <input type="radio" name="moment-visibility" data-testid="moment-visibility-private"
-              checked={draft.visibility === "private"}
-              onChange={() => setDraft((d) => ({ ...d, visibility: "private" }))} />
-            <span>仅自己（只在自己的动态里可见）</span>
-          </label>
+          <div className="segmented moment-visibility__seg">
+            <button type="button" data-testid="moment-visibility-all" aria-pressed={draft.visibility !== "private"}
+              className={`segmented__item ${draft.visibility !== "private" ? "segmented__item--active" : ""}`}
+              onClick={() => setDraft((d) => ({ ...d, visibility: "all" }))}>全部朋友</button>
+            <button type="button" data-testid="moment-visibility-private" aria-pressed={draft.visibility === "private"}
+              className={`segmented__item ${draft.visibility === "private" ? "segmented__item--active" : ""}`}
+              onClick={() => setDraft((d) => ({ ...d, visibility: "private" }))}>仅自己</button>
+          </div>
         </div>
-        <p className="moment-field-hint">动态只保存在本机，不联网同步。</p>
+        {/* 插件宿主：动态发布区槽 */}
+        <PluginSlot id="moments.compose" />
+
+        <button
+          type="button"
+          className="primary-button"
+          disabled={publishing || picking}
+          onClick={() => void publish()}
+          data-testid="moment-publish-bottom"
+        >
+          {publishing ? "发表中…" : "发表"}
+        </button>
       </div>
 
       {toast ? (
@@ -608,7 +615,7 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
             ) : null}
             {/* M9⑦：评论（上限 200 字）/ 点赞（仅自己）/ 「仅自己」标注全部走后端 */}
             {moment.visibility === "private" ? (
-              <p className="moment-private-badge" data-testid="moment-private">仅自己可见</p>
+              <p className="moment-private-badge" data-testid="moment-private">仅自己</p>
             ) : null}
             <div className="moment-social" data-testid="moment-social">
               <button type="button" className={`ghost-button moment-like${social?.likedByMe ? " moment-like--on" : ""}`}
@@ -620,20 +627,31 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
                 <Icon name="heart" size={16} /> {social?.likeCount ?? 0}</button>
               <span className="moment-social__count" data-testid="moment-comment-count">评论 {social?.commentCount ?? comments.length} 条</span>
             </div>
+            <h3 className="section-title" data-testid="moment-comments-title">评论</h3>
+            {comments.length === 0 ? (
+              <p className="hint-line" data-testid="moment-comments-empty">还没有评论，来写第一条。</p>
+            ) : null}
             <ul className="moment-comments" data-testid="moment-comments">
-              {comments.map((c) => (
+              {comments.map((c) => {
+                const cName = c.authorFriendId
+                  ? displayName(authorMap.get(c.authorFriendId) ?? { name: c.authorName })
+                  : c.authorName;
+                return (
                 <li key={c.id}>
-                  <b>{c.authorName}</b>：{c.content}
+                  <b>{cName}：</b><span style={{ flex: 1 }}>{c.content}</span>
+                  <button type="button" className="ghost-button" data-testid="moment-comment-reply"
+                    onClick={() => setCommentText(`@${cName} `)}>回复</button>
                   {c.authorKind === "me" ? (
                     <button type="button" className="ghost-button" data-testid="moment-comment-del"
                       onClick={() => { void m9Api.momentCommentDelete(c.id).then(() => reloadSocial()).catch(() => setToast("删除评论没成功，再试一次")); }}>删除</button>
                   ) : null}
                 </li>
-              ))}
+                );
+              })}
             </ul>
             <div className="moment-comment-input">
               <input className="text-input" data-testid="moment-comment-text" value={commentText} maxLength={200}
-                placeholder="评论（上限 200 字）" autoComplete="off" onChange={(e) => setCommentText(e.target.value)} />
+                placeholder="写评论…" autoComplete="off" onChange={(e) => setCommentText(e.target.value)} />
               <button type="button" className="primary-button" data-testid="moment-comment-send"
                 disabled={!commentText.trim() || commentText.length > 200 || commentBusy}
                 onClick={() => {
@@ -641,7 +659,7 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
                   if (!v || commentBusy) return;
                   setCommentBusy(true);
                   void m9Api.momentCommentAdd(moment.id, v).then(() => { setCommentText(""); reloadSocial(); }).catch((e) => setToast(String(e))).finally(() => setCommentBusy(false));
-                }}>{commentBusy ? "发送中…" : "发送"}</button>
+                }} aria-label="发送评论">{commentBusy ? "…" : "↑"}</button>
             </div>
           </article>
         ) : loadState === "missing" ? (
@@ -804,7 +822,7 @@ export function MomentListPage({ author }: { parentTab?: string; author: string 
   return (
     <section className="secondary-page" data-testid="moment-list-page">
       <PageHeader
-        title={author && author !== "me" ? `${authorMap.get(author) ? displayName(authorMap.get(author)!) : "她"}的动态` : "我的动态"}
+        title={author && author !== "me" ? `${authorMap.get(author) ? displayName(authorMap.get(author)!) : "他"}的动态` : "我的动态"}
         onBack={() => goBack("me")}
         testId="moment-list-header"
       />
@@ -865,7 +883,7 @@ export function MomentListPage({ author }: { parentTab?: string; author: string 
                   onLongPress={() => setMenuFor(m)}
                 >
                   <div className="moment-card__head">
-                    <Avatar src={m.authorAvatar} name={m.authorName} size={38} />
+                    <Avatar src={m.authorAvatar} name={m.authorName} size={40} />
                     <div className="moment-card__who">
                       <span className="moment-card__name">{authorDisplay(m, authorMap)}</span>
                       <span className="moment-card__time">
@@ -914,6 +932,7 @@ export function MomentListPage({ author }: { parentTab?: string; author: string 
                         <Icon name="map-pin" size={13} /> <span>{m.location}</span>
                       </span>
                     ) : null}
+                    {m.visibility === "private" ? <span className="tag-chip">仅自己</span> : null}
                     <button
                       type="button"
                       className={`ghost-button moment-like${social?.likedByMe ? " moment-like--on" : ""}`}

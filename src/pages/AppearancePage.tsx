@@ -81,7 +81,7 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
   const setBeautifyKey = (key: string, value: string, vars?: Record<string, string>) => {
     setBeautify((b) => ({ ...b, [key]: value }));
     void api.settingSet(key, value).catch(() => undefined);
-    if (vars) update({ cssVars: { ...(cfg.cssVars ?? {}), ...vars } });
+    if (vars) setCfg((c) => { const next = { ...c, cssVars: { ...(c.cssVars ?? {}), ...vars } }; saveTheme(next); return next; });
   };
   useEffect(() => {
     void api.settingGet("theme.customCss").then((css) => setCustomCss(css ?? "")).catch(() => undefined);
@@ -125,6 +125,13 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
             data-testid="p10-reset"
             onClick={async () => {
               setCfg(resetTheme());
+              // C组残差：恢复原版须整表回滚——美化/气泡样式设置与预览描边一并清，
+              // 否则 cssVars 已清但设置残留，UI 仍显示选中且与实际不一致。
+              setBeautify({});
+              document.getElementById("xuyu-css-demo")?.remove();
+              for (const k of ["theme.bubbleStyle", "theme.beautify.bubbleShape", "theme.beautify.avatarShape", "theme.beautify.font", "theme.beautify.iconStroke", "theme.beautify.motion", "theme.beautify.cssDemo"]) {
+                void api.settingSet(k, "").catch(() => undefined);
+              }
               setCustomCss("");
               setCustomCssError(null);
               applyCustomCss(null);
@@ -141,8 +148,8 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
         {/* 实时预览区：迷你聊天 + 导航栏，调整立刻变 */}
         <div className="theme-preview" data-testid="p10-preview">
           <div className="theme-preview__chat">
-            <div className="theme-preview__bubble theme-preview__bubble--friend">今天过得怎么样？</div>
-            <div className="theme-preview__bubble theme-preview__bubble--mine">还不错，去走了走～</div>
+            <div className="theme-preview__bubble theme-preview__bubble--friend">这样看，舒服吗？</div>
+            <div className="theme-preview__bubble theme-preview__bubble--mine">舒服，就这样。</div>
           </div>
           <div className="theme-preview__tabbar">
             {["消息", "通讯录", "动态", "我的"].map((t, i) => (
@@ -217,17 +224,14 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
               className={`accent-swatch ${cfg.accent === hex ? "is-active" : ""}`}
               style={{ background: hex }}
               data-testid={`p10-accent-${hex.slice(1)}`}
-              onClick={() => update({ accent: hex })}
+              onClick={() => {
+                update({ accent: hex });
+                // 气泡「强调色」样式的填充色随强调色走，不停留在旧色
+                if (beautify["theme.bubbleStyle"] === "accent") {
+                  setCfg((c) => { const next = { ...c, accent: hex, cssVars: { ...(c.cssVars ?? {}), "--bubble-self": hex, "--bubble-me": hex } }; saveTheme(next); return next; });
+                }
+              }}
             />
-          ))}
-        </div>
-
-        <h3 className="section-title">圆角</h3>
-        <div className="segmented" data-testid="p10-smooth">
-          {([[15, "利落"], [50, "标准"], [85, "圆润"]] as const).map(([v, label]) => (
-            <button key={v} type="button" className={`segmented__item ${cfg.smooth === v ? "is-active" : ""}`}
-              aria-pressed={cfg.smooth === v} data-testid={`p10-radius-${v}`}
-              onClick={() => update({ smooth: v })}>{label}</button>
           ))}
         </div>
 
@@ -243,9 +247,18 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
             data-testid="p10-font"
             onChange={(e) => update({ fontScale: Number(e.target.value) })}
           />
-          <span className="slider-row__value">{cfg.fontScale}%</span>
+          <span className="slider-row__value">{Math.round(15 * cfg.fontScale / 100)}px · {cfg.fontScale}%</span>
         </label>
-        <p className="hint-line">应用内字号在系统字号之上按比例缩放，两处一起生效。</p>
+        <p className="hint-line">同时尊重系统字体缩放；导航栏与正文一起变。</p>
+
+        <h3 className="section-title">圆角</h3>
+        <div className="segmented" data-testid="p10-smooth">
+          {([[15, "利落"], [50, "标准"], [85, "圆润"]] as const).map(([v, label]) => (
+            <button key={v} type="button" className={`segmented__item ${cfg.smooth === v ? "is-active" : ""}`}
+              aria-pressed={cfg.smooth === v} data-testid={`p10-radius-${v}`}
+              onClick={() => update({ smooth: v })}>{label}</button>
+          ))}
+        </div>
 
           </>
         ) : null}
@@ -318,7 +331,7 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
             );
           })}
         </div>
-        <p className="hint-line">色块为全局背景；选图或单独为朋友设置时以其为准。</p>
+        <p className="hint-line">可全局生效，也可在聊天设置里只给某位朋友换；选图或单独设置时以其为准。</p>
         {friends.length === 0 ? (
           <p className="placeholder-note" data-testid="p10-chatbg-empty">
             还没有朋友，先新建朋友后可单独设置聊天背景；全局背景现在就能选。

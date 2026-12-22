@@ -47,22 +47,22 @@ const SAMPLING_SLIDERS = [
   {
     key: "temperature", label: "温度 Temperature", min: 0, max: 2, step: 0.1, rec: 0.8,
     ends: ["← 稳定", "发散 →"],
-    help: "控制「胡思乱想」的程度。调小：更稳、更贴人设；调大：更活泼有惊喜，太高会跑题。推荐 0.7–0.9，日常聊天 0.8。",
+    help: "控制「胡思乱想」的程度。调小：更稳、更贴人设，每次说法差不多；调大：更活泼有惊喜，太高会跑题、胡言乱语。推荐 0.7–0.9，日常聊天 0.8。",
   },
   {
     key: "topP", label: "Top P（选词范围）", min: 0, max: 1, step: 0.05, rec: 0.9,
     ends: ["← 保守", "丰富 →"],
-    help: "每句话从多大的词库里选词。调小只用最稳妥的说法，调大说法更丰富。推荐 0.9。它和温度作用相近，二选一调，别两个一起拉满。",
+    help: "每句话从多大的词库里选词。调小：只用最稳妥的说法，更保守；调大：可选的词更多，说法更丰富。推荐 0.9。它和温度作用相近，二选一调，别两个一起拉满。",
   },
   {
     key: "presencePenalty", label: "存在惩罚 Presence", min: -2, max: 2, step: 0.1, rec: 0.3,
     ends: ["← 爱聊旧话题", "爱换新话题 →"],
-    help: "防「车轱辘话」（话题层面）。调大更愿意聊新话题；调小或负数会一再提起聊过的事。推荐 0–0.5。",
+    help: "防「车轱辘话」（话题层面）。调大：更愿意聊没提过的新话题，不反复绕回同一件事；调小或负数：会一再提起聊过的事。推荐 0–0.5。",
   },
   {
     key: "frequencyPenalty", label: "频率惩罚 Frequency", min: -2, max: 2, step: 0.1, rec: 0.2,
     ends: ["← 允许复读", "不复读 →"],
-    help: "防「复读机」（用词层面）。调大越不重复同一个词和口头禅，太高说话会别扭。推荐 0–0.5；和存在惩罚别同时拉高。",
+    help: "防「复读机」（用词层面）。调大：越不重复同一个词和口头禅；太高说话会变得别扭、生硬。推荐 0–0.5；和存在惩罚别同时拉高。",
   },
 ] as const;
 
@@ -577,16 +577,16 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
             <label className="field">
               <span className="field__label">网名（必填）</span>
               <input className="field__input" value={draft.name} maxLength={40} onChange={(e) => setDraft({ ...draft, name: e.target.value })} data-testid="p07-name" />
-              <span className="hint-line">朋友自己的名字；详情里会以小字显示。</span>
+              <span className="hint-line">他自己的昵称。详情页能看到，各处显示的不是它。</span>
             </label>
             <label className="field">
               <span className="field__label">备注（显示名）</span>
-              <input className="field__input" value={draft.remark ?? ""} maxLength={40} placeholder="可选，填了各处都显示它" onChange={(e) => setDraft({ ...draft, remark: e.target.value })} data-testid="p07-remark" />
-              <span className="hint-line">备注优先：填了备注，消息列表、通讯录、详情、动态都显示备注；留空显示网名。搜索网名和备注都能找到。</span>
+              <input className="field__input" value={draft.remark ?? ""} maxLength={40} placeholder="你给他起的备注" onChange={(e) => setDraft({ ...draft, remark: e.target.value })} data-testid="p07-remark" />
+              <span className="hint-line">备注优先：消息列表、通讯录、聊天、动态各处显示的都是备注；留空则显示网名。</span>
             </label>
             <label className="field">
               <span className="field__label">签名</span>
-              <input className="field__input" value={draft.signature ?? ""} maxLength={60} placeholder="一句话签名" onChange={(e) => setDraft({ ...draft, signature: e.target.value })} data-testid="p07-signature" />
+              <input className="field__input" value={draft.signature ?? ""} maxLength={60} onChange={(e) => setDraft({ ...draft, signature: e.target.value })} data-testid="p07-signature" />
             </label>
             <label className="field">
               <span className="field__label">标签（逗号分隔）</span>
@@ -658,6 +658,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
               </div>
               <span className="hint-line">聊天里双击头像拍一拍时跟在备注后面（无备注跟在网名后面），留空只显示名字。详情页也可改。</span>
             </div>
+            <h3 className="section-title" data-testid="p07-schedule-title">作息</h3>
             <div className="field">
               <label className="switch-row" data-testid="p07-schedule-row">
                 <span>
@@ -676,7 +677,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                 <>
                   <div className="field__row">
                     <label className="field">
-                      <span className="field__label">起床时间</span>
+                      <span className="field__label">起床</span>
                       <input
                         className="field__input"
                         type="time"
@@ -686,7 +687,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                       />
                     </label>
                     <label className="field">
-                      <span className="field__label">睡觉时间</span>
+                      <span className="field__label">睡觉</span>
                       <input
                         className="field__input"
                         type="time"
@@ -696,7 +697,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                       />
                     </label>
                   </div>
-                  <span className="field__label">休息时回复（作息的子设置）</span>
+                  <span className="field__label">休息时回复</span>
                   <div className="segmented segmented--sub" role="group" aria-label="休息时回复" data-testid="p07-rest-reply">
                     {REST_REPLY_OPTIONS.map(([mode, label]) => (
                       <button
@@ -712,7 +713,11 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                     ))}
                   </div>
                   <span className="hint-line" data-testid="p07-rest-reply-hint">
-                    {REST_REPLY_OPTIONS.find(([m]) => m === restMode)?.[2]}
+                    {restMode === "offline"
+                      ? "未启用：休息时不回复，消息留着、对方在线后再回，不消耗 Token。"
+                      : restMode === "sleepy"
+                        ? "困倦简短：回复变短、带一点睡意，像被吵醒但愿意陪你聊。"
+                        : "启用：休息时段（灰点）发消息也照常回复。"}
                   </span>
                 </>
               ) : (
@@ -758,6 +763,12 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
           </div>
         ) : null}
 
+        {tab === "basic" ? (
+          <button type="button" className="primary-button" disabled={!loaded || saving} data-testid="p07-save-bottom-basic" onClick={() => void headerSave()}>
+            {saving ? "保存中…" : "保存"}
+          </button>
+        ) : null}
+
         {tab === "persona" ? (
           <div data-testid="p07-persona">
             <div className="segmented segmented--sub" role="group" aria-label="人设写法">
@@ -782,23 +793,46 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
             {draft.persona.mode === "structured" ? (
               <>
                 {([
-                  ["personality", "性格"],
-                  ["background", "背景"],
-                  ["speaking", "说话方式"],
-                  ["relation", "关系"],
-                  ["bottomLine", "底线"],
-                ] as const).map(([key, label]) => (
+                  ["personality", "性格", 3],
+                  ["background", "背景", 3],
+                  ["speaking", "说话方式", 2],
+                  ["relation", "关系定位", 2],
+                ] as const).map(([key, label, rows]) => (
                   <label className="field" key={key}>
                     <span className="field__label">{label}</span>
                     <textarea
                       className="field__input field__input--area"
-                      rows={2}
+                      rows={rows}
                       value={draft.persona.fields[key]}
                       onChange={(e) => setField(key, e.target.value)}
                       data-testid={`p07-field-${key}`}
                     />
+                    {key === "personality" ? (
+                      <span className="hint-line">结构化人设分字段注入，比一整段自由文本更省 Token。</span>
+                    ) : null}
                   </label>
                 ))}
+                <label className="field">
+                  <span className="field__label">开场白</span>
+                  <textarea
+                    className="field__input field__input--area"
+                    rows={2}
+                    value={draft.persona.greeting}
+                    onChange={(e) => setP({ greeting: e.target.value })}
+                    data-testid="p07-greeting-persona"
+                  />
+                  <span className="hint-line">新会话第一条由他先说；导出角色卡时一并带上。</span>
+                </label>
+                <label className="field">
+                  <span className="field__label">底线</span>
+                  <textarea
+                    className="field__input field__input--area"
+                    rows={2}
+                    value={draft.persona.fields.bottomLine}
+                    onChange={(e) => setField("bottomLine", e.target.value)}
+                    data-testid="p07-field-bottomLine"
+                  />
+                </label>
               </>
             ) : (
               <label className="field">
@@ -900,9 +934,35 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
           </div>
         ) : null}
 
+        {tab === "persona" ? (
+          <>
+            <div className="detail-actions detail-actions--switches">
+              <button
+                type="button"
+                className="switch-row switch-row--link"
+                data-testid="p07-persona-worldbook"
+                onClick={() => {
+                  setTab("advanced");
+                  setAdvancedOpen((o) => ({ ...o, worldbook: true }));
+                }}
+              >
+                <span>
+                  世界书条目（高级 · 触发式注入）
+                  <small>{lorebook.length > 0 ? `已添加 ${lorebook.length} 条，点按查看与编辑` : "还没有条目，点按去添加"}</small>
+                </span>
+                <span className="row-value">＋ 添加</span>
+                <Icon name="chevron-right" size={18} className="entry-row__chevron" />
+              </button>
+            </div>
+            <button type="button" className="primary-button" disabled={!loaded || saving} data-testid="p07-save-bottom-persona" onClick={() => void headerSave()}>
+              {saving ? "保存中…" : "保存"}
+            </button>
+          </>
+        ) : null}
+
         {tab === "advanced" ? (
           <div data-testid="p07-advanced">
-            <p className="hint-line">高级区用酒馆术语：角色卡 / 世界书。以下均为手动配置，无 AI 润色/扩写入口。</p>
+            <p className="hint-line">这六个拉条只影响这位朋友怎么说话、每轮花多少 Token。不懂就别动，默认值就是推荐值；调乱了点最下面「恢复推荐值」。</p>
 
             <button
               type="button"
@@ -1037,7 +1097,6 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
             {advancedOpen.params ? (
               <div data-testid="p07-params">
                 <p className="hint-line">
-                  这些拉条只影响这位朋友怎么说话、每轮花多少 Token。不懂就别动，推荐值就是稳妥值；调乱了点「恢复推荐值」。
                   未单独设置时按推荐值显示，拖动后才单独保存；单轮上限留空为不限。
                 </p>
                 {SAMPLING_SLIDERS.map(({ key, label, min, max, step, rec, ends, help }) => {
@@ -1093,7 +1152,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                     data-testid="p07-max-reply"
                   />
                   <span className="hint-line">
-                    一条回复最多能写多长，这是上限、不是目标，前端不设上限。调小更短更省 Token，但长话可能被截断；
+                    一条回复最多能写多长，这是上限、不是目标。调小：回复更短、更省 Token，但长话可能被截断；
                     调大能写长篇，每轮也更贵；留空则不限（由模型自身上限决定）。推荐 512–1024。
                   </span>
                   <div className="field__row">
@@ -1118,32 +1177,32 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                 {/* M9⑪：采样「携带对话轮数」入库生效（一问一答=1 轮；决定发给模型的最近历史长度） */}
                 <div className="field" data-testid="p07-slider-carryTurns">
                   <span className="field__label">
-                    历史携带轮数：{draft.persona.sampling?.carryTurns ?? 8}
-                    {(draft.persona.sampling?.carryTurns ?? 8) === 8 ? "（推荐）" : "（推荐 8）"}
+                    历史携带轮数：{draft.persona.sampling?.carryTurns ?? 15}
+                    {(draft.persona.sampling?.carryTurns ?? 15) === 15 ? "（推荐）" : "（推荐 15）"}
                   </span>
                   <input
                     className="field__input"
                     type="range"
-                    min={1}
-                    max={30}
-                    step={1}
-                    value={draft.persona.sampling?.carryTurns ?? 8}
+                    min={5}
+                    max={100}
+                    step={5}
+                    value={draft.persona.sampling?.carryTurns ?? 15}
                     aria-label="历史携带轮数"
-                    aria-valuetext={`${draft.persona.sampling?.carryTurns ?? 8} 轮${(draft.persona.sampling?.carryTurns ?? 8) === 8 ? "，推荐值" : "，推荐 8"}`}
+                    aria-valuetext={`${draft.persona.sampling?.carryTurns ?? 15} 轮${(draft.persona.sampling?.carryTurns ?? 15) === 15 ? "，推荐值" : "，推荐 15"}`}
                     onChange={(e) => setSampling({ carryTurns: Number(e.target.value) })}
                     data-testid="p07-carry-turns"
                   />
-                  <span className="slider-ends"><span>← 省 Token</span><span>记得更多 →</span></span>
+                  <span className="slider-ends"><span>← 省 Token</span><span>记得住上文 · 更贵 →</span></span>
                   <span className="hint-line">
-                    发给模型的最近对话长度（一轮=一问一答）。调小更省 Token、但容易忘前文；调大记得更多、每轮更贵。推荐 6–10 轮。
+                    每轮把最近多少轮对话原样带给模型。调大：更记得住上文，但每轮输入更贵；调小：省 Token，更早的内容靠摘要与记忆补。推荐 10–20，默认 15。
                   </span>
                   <button
                     type="button"
                     className="ghost-button ghost-button--sm"
                     data-testid="p07-sampling-reset-carryTurns"
-                    onClick={() => setSampling({ carryTurns: 8 })}
+                    onClick={() => setSampling({ carryTurns: 15 })}
                   >
-                    恢复推荐值 8
+                    恢复推荐值 15
                   </button>
                 </div>
                 <button
@@ -1157,11 +1216,11 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                       presencePenalty: 0.3,
                       frequencyPenalty: 0.2,
                       maxReplyTokens: 1024,
-                      carryTurns: 8,
+                      carryTurns: 15,
                     })
                   }
                 >
-                  全部恢复推荐值
+                  恢复推荐值
                 </button>
               </div>
             ) : null}

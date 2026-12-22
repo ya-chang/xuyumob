@@ -475,7 +475,7 @@ const MessageBubble = memo(function MessageBubble({
                 ))}
               </span>
               <span className="voice-bubble__duration">
-                {bubble.attach?.durationSecs ? `${Math.max(1, Math.round(bubble.attach.durationSecs))}″` : "语音"}
+                {bubble.attach?.durationSecs ? `${Math.floor(Math.max(1, Math.round(bubble.attach.durationSecs)) / 60)}:${String(Math.max(1, Math.round(bubble.attach.durationSecs)) % 60).padStart(2, "0")}` : "语音"}
               </span>
             </button>
           </>
@@ -516,8 +516,11 @@ const MessageBubble = memo(function MessageBubble({
               {ci === 0 ? quoteEl : null}
               {chunk.startsWith(FRIEND_CARD_PREFIX) ? (
                 <span className="msg-friend-card" data-testid={`friend-card-${row.id}`}>
-                  <Icon name="user" size={18} /> {chunk.slice(FRIEND_CARD_PREFIX.length)}
-                  <small style={{ display: "block" }}>朋友名片</small>
+                  <span className="msg-attach__ic" aria-hidden="true"><Icon name="user" size={20} /></span>
+                  <span className="msg-attach__text">
+                    <span className="msg-attach__name">{chunk.slice(FRIEND_CARD_PREFIX.length)}</span>
+                    <small>朋友名片</small>
+                  </span>
                 </span>
               ) : (
                 renderRich(chunk)
@@ -557,7 +560,7 @@ const MessageBubble = memo(function MessageBubble({
           {!mine && isGroupLast && showUsage && row.status === "done" && row.usageTotal != null ? (
             <button type="button" className="msg-usage" data-testid={`msg-usage-${row.id}`}
               aria-label="查看本轮用量明细" onClick={() => onUsageClick(row)}>
-              本轮 入 {formatTokens(row.usageInput)} · 出 {formatTokens(row.usageOutput)} · 合计 {formatTokens(row.usageTotal)} Token
+              本轮 输入 {formatTokens(row.usageInput)} · 输出 {formatTokens(row.usageOutput)} Token ›
             </button>
           ) : null}
           {!mine && isGroupLast && cachedTokens != null ? (
@@ -1756,12 +1759,12 @@ export function ChatPage({
           无头像、无状态文字、无模型名（模型在聊天设置看）。点名字进朋友详情。 */}
       <header className="chat-topbar">
         <button type="button" className="icon-button" aria-label="返回" onClick={() => goBack("messages")}>
-          <Icon name="chevron-left" size={24} />
+          <Icon name="chevron-left" size={22} />
         </button>
         <button
           type="button"
           className="chat-topbar__friend"
-          aria-label={`${friendDisplay}，查看朋友详情`}
+          aria-label={`${friendDisplay}，${resting ? "休息中" : "在线"}，查看朋友详情`}
           onClick={() => navigate(`/friend/${friendId}`)}
           data-testid="chat-topbar-friend"
         >
@@ -1933,38 +1936,30 @@ export function ChatPage({
       ) : null}
 
       {quote ? (
-        <button
-          type="button"
-          className="chat-quote"
-          data-testid="chat-quote-bar"
-          onClick={() => void jumpToQuote(null, quote, quoteId)}
-        >
-          <span className="chat-quote__text">
-            引用 {quoteRole === "user" ? "我" : friendDisplay}：{quote.startsWith("data:") ? "[表情]" : quote.slice(0, 60)}
-          </span>
-          <span
-            role="button"
-            tabIndex={0}
+        <div className="chat-quote" data-testid="chat-quote-bar">
+          <button
+            type="button"
+            className="chat-quote__jump"
+            aria-label="引用内容，点按跳转到原消息"
+            onClick={() => void jumpToQuote(null, quote, quoteId)}
+          >
+            <span className="chat-quote__text">
+              引用 {quoteRole === "user" ? "我" : friendDisplay}：{quote.startsWith("data:") ? "[表情]" : quote.slice(0, 60)}
+            </span>
+          </button>
+          <button
+            type="button"
             aria-label="取消引用"
             className="icon-button icon-button--sm"
-            onClick={(e) => {
-              e.stopPropagation();
+            onClick={() => {
               setQuote(null);
               setQuoteId(null);
               setQuoteRole(null);
             }}
-            onKeyDown={(e) => {
-              if (e.key === "Enter" || e.key === " ") {
-                e.stopPropagation();
-                setQuote(null);
-                setQuoteId(null);
-                setQuoteRole(null);
-              }
-            }}
           >
             <Icon name="x" size={16} />
-          </span>
-        </button>
+          </button>
+        </div>
       ) : null}
 
       {/* 未绑模型：定版无常驻条，输入可打字，点发送才弹绑定引导（guardBound） */}
@@ -1975,7 +1970,7 @@ export function ChatPage({
         className="chat-ctxbar"
         onClick={() => { setPanel("none"); setUsageOpen(true); }}
         data-testid="chat-context-bar"
-        aria-label="上下文占用，点看明细"
+        aria-label="查看上下文占用明细"
       >
         {/* 细进度条：70% 黄 90% 红（同文案口径）；无数据时空轨 */}
         <span
@@ -2009,7 +2004,7 @@ export function ChatPage({
         </span>
         <span className="chat-ctxbar__cap">
           <span className="chat-ctxbar__text">
-            上下文占用
+            上下文占用（上一轮真实输入）
             {init.promptPackTokens > 0 ? ` · 提示词包约 ${formatTokens(init.promptPackTokens)}` : ""}
             {contextEstimate.used != null && contextLevel(contextEstimate.used, contextEstimate.window) === "danger"
               ? " · 建议压缩"
@@ -2049,12 +2044,12 @@ export function ChatPage({
         <button
           type="button"
           className="icon-button chat-plus-btn"
-          aria-label="附件"
+          aria-label="附件面板"
           aria-expanded={panel === "attach"}
           data-testid="chat-attach"
           onClick={() => { if (voiceOn) stopVoice(false); setPanel((p) => (p === "attach" ? "none" : "attach")); }}
         >
-          <InlineIcon kind="plus-circle" size={22} />
+          <InlineIcon kind="plus-circle" size={24} />
         </button>
         <div className="chat-pill">
         <textarea
@@ -2083,17 +2078,17 @@ export function ChatPage({
           data-testid="chat-mic"
           onClick={() => (voiceOn ? stopVoice(true) : startVoice())}
         >
-          <InlineIcon kind="mic" size={19} />
+          <InlineIcon kind="mic" size={20} />
         </button>
         <button
           type="button"
           className="icon-button chat-pill-btn"
-          aria-label="表情"
+          aria-label="表情面板"
           aria-expanded={panel === "emoji"}
           data-testid="chat-emoji"
           onClick={() => { if (voiceOn) stopVoice(false); setPanel((p) => (p === "emoji" ? "none" : "emoji")); }}
         >
-          <Icon name="smile" size={20} />
+          <Icon name="smile" size={22} />
         </button>
         {busy ? (
           <button
@@ -2129,11 +2124,10 @@ export function ChatPage({
             <button type="button" className="ghost-button ghost-button--sm" data-testid="chat-voice-cancel"
               onClick={() => stopVoice(false)}>取消</button>
             <span className="chat-voice-bar__wave" aria-hidden="true">
-              {[8, 16, 24, 14, 20, 10].map((h, i) => (
+              {[10, 18, 24, 14, 20].map((h, i) => (
                 <i key={`voice-wave-${i}`} style={{ display: "inline-block", width: 3, height: h, marginRight: 3, borderRadius: 2, background: "var(--accent)", verticalAlign: "middle" }} />
               ))}
             </span>
-            <span className="chat-voice-bar__dot" aria-hidden="true" />
             <span className="chat-voice-bar__time">{voiceClock}</span>
             <span className="chat-voice-bar__text">{voiceInterim || "正在听…"}</span>
             <button type="button" className="primary-button chat-voice-bar__done" data-testid="chat-voice-done"
@@ -2151,11 +2145,10 @@ export function ChatPage({
             <button type="button" className="ghost-button ghost-button--sm" data-testid="chat-record-cancel"
               onClick={() => stopRecord(false)}>取消</button>
             <span className="chat-voice-bar__wave" aria-hidden="true">
-              {[8, 16, 24, 14, 20, 10].map((h, i) => (
+              {[10, 18, 24, 14, 20].map((h, i) => (
                 <i key={`rec-wave-${i}`} style={{ display: "inline-block", width: 3, height: h, marginRight: 3, borderRadius: 2, background: "var(--accent)", verticalAlign: "middle" }} />
               ))}
             </span>
-            <span className="chat-voice-bar__dot" aria-hidden="true" />
             <span className="chat-voice-bar__time">{recClock}</span>
             <span className="chat-voice-bar__text">正在录音…</span>
             <button type="button" className="primary-button chat-voice-bar__done" data-testid="chat-record-send"
@@ -2262,9 +2255,7 @@ export function ChatPage({
                         showToast(`已临时插入「${c.label}」，仅下一次发送生效`);
                       }
                     }}>
-                    <Icon name="sparkles" size={12} />
                     {c.label}
-                    <span className="prompt-chips__scope">{c.scope === "global" ? "全局" : "本朋友"}</span>
                   </button>
                 );
               });
@@ -2279,7 +2270,7 @@ export function ChatPage({
           <div className="chat-attach-panel__grid">
             <button type="button" className="chat-attach-panel__item" data-testid="attach-image"
               onClick={() => imagePickRef.current?.click()}>
-              <span className="chat-attach-panel__ic"><Icon name="image" size={22} /></span>图片
+              <span className="chat-attach-panel__ic"><Icon name="image" size={20} /></span>图片
             </button>
             <button type="button" className="chat-attach-panel__item" data-testid="attach-camera"
               onClick={() => cameraPickRef.current?.click()}>
@@ -2300,18 +2291,16 @@ export function ChatPage({
             <button type="button" className="chat-attach-panel__item" data-testid="attach-compress"
               disabled={compressing}
               onClick={() => { setPanel("none"); void compressNow(); }}>
-              <span className="chat-attach-panel__ic"><Icon name="sparkles" size={22} /></span>{compressing ? "压缩中…" : "压缩上下文"}
+              <span className="chat-attach-panel__ic"><Icon name="sparkles" size={20} /></span>{compressing ? "压缩中…" : "压缩上下文"}
             </button>
             <button type="button" className="chat-attach-panel__item" data-testid="attach-friend-card"
               onClick={() => { setPanel("none"); void sendText(`${FRIEND_CARD_PREFIX}${friendDisplay}`, false); }}>
-              <span className="chat-attach-panel__ic"><Icon name="user" size={22} /></span>朋友名片
+              <span className="chat-attach-panel__ic"><Icon name="user" size={20} /></span>朋友名片
             </button>
             {/* 插件宿主 chat.attach：内置项之后的网格位（定版位置，最多 4 个，超出折叠） */}
             <PluginSlot id="chat.attach" friendId={friendId} onAction={() => setPanel("none")} />
             {/* 定版附件九宫格内置 7 项到此为止：提示词包入口在聊天设置/表情芯片，不进附件面板增项 */}
           </div>
-          <button type="button" className="ghost-button chat-attach-panel__cancel"
-            data-testid="attach-cancel" onClick={() => setPanel("none")}>取消</button>
         </div>
       ) : null}
 
@@ -2332,8 +2321,21 @@ export function ChatPage({
                   setMenuFor(null);
                 }}
               >
-                <span className="chat-menu-item__ic"><Icon name="message-circle" size={20} /></span>引用
+                <span className="chat-menu-item__ic"><Icon name="message-circle" size={20} /></span>引用回复
               </button>
+              {attachLabel(menuFor) ? null : (
+              <button
+                type="button"
+                className="ghost-button"
+                data-testid="msg-action-speak"
+                onClick={() => {
+                  if (!speak(menuFor.content, prefs.ttsRate, prefs.ttsVoice)) showToast("当前设备不支持朗读");
+                  setMenuFor(null);
+                }}
+              >
+                <span className="chat-menu-item__ic"><InlineIcon kind="volume" size={20} /></span><span>朗读<small className="menu-item__hint">本地语音合成</small></span>
+              </button>
+              )}
               <button
                 type="button"
                 className="ghost-button"
@@ -2348,26 +2350,13 @@ export function ChatPage({
                   );
                 }}
               >
-                <span className="chat-menu-item__ic"><InlineIcon kind="copy" size={20} /></span>复制
+                <span className="chat-menu-item__ic"><InlineIcon kind="copy" size={20} /></span>复制文字
               </button>
-              {attachLabel(menuFor) ? null : (
-              <button
-                type="button"
-                className="ghost-button"
-                data-testid="msg-action-speak"
-                onClick={() => {
-                  if (!speak(menuFor.content, prefs.ttsRate, prefs.ttsVoice)) showToast("当前设备不支持朗读");
-                  setMenuFor(null);
-                }}
-              >
-                <span className="chat-menu-item__ic"><InlineIcon kind="volume" size={20} /></span>朗读
-              </button>
-              )}
               {/* 定版：重新发送仅自己消息（对方消息重生成走聊天设置）；表情消息不重发文本 */}
               {menuFor.role === "user" && menuFor.contentType === "text" && !attachLabel(menuFor) ? (
                 <button type="button" className="ghost-button" data-testid="msg-action-retry"
                   onClick={() => { const row = menuFor; setMenuFor(null); void sendText(row.content, false); }}>
-                  <span className="chat-menu-item__ic"><Icon name="rotate-ccw" size={20} /></span>重新发送（会再消耗一轮 Token）
+                  <span className="chat-menu-item__ic"><Icon name="rotate-ccw" size={20} /></span><span>重新发送<small className="menu-item__hint">会再消耗一轮 Token</small></span>
                 </button>
               ) : null}
               {/* 插件宿主 message.actions：内置动作之后、删除之前（删除恒为末项） */}
@@ -2390,7 +2379,7 @@ export function ChatPage({
                     .catch(() => showToast("删除失败"));
                 }}
               >
-                <span className="chat-menu-item__ic"><InlineIcon kind="trash" size={20} /></span>删除
+                <span className="chat-menu-item__ic"><InlineIcon kind="trash" size={20} /></span>删除这条
               </button>
             </div>
         </Sheet>
@@ -2403,6 +2392,18 @@ export function ChatPage({
               绑定模型 {init.model ?? "未绑定"}（上下文窗口 {init.contextWindow != null ? formatTokens(init.contextWindow) : "未知"}）·
               记忆注入上限 {formatTokens(MEMORY_INJECT_CAP)} Token（仅记忆三层）
             </p>
+            <div className="chat-pat-row">
+              <label className="chat-setting__lab" htmlFor="chat-pat-suffix">
+                拍一拍后缀
+                <small className="chat-setting__sub">
+                  双击头像拍一拍，预览：你拍了拍{friendDisplay}{patSuffix}（留空只显示名字）
+                </small>
+              </label>
+              <input id="chat-pat-suffix" className="text-input chat-pat-row__input"
+                data-testid="chat-pat-suffix" value={patSuffix} maxLength={12}
+                autoComplete="off" placeholder="的肩膀"
+                onChange={(e) => { setPatSuffixState(e.target.value); writePatSuffix(friendId, e.target.value); }} onBlur={() => void persistSchedule({ patSuffix })} />
+            </div>
             <div className="chat-setting-links">
               <button type="button" className="ghost-button" data-testid="chat-setting-memory"
                 onClick={() => { setSettingsOpen(false); setMemoryOpen(true); }}>
@@ -2416,6 +2417,12 @@ export function ChatPage({
                 onClick={() => { setSettingsOpen(false); setSearchOpen(true); }}>查找聊天记录</button>
               <button type="button" className="ghost-button" data-testid="chat-setting-appearance"
                 onClick={() => { setSettingsOpen(false); navigate("/appearance"); }}>聊天背景与气泡</button>
+            </div>
+            <div className="leave-actions">
+              <button type="button" className="ghost-button" disabled={compressing}
+                data-testid="chat-compress-now" onClick={() => void compressNow()}>
+                {compressing ? "压缩中…" : "立即压缩上下文"}<small className="menu-item__hint">旧对话压成摘要，释放占用</small>
+              </button>
             </div>
             {/* 作息总开关（后端 schedule.enabled）：关=没有作息，恒绿点随时聊；
                 开=按起床/睡觉时段走，时段外灰点，并看「休息时回复」子设置 */}
@@ -2454,18 +2461,6 @@ export function ChatPage({
                 ))}
               </div>
             ) : null}
-            <div className="chat-pat-row">
-              <label className="chat-setting__lab" htmlFor="chat-pat-suffix">
-                拍一拍后缀
-                <small className="chat-setting__sub">
-                  双击头像拍一拍，预览：你拍了拍{friendDisplay}{patSuffix}（留空只显示名字）
-                </small>
-              </label>
-              <input id="chat-pat-suffix" className="text-input chat-pat-row__input"
-                data-testid="chat-pat-suffix" value={patSuffix} maxLength={12}
-                autoComplete="off" placeholder="的肩膀"
-                onChange={(e) => { setPatSuffixState(e.target.value); writePatSuffix(friendId, e.target.value); }} onBlur={() => void persistSchedule({ patSuffix })} />
-            </div>
             <label className="switch-row" data-testid="chat-show-thinking">
               <span>显示思考过程</span>
               <input type="checkbox" checked={showThinkingOn}
@@ -2484,11 +2479,7 @@ export function ChatPage({
                 编辑人设与模型
               </button>
               <button type="button" className="ghost-button" data-testid="chat-regenerate"
-                onClick={regenerateLast}>重新生成上一条回复（会再消耗一轮 Token）</button>
-              <button type="button" className="primary-button" disabled={compressing}
-                data-testid="chat-compress-now" onClick={() => void compressNow()}>
-                {compressing ? "压缩中…" : "立即压缩上下文"}
-              </button>
+                onClick={regenerateLast}>重新生成上一条回复<small className="menu-item__hint">会再消耗一轮 Token</small></button>
               <PluginSlot id="chat.settings" friendId={friendId} onAction={() => setSettingsOpen(false)} />
               <button type="button" className="danger-button" data-testid="chat-clear-open"
                 onClick={() => setClearConfirm(true)}>清空聊天记录</button>
@@ -2533,8 +2524,14 @@ export function ChatPage({
           reader.readAsDataURL(f);
         }} />
       {locationOpen ? (
-        <Sheet onClose={() => setLocationOpen(false)} title={<>发送位置</>}>
+        <Sheet onClose={() => setLocationOpen(false)} title={<>所在位置</>}>
           <p className="sheet__hint">输入地点名称（如「西湖断桥」），作为位置消息发送给 {friendDisplay}。</p>
+          <div className="chiprow" role="group" aria-label="常用位置">
+            {["老城区 · 梧桐街", "江边公园", "市图书馆"].map((loc) => (
+              <button type="button" key={loc} data-testid={`location-preset-${loc}`}
+                aria-pressed={locationText === loc} onClick={() => setLocationText(loc)}>{loc}</button>
+            ))}
+          </div>
           <input className="text-input" data-testid="location-input" value={locationText} maxLength={60}
             placeholder="地点名称" autoComplete="off" onChange={(e) => setLocationText(e.target.value)} />
           <div className="leave-actions">
@@ -2597,7 +2594,7 @@ export function ChatPage({
               上面三项分层是估算，只作占比参考，不计量；思考过程不发送、不在合计内。
             </p>
             <div className="leave-actions">
-              <button type="button" className="primary-button" disabled={compressing}
+              <button type="button" className="ghost-button" disabled={compressing}
                 data-testid="chat-ctx-compress" onClick={() => void compressNow()}>
                 {compressing ? "压缩中…" : "立即压缩上下文"}
               </button>
@@ -2642,7 +2639,7 @@ export function ChatPage({
             <div className="anchor-ops" data-testid="memory-anchor-ops">
               <div className="chat-search-row">
                 <input className="text-input chat-search-row__input" data-testid="memory-anchor-input"
-                  value={anchorInput} maxLength={120} placeholder="添加核心锚点（最长 120 字）" autoComplete="off"
+                  value={anchorInput} maxLength={120} placeholder="手动添加一条锚点（最长 120 字）" autoComplete="off"
                   onChange={(e) => setAnchorInput(e.target.value)} />
                 <button type="button" className="primary-button" data-testid="memory-anchor-add"
                   disabled={!anchorInput.trim() || anchorSaving}
@@ -2751,10 +2748,10 @@ export function ChatPage({
 
       {searchOpen ? (
         <Sheet onClose={() => setSearchOpen(false)} title={<>查找聊天记录</>} tall>
-            <p className="sheet__hint">只搜与 {friendDisplay} 的聊天记录，点结果定位到那一条。</p>
+            <p className="sheet__hint">与{friendDisplay}的聊天记录 · 点按定位</p>
             <div className="chat-search-row">
               <input className="text-input chat-search-row__input" data-testid="chat-search-input"
-                value={searchQuery} placeholder="输入关键词" autoComplete="off"
+                value={searchQuery} placeholder={`查找与${friendDisplay}的聊天记录`} autoComplete="off"
                 onChange={(e) => setSearchQuery(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Enter") void runSearch(); }} />
               <button type="button" className="primary-button" data-testid="chat-search-go"
@@ -2763,7 +2760,7 @@ export function ChatPage({
               </button>
             </div>
             {searchState === "done" && searchHits.length === 0 ? (
-              <div className="chat-panel-empty" data-testid="chat-search-empty"><p>没有找到相关消息，换个关键词试试</p></div>
+              <div className="chat-panel-empty" data-testid="chat-search-empty"><p>{searchQuery.trim() ? `没有找到「${searchQuery.trim()}」` : "还没有聊天记录"}</p></div>
             ) : (
               <ul className="usage-list chat-search-results" data-testid="chat-search-results">
                 {searchHits.map((hit) => (
@@ -2783,11 +2780,11 @@ export function ChatPage({
 
       {clearConfirm ? (
         <Sheet onClose={() => setClearConfirm(false)} title={<>清空聊天记录？</>} closeOnMask={false}>
-            <p className="sheet__hint">与 {friendDisplay} 的对话会被删除，朋友人设与记忆保留。上下文占用随之归零。</p>
-            <div className="form-actions">
-              <button type="button" className="ghost-button" onClick={() => setClearConfirm(false)}>取消</button>
+            <p className="sheet__hint">与这位朋友的对话会被删除，朋友人设与记忆保留。上下文占用随之归零。</p>
+            <div className="form-actions form-actions--column">
               <button type="button" className="danger-button" data-testid="chat-clear-confirm"
                 onClick={() => void clearChat()}>确认清空</button>
+              <button type="button" className="ghost-button" onClick={() => setClearConfirm(false)}>取消</button>
             </div>
         </Sheet>
       ) : null}

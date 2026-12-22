@@ -1524,3 +1524,64 @@
   color: var(--ink-3);
   margin-bottom: 4px;
 }
+
+/* ===== A组复刻修复（消息/聊天/通讯录/新建，对照定版 demo）===== */
+/* 聊天顶栏返回钮左移 8（demo .topbar 返回 margin-left:-8px） */
+.chat-page .chat-topbar > .icon-button:first-child { margin-left: -8px; }
+/* 引用条内部跳转钮（demo #quote-jump：占满、左对齐、单行截断） */
+.chat-page .chat-quote__jump {
+  flex: 1; min-width: 0; min-height: 32px; padding: 0;
+  background: transparent; border: none; color: inherit;
+  font-size: inherit; text-align: left;
+  display: flex; align-items: center;
+}
+/* 消息操作预览（demo #msgact-quote：surface-2 底、圆角12、padding10/12、max96） */
+.chat-page .chat-menu-preview {
+  background: var(--surface-2); border-radius: var(--r-md);
+  padding: 10px 12px; line-height: 1.6; max-height: 96px;
+}
+/* 菜单分隔线左缩进 40（demo .menu-item+.menu-item::before left:40px） */
+.chat-page .chat-menu-actions > button + button::before { left: 40px; }
+/* 语音面板（demo .inpanel+#panel-voice：顶线、padding12/20、无红底，钮 42 高） */
+.chat-page .chat-voice-panel {
+  flex: none; background: var(--bg); border-top: 1px solid var(--line);
+  padding: var(--sp-3) var(--page-x) calc(var(--sp-3) + max(var(--safe-bottom), var(--bottom-padding, 0px)));
+}
+.chat-page .chat-voice-bar {
+  margin: 0; padding: 0; background: transparent; border-radius: 0;
+  gap: var(--sp-3);
+}
+.chat-page .chat-voice-bar__wave {
+  flex: 1; display: flex; gap: 3px; align-items: center; justify-content: center; height: 36px;
+}
+.chat-page .chat-voice-bar__time { color: var(--ink-2); font-weight: var(--fw-normal); }
+.chat-page .chat-voice-bar .ghost-button,
+.chat-page .chat-voice-bar__done {
+  min-height: 42px; height: 42px; width: auto; padding: 0 18px; flex: none;
+}
+/* 默认表情网格 max-height 140 内滚（demo .emoji-grid） */
+.chat-page .chat-emoji-panel__grid { max-height: 140px; overflow-y: auto; scrollbar-width: none; }
+.chat-page .chat-emoji-panel__grid::-webkit-scrollbar { display: none; }
+/* 文件/名片气泡 min-width 190（demo .file-bub）；名片同构 */
+.chat-page .msg-bubble--file,
+.chat-page .msg-bubble--location { min-width: 190px; }
+.chat-page .msg-friend-card {
+  display: inline-flex; align-items: center; gap: 10px; min-width: 190px;
+}
+/* 用量/记忆/提示词包抽屉列表改 kv 行（demo .kv：13字、padding10/0、底线 line） */
+.chat-page .usage-list { gap: 0; }
+.chat-page .usage-list > li {
+  background: transparent; border-radius: 0;
+  padding: 10px 0; border-bottom: 1px solid var(--line);
+  font-size: var(--fs-sub); line-height: 1.6;
+}
+.chat-page .usage-list > li:last-child { border-bottom: none; }
+/* 位置预设 chips（demo .chiprow：36 高胶囊 surface-2） */
+.chat-page .chiprow { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin: 0 0 var(--sp-3); }
+.chat-page .chiprow button {
+  min-height: 36px; padding: 0 14px; border: none; border-radius: var(--r-pill);
+  background: var(--surface-2); font-size: var(--fs-sub); color: var(--ink-2);
+}
+.chat-page .chiprow button[aria-pressed="true"] {
+  background: var(--accent); color: var(--accent-ink); font-weight: 600;
+}

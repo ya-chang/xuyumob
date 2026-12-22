@@ -132,8 +132,8 @@ export function MeEditPage(): ReactElement {
         ) : (
           <>
             <label className="me-avatar-edit">
-              <Avatar src={profile.avatar} name={profile.name} size={72} />
-              <span className="me-avatar-edit__hint">点击更换头像（可裁剪，本地处理，原图不外发）</span>
+              <Avatar src={profile.avatar} name={profile.name} size={64} />
+              <span className="me-avatar-edit__hint">换头像</span>
               <input
                 type="file"
                 accept="image/*"
@@ -161,19 +161,18 @@ export function MeEditPage(): ReactElement {
             </label>
 
             <label className="field">
-              <span className="field__label">个性签名（{profile.signature.length}/120）</span>
+              <span className="field__label">签名（{profile.signature.length}/120）</span>
               <textarea
                 className="field__input field__input--area"
                 rows={3}
                 value={profile.signature}
                 maxLength={120}
-                placeholder="这个人很酷，什么都没写"
+                placeholder=""
                 onChange={(e) => setProfile((p) => ({ ...p, signature: e.target.value }))}
                 data-testid="me-edit-signature"
               />
             </label>
-            {/* M9②：拍自己时的后缀（settings.me.pat_suffix；聊天页「你拍了拍自己＋后缀」消费） */}             <label className="field">               <span className="field__label">拍自己时的后缀</span>               <input                 className="field__input"                 type="text"                 value={patSuffix}                 maxLength={16}                 placeholder="的肩膀（默认）"                 onChange={(e) => setPatSuffix(e.target.value)}                 data-testid="me-edit-pat-suffix"               />               <span className="hint-line">拍一拍自己时显示成「你拍了拍自己＋这里」，留空用默认「的肩膀」。随备份一起走。</span>             </label>
-            <p className="hint-line">资料只保存在本机，没有账号，也没有云同步。</p>
+            {/* M9②：拍自己时的后缀（settings.me.pat_suffix；聊天页「你拍了拍自己＋后缀」消费） */}             <label className="field">               <span className="field__label">拍自己时的后缀</span>               <input                 className="field__input"                 type="text"                 value={patSuffix}                 maxLength={12}                 placeholder="例如：的脑袋"                 onChange={(e) => setPatSuffix(e.target.value)}                 data-testid="me-edit-pat-suffix"               />               <span className="hint-line">聊天里双击自己头像时显示。</span>             </label>
           </>
         )}
       </div>

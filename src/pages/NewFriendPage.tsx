@@ -83,7 +83,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
   const [busy, setBusy] = useState(false);
   // 定版 P08 三段：从模板 / 空白新建 / 导入
   const [seg, setSeg] = useState<"template" | "blank" | "import">("template");
-  const [templatePreview, setTemplatePreview] = useState<(typeof FRIEND_TEMPLATES)[number] | null>(null);
+  const [templatePreview, setTemplatePreview] = useState<(typeof FRIEND_TEMPLATES)[number] | null>(FRIEND_TEMPLATES[0] ?? null);
   const [blank, setBlank] = useState({ name: "", remark: "", signature: "", groupName: "" });
   const [scanMsg, setScanMsg] = useState<string | null>(null);
   const [scanning, setScanning] = useState(false);
@@ -227,9 +227,6 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
     <section className="secondary-page" data-testid="secondary-P08" data-page-id="P08">
       <PageHeader title="新建朋友" onBack={() => goBack(parentTab)} testId="secondary-header-P08" />
       <div className="page-scroll" data-testid="secondary-scroll-P08">
-        <p className="hint-line" data-testid="p08-intro">
-          自己设定人设、作息与说话方式；模板只是起点，网名、备注、人设、作息都能改。创建后先绑定模型，才能开始聊天。
-        </p>
         <div className="segmented" data-testid="p08-tabs">
           {([["template", "从模板"], ["blank", "空白新建"], ["import", "导入"]] as const).map(([v, label]) => (
             <button key={v} type="button" className={`segmented__item ${seg === v ? "is-active" : ""}`}
@@ -240,11 +237,11 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
 
         {seg === "template" ? (
           <>
-            <h2 className="section-title">从模板创建</h2>
             <div className="template-grid" data-testid="p08-templates">
               {FRIEND_TEMPLATES.map((t) => (
-                <button type="button" key={t.id} className="template-card"
+                <button type="button" key={t.id} className={`template-card ${templatePreview?.id === t.id ? "template-card--on" : ""}`}
                   onClick={() => setTemplatePreview(t)}
+                  aria-pressed={templatePreview?.id === t.id}
                   aria-label={`预览模板「${t.name}」`} data-testid={`p08-template-${t.id}`}>
                   <span className="template-card__ava" aria-hidden="true">{t.name.slice(0, 1)}</span>
                   <span className="template-card__name">{t.name}</span>
@@ -252,26 +249,44 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
                 </button>
               ))}
             </div>
-            <p className="hint-line">点模板先预览人设，再决定是否用它创建。</p>
+            {templatePreview ? (() => {
+              const d = templatePreview.build();
+              return (
+                <div className="template-preview-card" data-testid="p08-template-preview">
+                  <b>{templatePreview.name}</b>
+                  <p className="hint-line">
+                    {templatePreview.blurb} · 网名「{d.name}」。性格：{d.persona.fields.personality || "—"}；
+                    背景：{d.persona.fields.background || "—"}；说话方式：{d.persona.fields.speaking || "—"}；
+                    关系定位：{d.persona.fields.relation || "—"}；开场白：{d.persona.greeting || "—"}；
+                    作息：{d.schedule.start} – {d.schedule.end}。创建后可改网名、备注、人设、作息与说话方式，再绑定模型开始聊天。
+                  </p>
+                </div>
+              );
+            })() : null}
+            <button type="button" className="primary-button" data-testid="p08-template-use" disabled={!templatePreview}
+              onClick={() => { if (!templatePreview) return; setPendingDraft(templatePreview.build()); navigate("/friend-edit/new"); }}>
+              用这个模板创建
+            </button>
+            <p className="hint-line">模板只是起点，人设、作息、说话方式都能改。</p>
           </>
         ) : null}
 
         {seg === "blank" ? (
           <div data-testid="p08-blank-form">
             <label className="field"><span className="field__label">网名</span>
-              <input className="field__input" value={blank.name} data-testid="p08-blank-name"
-                onChange={(e) => setBlank({ ...blank, name: e.target.value })} placeholder="朋友的网名" /></label>
+              <input className="field__input" value={blank.name} data-testid="p08-blank-name" maxLength={12} autoComplete="off"
+                onChange={(e) => setBlank({ ...blank, name: e.target.value })} placeholder="他自己的昵称，例如：沈清晏" /></label>
             <label className="field"><span className="field__label">备注（可选）</span>
-              <input className="field__input" value={blank.remark} data-testid="p08-blank-remark"
-                onChange={(e) => setBlank({ ...blank, remark: e.target.value })} /></label>
+              <input className="field__input" value={blank.remark} data-testid="p08-blank-remark" maxLength={12} autoComplete="off"
+                onChange={(e) => setBlank({ ...blank, remark: e.target.value })} placeholder="各处显示这个，留空显示网名" /></label>
             <label className="field"><span className="field__label">一句话签名</span>
-              <input className="field__input" value={blank.signature} data-testid="p08-blank-signature"
-                onChange={(e) => setBlank({ ...blank, signature: e.target.value })} /></label>
+              <input className="field__input" value={blank.signature} data-testid="p08-blank-signature" maxLength={40} autoComplete="off"
+                onChange={(e) => setBlank({ ...blank, signature: e.target.value })} placeholder="他是怎样的人" /></label>
             <div className="form-field"><span className="form-label">分组</span>
               <div className="segmented" data-testid="p08-blank-group">
                 {["", "朋友", "常聊", "家人", "工作"].map((g) => (
                   <button key={g || "none"} type="button" className={`segmented__item ${blank.groupName === g ? "is-active" : ""}`}
-                    aria-pressed={blank.groupName === g} onClick={() => setBlank({ ...blank, groupName: g })}>{g || "不分组"}</button>
+                    aria-pressed={blank.groupName === g} onClick={() => setBlank({ ...blank, groupName: g })}>{g || "未分组"}</button>
                 ))}
               </div>
             </div>
@@ -330,31 +345,6 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
           onChange={(e) => { const f = e.target.files?.[0]; if (f) void pickFile(f); e.target.value = ""; }} />
       </div>
 
-      {templatePreview ? (() => {
-        const d = templatePreview.build();
-        return (
-        <Sheet onClose={() => setTemplatePreview(null)} testId="p08-template-preview" title={<>{templatePreview.name}</>}>
-            <p className="hint-line">{templatePreview.blurb} · 网名「{d.name}」</p>
-            <ul className="perm-list">
-              <li>性格：{d.persona.fields.personality || "—"}</li>
-              <li>背景：{d.persona.fields.background || "—"}</li>
-              <li>说话方式：{d.persona.fields.speaking || "—"}</li>
-              <li>关系：{d.persona.fields.relation || "—"}</li>
-              <li>开场白：{d.persona.greeting || "—"}</li>
-              <li>作息：{d.schedule.start} – {d.schedule.end}</li>
-            </ul>
-            <p className="hint-line">模板只是起点，人设、作息、说话方式都能改。</p>
-            <div className="form-actions">
-              <button type="button" className="ghost-button" onClick={() => setTemplatePreview(null)}>取消</button>
-              <button type="button" className="primary-button" data-testid="p08-template-use"
-                onClick={() => { setPendingDraft(templatePreview.build()); setTemplatePreview(null); navigate("/friend-edit/new"); }}>
-                用这个模板创建
-              </button>
-            </div>
-        </Sheet>
-        );
-      })() : null}
-
       {importing ? <div className="saving-tip" data-testid="p08-importing">解析角色卡中…</div> : null}
 
       {importError ? (
@@ -375,14 +365,18 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
                 {preview.card.avatar ? (
                   <img src={preview.card.avatar} alt="" className="preview-avatar" data-testid="p08-preview-avatar" onError={hideBrokenImg} />
                 ) : (
-                  <Icon name="user" size={26} />
+                  <span aria-hidden="true">{preview.card.name.slice(0, 1)}</span>
                 )}
               </span>
               <div>
                 <p className="preview-name" data-testid="p08-preview-name">{preview.card.name}</p>
-                <p className="hint-line">{preview.card.sourceKind === "png" ? "PNG 角色卡" : "JSON 角色卡"}</p>
+                <p className="hint-line">角色卡 V2 · 含世界书 {preview.card.worldbook.length} 条 · 开场白 {preview.card.firstMes ? 1 : 0} 条</p>
               </div>
             </div>
+            <span className="tag-chip">可导入</span>
+            <div className="memory-kv"><span>性格</span><b>{preview.card.personality || "—"}</b></div>
+            <div className="memory-kv"><span>说话方式</span><b>{preview.draft.persona.fields.speaking || "—"}</b></div>
+            <div className="memory-kv"><span>预计注入</span><b>约 {formatTokens(roughTokens(personaText))} Token / 轮</b></div>
             <p data-testid="p08-preview-summary">人设摘要：{personaSummary || "（无）"}</p>
             <p data-testid="p08-preview-tokens">
               粗略估算约 {formatTokens(roughTokens(personaText))} Token（粗略估算，不计量不落库）
@@ -424,7 +418,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
                 "无"
               )}
             </div>
-            <p className="hint-line">导入内容不带任何 API Key / 模型服务信息；导入后需为朋友单独绑定模型。</p>
+            <p className="hint-line">导入前先预览；密钥与聊天记录不在角色卡里。导入后需为朋友单独绑定模型。</p>
             <div className="form-actions">
               <button type="button" className="ghost-button" onClick={() => setPreview(null)} disabled={busy} data-testid="p08-preview-cancel">
                 取消

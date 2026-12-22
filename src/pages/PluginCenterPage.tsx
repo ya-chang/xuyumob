@@ -410,7 +410,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
             disabled={busy === "local"}
             onClick={() => fileRef.current?.click()}
           >
-            {busy === "local" ? "解析中…" : "本地导入"}
+            {busy === "local" ? "解析中…" : "导入本地插件包"}
           </button>
           <input
             ref={fileRef}
@@ -439,6 +439,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
               onChange={(e) => { setMarks(e.target.checked); setSlotMarks(e.target.checked); }} />
           </label>
         </div>
+        <p className="hint-line" data-testid="p11-instant-note">开关即时生效：关掉表情类插件，聊天表情面板立刻变空态；启用带入口的插件，底栏与顶栏立刻多出入口。</p>
         <div className="segmented segmented--scroll" data-testid="p11-cats">
           {CATS.map(([v, label]) => (
             <button key={v} type="button" className={`segmented__item ${cat === v ? "is-active" : ""}`}
@@ -738,7 +739,9 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                     onClick={() => {
                       setScopeChoice(v);
                       // 与 PluginSlot 详情同一口径：settings 表 plugin.scope.<id> + 广播刷新各挂点
-                      setPluginScopeOverride(detail.id, v === "global" ? "global" : `friend:${scopeFriendId}`);
+                      // 未选朋友时不写 friend:（空）——那会让入口在所有朋友处消失；选了朋友再落
+                      if (v === "global") setPluginScopeOverride(detail.id, "global");
+                      else if (scopeFriendId) setPluginScopeOverride(detail.id, `friend:${scopeFriendId}`);
                     }}>{label}</button>
                 ))}
               </div>
@@ -786,8 +789,22 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                 取消
               </button>
               {detailKind === "installed" && detailInstalled ? (
+                <>
+                <button type="button" className="ghost-button" data-testid="p11-detail-toggle" disabled={toggling === detailInstalled.id}
+                  onClick={async () => {
+                    const target = detailInstalled; const next = !target.enabled;
+                    setToggling(target.id);
+                    try {
+                      await pluginApi.setEnabled(target.id, next);
+                      window.dispatchEvent(new CustomEvent("xuyu-plugins-changed"));
+                      if (target.kind === "theme") await syncThemePack(target.id, next).catch(() => undefined);
+                      setDetailInstalled({ ...target, enabled: next });
+                      await refreshInstalled();
+                    } catch (e) { setToast(String(e)); } finally { setToggling(null); }
+                  }}>{detailInstalled.enabled ? "停用" : "启用"}</button>
                 <button type="button" className="danger-button" data-testid="p11-detail-uninstall"
                   onClick={() => { setConfirmRemove(detailInstalled); setDetail(null); }}>卸载</button>
+                </>
               ) : detailKind === "market" ? (
                 <button
                   type="button"
@@ -823,6 +840,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
             <textarea className="text-input" rows={5} value={packEdit.content} data-testid="p11-pack-content"
               placeholder="启用后每轮都会带上这段要求"
               onChange={(e) => setPackEdit({ ...packEdit, content: e.target.value })} /></label>
+          <p className="hint-line" data-testid="p11-pack-estimate">预计每轮约 {Math.ceil(packEdit.content.length / 2)} Token（按字数粗估，实际以接口 usage 为准）；启用的包每轮自动注入并计入上下文条，表情面板芯片只临时插入一次。</p>
           <div className="form-field"><span className="form-label">生效范围</span>
             <div className="segmented" data-testid="p11-pack-scope">
               {([["global", "全局"], ["friend", "按朋友"]] as const).map(([v, label]) => (

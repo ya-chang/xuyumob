@@ -18,15 +18,13 @@ import { TokenspecPage } from "./TokenspecPage";
 
 type SecondaryRoute = Extract<Route, { kind: "secondary" }>;
 
-const PLACEHOLDER_DESC: Record<string, string> = {
-  P13: "数据备份：导出、恢复与快照回滚。",
-};
+const PLACEHOLDER_DESC: Record<string, string> = {};
 
 interface SecondaryPageProps {
   route: SecondaryRoute;
 }
 
-/** 二级页统一分发（M2 起社交壳页面全部接入，剩余占位仅 P10/P11/P13/P14/P15）。 */
+/** 二级页统一分发：P05–P16 全部接入真实页面，占位仅兜底未知 pageId。 */
 export function SecondaryPage({ route }: SecondaryPageProps) {
   if (route.pageId === "P05") {
     return <ChatPage parentTab={route.parentTab} friendId={route.params.friendId ?? ""} />;
@@ -71,7 +69,7 @@ export function SecondaryPage({ route }: SecondaryPageProps) {
     return <AboutPage parentTab={route.parentTab} />;
   }
   if (route.pageId === "P16") {
-    return <TokenspecPage />;
+    return <TokenspecPage parentTab={route.parentTab} />;
   }
   if (route.pageId === "P00") {
     return <OnboardingPage />;

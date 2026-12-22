@@ -3685,3 +3685,61 @@ img, video { max-width: 100%; }
 .switch-row { min-height: 44px; }
 .plugin-switch { min-width: 44px; min-height: 44px; }
 /* 字母索引 24 项一屏 scrubber 为物理例外（44px 高需 1056px），保持紧凑行高 */
+
+/* ===== B组修复段（朋友详情/编辑/新建/动态/编辑资料/引导，对照定版Demo） ===== */
+/* 新建朋友：模板选中态 outline2 accent（demo .tpl-card.on）+ 内联预览卡（demo .card） */
+[data-testid="secondary-P08"] .template-card--on { outline: 2px solid var(--accent); outline-offset: -2px; }
+[data-testid="secondary-P08"] .template-preview-card {
+  margin: var(--sp-4) 0; padding: var(--sp-4);
+  border-radius: var(--r-lg); background: var(--surface-2);
+}
+[data-testid="secondary-P08"] .template-preview-card .hint-line { margin: 4px 0 0; line-height: 1.75; }
+/* 编辑资料：头像64 r-lg + 换头像钮 h42 横排（demo profile-edit） */
+[data-testid="me-edit-page"] .me-avatar-edit {
+  flex-direction: row; align-items: center; justify-content: flex-start;
+  gap: var(--sp-4); padding: var(--sp-2) 0 var(--sp-5); cursor: pointer;
+}
+[data-testid="me-edit-page"] .me-avatar-edit__hint {
+  display: inline-flex; align-items: center; height: 42px; padding: 0 20px;
+  border-radius: var(--r-pill); background: var(--surface-2);
+  color: var(--ink); font-size: var(--fs-body);
+}
+/* 引导：顶栏形态（demo topbar 返回+标题），正文不再重复大标题；步骤卡标题含序号，藏数字圆 */
+[data-testid="page-onboarding"] { padding-top: 0; }
+[data-testid="page-onboarding"] .page-header { margin: 0 calc(-1 * var(--page-x)); }
+[data-testid="page-onboarding"] .onboarding__step-num { display: none; }
+[data-testid="page-onboarding"] .onboarding__body--steps { padding-top: var(--sp-4); }
+/* 动态发布：位置行 setrow 形（label 左、值右对齐）+ 谁可以看 seg 宽150（demo mc-vis） */
+[data-testid="moment-publish-page"] .moment-location {
+  min-height: var(--row-h-sm, 54px); margin: 0 0 var(--sp-3);
+  padding: 0 var(--page-x); border: none; border-radius: var(--r-lg);
+  background: var(--surface-2); color: var(--ink); font-size: var(--fs-body);
+}
+[data-testid="moment-publish-page"] .moment-location input { text-align: right; color: var(--ink-3); font-size: var(--fs-sub); }
+[data-testid="moment-publish-page"] .moment-visibility {
+  display: flex; align-items: center; gap: var(--sp-3);
+  min-height: var(--row-h-sm, 54px); margin: 0 0 var(--sp-3);
+  padding: 0 var(--page-x); border-radius: var(--r-lg); background: var(--surface-2);
+}
+[data-testid="moment-publish-page"] .moment-visibility__title { flex: 1; margin: 0; font-size: var(--fs-body); }
+[data-testid="moment-publish-page"] .moment-visibility__seg { width: 150px; flex: none; }
+[data-testid="moment-publish-page"] .moment-editor { border-radius: var(--r-md); background: var(--surface-2); }
+/* 动态详情评论：demo .comment 行（10px 0、line 分隔、fs-sub） */
+[data-testid="moment-detail-page"] .moment-comments { list-style: none; margin: 0; padding: 0; }
+[data-testid="moment-detail-page"] .moment-comments li {
+  display: flex; align-items: flex-start; gap: var(--sp-2);
+  padding: 10px 0; border-bottom: 1px solid var(--line);
+  font-size: var(--fs-sub); line-height: 1.6; overflow-wrap: anywhere;
+}
+[data-testid="moment-detail-page"] .moment-comments li:last-child { border-bottom: 0; }
+
+/* ===== A组复刻修复（消息/通讯录/新建抽屉，对照定版 demo）===== */
+/* 搜索结果行 68 高（demo .row）；分组标题同 group-h 节奏 */
+.app-shell .tab-panel .search-hit { min-height: var(--row-h); }
+/* 菜单分隔线左缩进 40（demo .menu-item+.menu-item::before left:40px），仅 A组抽屉 */
+[data-testid="messages-plus-sheet"] .leave-actions > button,
+[data-testid="contacts-plus-sheet"] .leave-actions > button,
+[data-testid="conversation-action-sheet"] .leave-actions > button,
+[data-testid="contacts-action-sheet"] .leave-actions > button {
+  background-image: linear-gradient(to right, transparent 40px, var(--line) 40px);
+}

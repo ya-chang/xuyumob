@@ -1660,3 +1660,15 @@ input[type="range"].field__input {
 }
 .worldbook-add:active { background: var(--surface-2); }
 .worldbook-add--block { width: 100%; margin-top: var(--sp-3); }
+
+/* —— C组复刻审计修复段（外观/插件/服务商/备份/设置/关于/Tokenspec）—— */
+/* 外观预览气泡跟随气泡形状/边框变量，与聊天页同源 */
+.theme-preview__bubble { border-radius: var(--bubble-radius, 18px); border: var(--bubble-border-width, 0px) solid var(--bubble-border-color, transparent); }
+.theme-preview__bubble--mine { border-radius: var(--bubble-radius-me, 18px); color: var(--bubble-self-text, var(--ink)); }
+/* 背景色块与窗口预设触控下限 44px */
+.bg-swatches button { min-height: 44px; }
+[data-testid="p12-window-presets"] .segmented__item { min-height: 44px; }
+/* 插件详情动作行（启用/停用+卸载）窄屏换行不挤压 */
+[data-testid="p11-detail"] .form-actions { flex-wrap: wrap; }
+/* 关于页版本两行行高 */
+.about-hero__version { line-height: 1.6; }

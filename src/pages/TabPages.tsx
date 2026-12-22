@@ -18,6 +18,7 @@ import { navigate, useNav, type TabKey } from "../lib/router";
 import { navHint } from "../lib/nav-hint";
 import { isResting } from "../lib/presence";
 import { displayName } from "../lib/display";
+import { formatTokens } from "../lib/num";
 import { PluginSlot } from "../components/PluginSlot";
 import { ImageCropper } from "../components/ImageCropper";
 import { SETTING_KEYS } from "../lib/api";
@@ -180,7 +181,7 @@ function previewOf(c: ConversationOverview): string {
   if (PREVIEW_KINDS.some((k) => raw.startsWith(k))) return raw;
   if (c.lastStatus === "typing" || c.lastStatus === "generating") return "正在输入…";
   if (c.lastStatus === "failed") return "发送失败，点击重试";
-  return raw || "打个招呼吧";
+  return raw || "暂无消息";
 }
 
 // 搜索命中时间（M3 审计⑨）：显示完整日期时间，便于定位。
@@ -268,16 +269,19 @@ function PlusSheet({ testPrefix, onClose }: { testPrefix: string; onClose: () =>
       <div className="leave-actions">
         <button type="button" className="ghost-button" data-testid={`${testPrefix}-plus-new-friend`}
           onClick={go(() => { navHint.friendPageTab = "blank"; navigate("/friend-new"); })}>
+          <Icon name="user" size={19} />
           新建朋友
           <small className="menu-item__hint">自己设定人设、作息与说话方式</small>
         </button>
         <button type="button" className="ghost-button" data-testid={`${testPrefix}-plus-template`}
           onClick={go(() => { navHint.friendPageTab = "template"; navigate("/friend-new"); })}>
+          <Icon name="square" size={19} />
           从模板开始
           <small className="menu-item__hint">书店店主、夜班电台主持等</small>
         </button>
         <button type="button" className="ghost-button" data-testid={`${testPrefix}-plus-import-card`}
           onClick={go(() => { navHint.friendPageTab = "import"; navigate("/friend-new"); })}>
+          <Icon name="download" size={19} />
           导入角色卡
           <small className="menu-item__hint">高级 · V2 格式，导入前先预览</small>
         </button>
@@ -286,10 +290,10 @@ function PlusSheet({ testPrefix, onClose }: { testPrefix: string; onClose: () =>
             try { localStorage.setItem("xuyu.friendPage.scan", "1"); } catch { /* 忽略 */ }
             navigate("/friend-new");
           })}>
+          <Icon name="aperture" size={19} />
           扫一扫
           <small className="menu-item__hint">导入朋友分享包</small>
         </button>
-        <button type="button" className="ghost-button" onClick={onClose}>取消</button>
       </div>
     </Sheet>
   );
@@ -311,16 +315,9 @@ function MessagesTab() {
   const [searchBusy, setSearchBusy] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [toast, setToast] = useToast();
-  const [hintDismissed, setHintDismissed] = useState(() => {
-    try {
-      return localStorage.getItem("xuyu.dismiss.modelHint") === "1";
-    } catch {
-      return false;
-    }
-  });
   // 未绑模型提示（定版文案）：按朋友 modelBound 实时计数，全部绑好自动消失。
   const unboundCount = friends.filter((f) => !f.modelBound).length;
-  const modelHint = loaded && unboundCount > 0 && !hintDismissed;
+  const modelHint = loaded && unboundCount > 0;
   // 100 会话分页增量加载（M3 审计⑨）
   const CONV_PAGE = 100;
   const [convLimit, setConvLimit] = useState(CONV_PAGE);
@@ -459,11 +456,11 @@ function MessagesTab() {
               <button
               type="button"
               className="icon-button"
-              aria-label="更多入口"
+              aria-label="新建"
               data-testid="messages-plus"
               onClick={() => setPlusOpen(true)}
             >
-              <Icon name="plus" size={24} />
+              <Icon name="plus" size={22} />
               </button>
             </>
           }
@@ -500,35 +497,36 @@ function MessagesTab() {
               <button type="button" className="model-hint__action" onClick={() => navigate("/model-service")}>
                 去绑定
               </button>
-              <button
-                type="button"
-                className="icon-button"
-                aria-label="关闭提示"
-                data-testid="messages-model-hint-close"
-                onClick={() => {
-                  setHintDismissed(true);
-                  try {
-                    localStorage.setItem("xuyu.dismiss.modelHint", "1");
-                  } catch {
-                    // 忽略
-                  }
-                }}
-              >
-                <Icon name="x" size={14} />
-              </button>
             </div>
           ) : null}
         </PageHeader>
         {searching ? (
           <div className="search-results" data-testid="search-results">
             {!query.trim() ? (
-              <p className="placeholder-note">输入关键词，本地搜索朋友与聊天记录（网名、备注都能搜）</p>
+              <>
+                <h3 className="search-group-title">全部朋友</h3>
+                {friends.map((f) => (
+                  <button
+                    type="button"
+                    className="search-hit"
+                    key={f.id}
+                    data-testid={`search-friend-${f.id}`}
+                    onClick={() => navigate(`/chat/${f.id}`)}
+                  >
+                    <Avatar src={f.avatar} name={f.name} />
+                    <span className="search-hit__text">
+                      <span className="search-hit__name">{displayName(f)}</span>
+                      {f.signature ? <span className="search-hit__snippet">{f.signature}</span> : null}
+                    </span>
+                  </button>
+                ))}
+              </>
             ) : searchBusy && !hits ? (
               <p className="placeholder-note" role="status">搜索中…</p>
             ) : hits && hits.friends.length === 0 && hits.messages.length === 0 && hits.moments.length === 0 ? (
               <div className="state-card" data-testid="search-empty">
-                <p>没有找到相关内容</p>
-                <p className="state-card__hint">换个关键词试试</p>
+                <p>没有找到「{query.trim()}」</p>
+                <p className="state-card__hint">换个关键词，或检查网名 / 备注</p>
               </div>
             ) : (
               hits && (
@@ -544,8 +542,13 @@ function MessagesTab() {
                           data-testid={`search-friend-${h.friendId}`}
                           onClick={() => navigate(`/chat/${h.friendId}`)}
                         >
-                          <Avatar src={h.avatar} name={h.friendName} size={36} />
-                          <span className="search-hit__name">{displayName(friends.find((f) => f.id === h.friendId) ?? { name: h.friendName })}</span>
+                          <Avatar src={h.avatar} name={h.friendName} />
+                          <span className="search-hit__text">
+                            <span className="search-hit__name">{displayName(friends.find((f) => f.id === h.friendId) ?? { name: h.friendName })}</span>
+                            {friends.find((f) => f.id === h.friendId)?.signature ? (
+                              <span className="search-hit__snippet">{friends.find((f) => f.id === h.friendId)?.signature}</span>
+                            ) : null}
+                          </span>
                         </button>
                       ))}
                     </>
@@ -728,18 +731,6 @@ function MessagesTab() {
               <button
                 type="button"
                 className="ghost-button"
-                data-testid="conversation-action-read"
-                onClick={() => {
-                  const c = actionFor;
-                  setActionFor(null);
-                  void socialApi.conversationMarkRead(c.friendId).then(reload).catch(() => setToast("标为已读没成功，再试一次"));
-                }}
-              >
-                标为已读
-              </button>
-              <button
-                type="button"
-                className="ghost-button"
                 data-testid="conversation-action-pin"
                 onClick={() => {
                   const c = actionFor;
@@ -750,7 +741,8 @@ function MessagesTab() {
                     .catch(() => setToast("置顶切换没成功，再试一次"));
                 }}
               >
-                {actionFor.pinned ? "取消置顶" : "置顶"}
+                <Icon name="arrow-up" size={19} />
+                {actionFor.pinned ? "取消置顶" : "置顶会话"}
               </button>
               <button
                 type="button"
@@ -765,7 +757,34 @@ function MessagesTab() {
                     .catch(() => setToast("免打扰切换没成功，再试一次"));
                 }}
               >
-                {actionFor.muted ? "取消免打扰" : "免打扰"}
+                <Icon name="moon" size={19} />
+                {actionFor.muted ? "取消免打扰" : "消息免打扰"}
+              </button>
+              <button
+                type="button"
+                className="ghost-button"
+                data-testid="conversation-action-read"
+                onClick={() => {
+                  const c = actionFor;
+                  setActionFor(null);
+                  void socialApi.conversationMarkRead(c.friendId).then(reload).catch(() => setToast("标为已读没成功，再试一次"));
+                }}
+              >
+                <Icon name="check" size={19} />
+                标为已读
+              </button>
+              <button
+                type="button"
+                className="ghost-button"
+                data-testid="conversation-action-friend"
+                onClick={() => {
+                  const c = actionFor;
+                  setActionFor(null);
+                  navigate(`/friend/${c.friendId}`);
+                }}
+              >
+                <Icon name="user" size={19} />
+                查看朋友详情
               </button>
               <button
                 type="button"
@@ -776,10 +795,9 @@ function MessagesTab() {
                   setActionFor(null);
                 }}
               >
+                <Icon name="trash" size={19} />
                 删除会话
-              </button>
-              <button type="button" className="ghost-button" onClick={() => setActionFor(null)}>
-                取消
+                <small className="menu-item__hint">朋友与记忆保留</small>
               </button>
             </div>
         </Sheet>
@@ -1053,15 +1071,19 @@ function ContactsTab() {
   const addGroup = async () => {
     const name = newGroupName.trim();
     if (!name || groupAddBusy) return;
+    if (name === "全部") {
+      setToast("「全部」是筛选名，不能作分组名");
+      return;
+    }
     if (knownGroups.includes(name)) {
-      setToast(`分组「${name}」已存在`);
+      setToast("这个分组已存在");
       return;
     }
     setGroupAddBusy(true);
     try {
       await m9Api.groupEnsure(name);
       setNewGroupName("");
-      setToast(`已新增分组「${name}」`);
+      setToast(`已添加分组「${name}」，通讯录筛选与分组段已同步`);
       void reload();
     } catch {
       setToast("新增分组没成功，再试一次");
@@ -1087,11 +1109,11 @@ function ContactsTab() {
               <button
               type="button"
               className="icon-button"
-              aria-label="更多入口"
+              aria-label="添加朋友"
               data-testid="contacts-plus"
               onClick={() => setPlusOpen(true)}
             >
-              <Icon name="plus" size={24} />
+              <Icon name="plus" size={22} />
               </button>
             </>
           }
@@ -1132,7 +1154,7 @@ function ContactsTab() {
                   onClick={() => setFilterGroup(filterGroup === g ? null : g)}
                 >
                   <span className="friend-chip__label">{g}</span>
-                  <span className="friend-chip__count">{count}</span>
+                  {count > 0 ? <span className="friend-chip__count">{count}</span> : null}
                 </button>
               ))}
             </div>
@@ -1183,10 +1205,10 @@ function ContactsTab() {
               导入角色卡
             </button>
           </div>
-        ) : query.trim() && filtered.length === 0 ? (
+        ) : query.trim() && groups.every(([, list]) => list.length === 0) ? (
           <div className="state-card" data-testid="contacts-search-empty">
             <p className="state-card__title">没有找到「{query.trim()}」</p>
-            <p className="state-card__hint">网名、备注、标签都能搜，换个关键词试试</p>
+            <p className="state-card__hint">{filterGroup ? "换个关键词，或切到「全部」分组" : "换个关键词试试"}</p>
             <button type="button" className="ghost-button" onClick={() => setQuery("")}>
               清除搜索
             </button>
@@ -1253,7 +1275,6 @@ function ContactsTab() {
                       <span className="friend-row__text">
                         <span className="friend-row__name">
                           <span className="friend-row__name-text">{displayName(f)}</span>
-                          {f.modelBound ? null : <span className="row-tag">未绑定模型</span>}
                         </span>
                         {f.signature ? (
                           <span className="friend-row__signature" data-testid={`contacts-sign-${f.id}`}>
@@ -1282,11 +1303,9 @@ function ContactsTab() {
           ))}
           </>
         )}
-        {friends.length > 0 ? (
-          <p className="contacts-meta" data-testid="contacts-count">
-            共 {friends.length} 位朋友 · 数据只保存在本机
-          </p>
-        ) : null}
+        <p className="contacts-meta" data-testid="contacts-count">
+          共 {friends.length} 位朋友 · 数据只保存在本机
+        </p>
       </div>
 
       {plusOpen ? <PlusSheet testPrefix="contacts" onClose={() => setPlusOpen(false)} /> : null}
@@ -1307,18 +1326,60 @@ function ContactsTab() {
             <div className="leave-actions">
               <button
                 type="button"
-                className="primary-button"
+                className="ghost-button"
                 data-testid="contacts-action-message"
                 onClick={() => {
                   navigate(`/chat/${actionFor.id}`);
                   setActionFor(null);
                 }}
               >
+                <Icon name="message-circle" size={19} />
                 发消息
               </button>
               <button
                 type="button"
-                className="primary-button"
+                className="ghost-button"
+                onClick={() => {
+                  navigate(`/friend-edit/${actionFor.id}`);
+                  setActionFor(null);
+                }}
+                data-testid="contacts-action-edit"
+              >
+                <Icon name="pencil" size={19} />
+                编辑朋友
+              </button>
+              <button
+                type="button"
+                className="ghost-button"
+                data-testid="contacts-action-move-group"
+                onClick={() => {
+                  setMoveFor(actionFor);
+                  setMoveGroup(actionFor.groupName ?? "");
+                  setActionFor(null);
+                }}
+              >
+                <Icon name="square" size={19} />
+                设置分组
+                <small className="menu-item__hint">当前「{actionFor.groupName?.trim() || "未分组"}」</small>
+              </button>
+              <button
+                type="button"
+                className="ghost-button"
+                data-testid="contacts-action-export-data"
+                disabled={exportingId === actionFor.id}
+                onClick={() => {
+                  const f = actionFor;
+                  setActionFor(null);
+                  void exportFriendData(f);
+                }}
+              >
+                <Icon name="download" size={19} />
+                {exportingId === actionFor.id ? "导出中…" : "导出数据"}
+                <small className="menu-item__hint">只导出这位朋友：人设 / 聊天 / 记忆 / 动态</small>
+              </button>
+              <button
+                type="button"
+                className="ghost-button"
                 aria-pressed={pinnedIds.has(actionFor.id)}
                 data-testid="contacts-action-pin"
                 onClick={() => {
@@ -1344,44 +1405,8 @@ function ContactsTab() {
                     });
                 }}
               >
-                {pinnedIds.has(actionFor.id) ? "取消置顶" : "置顶"}
-              </button>
-              <button
-                type="button"
-                className="ghost-button"
-                onClick={() => {
-                  navigate(`/friend-edit/${actionFor.id}`);
-                  setActionFor(null);
-                }}
-                data-testid="contacts-action-edit"
-              >
-                编辑
-              </button>
-              <button
-                type="button"
-                className="ghost-button"
-                data-testid="contacts-action-move-group"
-                onClick={() => {
-                  setMoveFor(actionFor);
-                  setMoveGroup(actionFor.groupName ?? "");
-                  setActionFor(null);
-                }}
-              >
-                移动分组
-              </button>
-              <button
-                type="button"
-                className="ghost-button"
-                data-testid="contacts-action-export-data"
-                disabled={exportingId === actionFor.id}
-                onClick={() => {
-                  const f = actionFor;
-                  setActionFor(null);
-                  void exportFriendData(f);
-                }}
-              >
-                {exportingId === actionFor.id ? "导出中…" : "导出数据"}
-                <small className="menu-item__hint">只导出这位朋友：人设 / 聊天 / 记忆 / 动态，不含 API Key</small>
+                <Icon name="arrow-up" size={19} />
+                {pinnedIds.has(actionFor.id) ? "取消置顶" : "置顶会话"}
               </button>
               <button
                 type="button"
@@ -1392,7 +1417,8 @@ function ContactsTab() {
                 }}
                 data-testid="contacts-action-detail"
               >
-                查看详情
+                <Icon name="user" size={19} />
+                查看朋友详情
               </button>
               <button
                 type="button"
@@ -1403,23 +1429,22 @@ function ContactsTab() {
                   setActionFor(null);
                 }}
               >
-                删除
-              </button>
-              <button type="button" className="ghost-button" onClick={() => setActionFor(null)}>
-                取消
+                <Icon name="trash" size={19} />
+                删除朋友
               </button>
             </div>
         </Sheet>
       ) : null}
 
       {confirmDelete ? (
-        <Sheet onClose={() => setConfirmDelete(null)} testId="contacts-delete-dialog" closeOnMask={false} title={<>删除朋友「{displayName(confirmDelete)}」？</>}>
-            <p className="form-error">
-              他的人设、记忆与全部聊天记录都会删除，不可恢复。这与「删除会话」不同：删会话只清聊天记录。
+        <Sheet onClose={() => setConfirmDelete(null)} testId="contacts-delete-dialog" closeOnMask={false} title={<>删除这位朋友？</>}>
+            <p className="sheet__hint">
+              {displayName(confirmDelete)}的人设、记忆、聊天记录与他的动态会一并删除，无法恢复。建议先把这位朋友的数据单独导出留底。
             </p>
-            <div className="form-actions">
-              <button type="button" className="ghost-button" onClick={() => setConfirmDelete(null)}>
-                取消
+            <div className="form-actions form-actions--column">
+              <button type="button" className="ghost-button" data-testid="contacts-delete-export-first"
+                onClick={() => { const f = confirmDelete; setConfirmDelete(null); void exportFriendData(f); }}>
+                先导出他的数据
               </button>
               <button
                 type="button"
@@ -1458,7 +1483,7 @@ function ContactsTab() {
                 <div className="group-manage__row" key={g}>
                   {renameFor === g ? (
                     <>
-                      <input className="text-input" data-testid="contacts-group-rename-input" value={renameText} maxLength={20}
+                      <input className="text-input" data-testid="contacts-group-rename-input" value={renameText} maxLength={8}
                         onChange={(e) => setRenameText(e.target.value)} />
                       <button type="button" className="ghost-button" data-testid="contacts-group-rename-ok"
                         onClick={async () => {
@@ -1481,7 +1506,7 @@ function ContactsTab() {
                   ) : (
                     <>
                       <span className="group-manage__name">{g}</span>
-                      <span className="group-manage__count">{groupCounts.find(([name]) => name === g)?.[1] ?? 0} 人</span>
+                      <span className="group-manage__count">{groupCounts.find(([name]) => name === g)?.[1] ?? 0} 位朋友</span>
                       <button type="button" className="ghost-button" data-testid="contacts-group-rename"
                         onClick={() => { setRenameFor(g); setRenameText(g); }}>改名</button>
                       <button type="button" className="danger-button" data-testid="contacts-group-delete"
@@ -1508,7 +1533,7 @@ function ContactsTab() {
                 placeholder="新分组名"
                 aria-label="新分组名"
                 data-testid="contacts-group-add-input"
-                maxLength={20}
+                maxLength={8}
                 value={newGroupName}
                 onChange={(e) => setNewGroupName(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Enter") void addGroup(); }}
@@ -1532,7 +1557,7 @@ function ContactsTab() {
         </Sheet>
       ) : null}
       {moveFor ? (
-        <Sheet onClose={() => setMoveFor(null)} testId="contacts-move-group-sheet" title={<>移动「{displayName(moveFor)}」到分组</>}>
+        <Sheet onClose={() => setMoveFor(null)} testId="contacts-move-group-sheet" title={<>为{displayName(moveFor)}设置分组</>}>
             <div className="group-chip-row" role="group" aria-label="选择分组">
               {groupCounts.map(([g, count]) => (
                 <button
@@ -1549,10 +1574,10 @@ function ContactsTab() {
             </div>
             <input
               className="text-input"
-              placeholder="或输入新分组名"
-              aria-label="新分组名"
+              placeholder="新建分组并移入"
+              aria-label="新建分组名"
               data-testid="contacts-move-input"
-              maxLength={20}
+              maxLength={8}
               value={moveGroup}
               onChange={(e) => setMoveGroup(e.target.value)}
             />
@@ -1562,7 +1587,7 @@ function ContactsTab() {
                 <div className="group-manage__row" key={g}>
                   {renameFor === g ? (
                     <>
-                      <input className="text-input" data-testid="contacts-group-rename-input" value={renameText} maxLength={20}
+                      <input className="text-input" data-testid="contacts-group-rename-input" value={renameText} maxLength={8}
                         onChange={(e) => setRenameText(e.target.value)} />
                       <button type="button" className="ghost-button" data-testid="contacts-group-rename-ok"
                         onClick={async () => {
@@ -1585,7 +1610,7 @@ function ContactsTab() {
                   ) : (
                     <>
                       <span className="group-manage__name">{g}</span>
-                      <span className="group-manage__count">{groupCounts.find(([name]) => name === g)?.[1] ?? 0} 人</span>
+                      <span className="group-manage__count">{groupCounts.find(([name]) => name === g)?.[1] ?? 0} 位朋友</span>
                       <button type="button" className="ghost-button" data-testid="contacts-group-rename"
                         onClick={() => { setRenameFor(g); setRenameText(g); }}>改名</button>
                       <button type="button" className="danger-button" data-testid="contacts-group-delete"
@@ -2229,7 +2254,7 @@ function MeTab() {
           <div className="token-card__head">
             <span className="token-card__title">本月 Token</span>
             <span className="token-card__budget-label">
-              {monthlyBudget > 0 ? `预算 ${monthlyBudget.toLocaleString("zh-CN")}` : "预算不限"}
+              {monthlyBudget > 0 ? `预算 ${formatTokens(monthlyBudget)}` : "预算不限"}
             </span>
           </div>
           <div className="token-card__big" data-testid="me-token-big">{(stats?.monthTotalTokens ?? budget?.monthUsed) == null ? "—" : (stats?.monthTotalTokens ?? budget?.monthUsed)!.toLocaleString("zh-CN")}</div>
@@ -2241,7 +2266,7 @@ function MeTab() {
               {budgetPct != null ? `已用 ${budgetPct}% · ` : ""}仅统计接口真实用量
             </span>
             <span>
-              剩余 {budget ? (budget.monthRemaining < 0 ? "不限" : budget.monthRemaining.toLocaleString("zh-CN")) : "—"}
+              剩余 {budget ? (budget.monthRemaining < 0 ? "不限" : formatTokens(budget.monthRemaining)) : "—"}
             </span>
           </div>
           {stats ? (

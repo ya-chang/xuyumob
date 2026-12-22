@@ -59,13 +59,12 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
   const [conflict, setConflict] = useState(false);
   const [report, setReport] = useState<BackupImportReport | null>(null);
   const [autoEnabled, setAutoEnabled] = useState(false);
-  const [autoCopies, setAutoCopies] = useState("3");
-  const [autoInterval, setAutoInterval] = useState("7");
+  const [autoCopies, setAutoCopies] = useState("5");
+  const [autoInterval, setAutoInterval] = useState("1");
   const [autoOnExit, setAutoOnExit] = useState(false);
   const [snapBusy, setSnapBusy] = useState(false);
   const [snapshots, setSnapshots] = useState<SnapshotItem[]>([]);
   const [dbRecovery, setDbRecovery] = useState<string | null>(null);
-  const [desktopOpen, setDesktopOpen] = useState(false);
   const [rollbackTarget, setRollbackTarget] = useState<SnapshotItem | null>(null);
   // UI 重做轮 M6U-B：一屏分段（导出/导入/自动/互通）
   const [seg, setSeg] = useState<"export" | "import" | "auto" | "interop">("export");
@@ -86,8 +85,13 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
     void (async () => {
       const g = async (k: string, d: string) => (await api.settingGet(k).catch(() => null)) ?? d;
       setAutoEnabled((await g("backup.auto_enabled", "0")) === "1");
-      setAutoCopies(await g("backup.auto_copies", "3"));
-      setAutoInterval(await g("backup.auto_interval_days", "7"));
+      // 定版默认：本机留最近 5 份、每天一次。未设置过时落库，App 启动 consumer 同口径读到
+      const copiesRaw = await api.settingGet("backup.auto_copies").catch(() => null);
+      const intervalRaw = await api.settingGet("backup.auto_interval_days").catch(() => null);
+      if (copiesRaw == null) void api.settingSet("backup.auto_copies", "5").catch(() => undefined);
+      if (intervalRaw == null) void api.settingSet("backup.auto_interval_days", "1").catch(() => undefined);
+      setAutoCopies(copiesRaw ?? "5");
+      setAutoInterval(intervalRaw ?? "1");
       setAutoOnExit((await g("backup.auto_on_exit", "0")) === "1");
     })();
   }, []);
@@ -387,9 +391,10 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
                 disabled={busy === "export" || !Object.values(sections).some(Boolean)}
                 onClick={() => void doExport()}
               >
-                {busy === "export" ? "导出中…" : "导出备份（本地生成，不经服务器）"}
+                {busy === "export" ? "导出中…" : "导出备份包"}
               </button>
             </div>
+            <p className="placeholder-note">无账号、无云同步：备份文件由你自己保管。只想导出一位朋友，去他的详情 ⋯ → 导出数据，可单独选人设 / 聊天 / 记忆 / 动态。</p>
             {exported ? (
               <div className="notice-card" data-testid="p13-export-result">
                 <Icon name="check" size={16} />
@@ -416,12 +421,12 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
             {/* M9⑩：单朋友 .xuyu 包导入入口（格式/加密/内容在预览里核对） */}             <div className="form-actions">               <button type="button" className="ghost-button" data-testid="p13-pack-import"                 disabled={packBusy} onClick={() => packRef.current?.click()}>                 {packBusy ? "解析中…" : "恢复单朋友数据包（.xuyu）"}               </button>               <input ref={packRef} type="file" accept=".xuyu,.json,application/json" hidden                 data-testid="p13-pack-import-input"                 onChange={(e) => {                   const f = e.target.files?.[0];                   if (f) void onPickPack(f);                   e.target.value = "";                 }} />             </div>
             <div className="form-actions">
               <button type="button" className="ghost-button" data-testid="p13-import" disabled={busy === "preview"} onClick={() => fileRef.current?.click()}>
-                {busy === "preview" ? "解析中…" : "选择备份文件（先预览再导入）"}
+                {busy === "preview" ? "解析中…" : "选择备份文件"}
               </button>
               <input
                 ref={fileRef}
                 type="file"
-                accept=".zip,application/zip"
+                accept=".zip,.xuyuenc,application/zip"
                 hidden
                 data-testid="p13-import-input"
                 onChange={(e) => {
@@ -460,7 +465,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
             {/* 自动备份（O5A） */}
             <div className="detail-actions detail-actions--switches">
               <label className="switch-row" data-testid="p13-auto-enabled">
-                <span>开启自动备份（仅存本机，不上传）</span>
+                <span>自动备份<small>在本机留最近 5 份快照，仅存本机，不上传</small></span>
                 <input
                   type="checkbox"
                   checked={autoEnabled}
@@ -497,7 +502,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
               </div>
             </div>
             <div className="form-field">
-              <span className="form-label">备份间隔</span>
+              <span className="form-label">备份频率</span>
               <div className="segmented" data-testid="p13-auto-interval">
                 {[
                   ["1", "每天"],
@@ -562,17 +567,21 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
             <div className="notice-card" data-testid="p13-desktop-note">
               <Icon name="monitor" size={16} />
               <span>
-                支持导入桌面版絮语的数据目录导出包（人物、记忆、聊天、动态、模型配置；Key 需重填），
-                也支持把手机数据导出为桌面版可读格式。映射与取舍见导出预览，导入前自动快照可回滚。
+                与桌面版手动互通：没有账号与云同步，导出桌面格式文件拷到电脑上导入，反过来也一样。密钥两边都不进文件，导入前自动快照可回滚。
               </span>
-              <button type="button" className="ghost-button ghost-button--sm" data-testid="p13-desktop-entry" onClick={() => setDesktopOpen((v) => !v)}>
-                {desktopOpen ? "收起" : "互通操作"}
-              </button>
             </div>
-            {desktopOpen ? (
-              <div className="detail-actions" data-testid="p13-desktop-actions">
+            <div className="detail-actions" data-testid="p13-desktop-actions">
+                <button
+                  type="button"
+                  className="ghost-button"
+                  data-testid="p13-desktop-export"
+                  disabled={busy === "desktopExport"}
+                  onClick={() => void doDesktopExport()}
+                >
+                  {busy === "desktopExport" ? "导出中…" : "导出为桌面格式"}
+                </button>
                 <label className="ghost-button" data-testid="p13-desktop-import" aria-disabled={busy === "desktop"}>
-                  {busy === "desktop" ? "解析中…" : "导入桌面版数据（选桌面导出包）"}
+                  {busy === "desktop" ? "解析中…" : "导入桌面版数据"}
                   <input
                     type="file"
                     accept=".zip,application/zip"
@@ -586,17 +595,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
                     }}
                   />
                 </label>
-                <button
-                  type="button"
-                  className="ghost-button"
-                  data-testid="p13-desktop-export"
-                  disabled={busy === "desktopExport"}
-                  onClick={() => void doDesktopExport()}
-                >
-                  {busy === "desktopExport" ? "导出中…" : "导出为桌面版格式"}
-                </button>
-              </div>
-            ) : null}
+            </div>
             <p className="placeholder-note" data-testid="p13-obl-note">
               说明：本页不含存储占用/缓存清理功能。
             </p>

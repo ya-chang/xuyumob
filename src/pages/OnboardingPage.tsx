@@ -3,8 +3,8 @@
  * 建朋友 → 绑模型 → 开始聊天。仅首次启动展示（localStorage 标记）。
  */
 import type { ReactElement } from "react";
-import { Icon } from "../components/Icon";
-import { navigate } from "../lib/router";
+import { PageHeader } from "../components/ShellParts";
+import { goBack, navigate } from "../lib/router";
 
 const FLAG = "xuyu.onboarding.done";
 
@@ -43,11 +43,8 @@ export function OnboardingPage(): ReactElement {
 
   return (
     <section className="onboarding" data-testid="page-onboarding" aria-label="新手引导">
+      <PageHeader title="欢迎来到絮语" onBack={() => goBack("me")} testId="onboarding-header" />
       <div className="onboarding__body onboarding__body--steps">
-        <div className="state-illustration" aria-hidden="true">
-          <Icon name="message-circle" size={34} />
-        </div>
-        <h1 className="onboarding__title">欢迎来到絮语</h1>
         <p className="onboarding__line">
           这里的朋友由你设定人设与作息。数据只保存在本机，没有账号，也没有云同步。
         </p>
@@ -58,7 +55,7 @@ export function OnboardingPage(): ReactElement {
                 {i + 1}
               </span>
               <span className="onboarding__step-text">
-                <span className="onboarding__step-title">{s.title}</span>
+                <span className="onboarding__step-title">{i + 1} · {s.title}</span>
                 <span className="onboarding__step-line">{s.line}</span>
               </span>
             </li>

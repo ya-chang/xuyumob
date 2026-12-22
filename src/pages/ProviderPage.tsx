@@ -133,6 +133,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
   // 定版 P12：服务商卡模型清单的在用朋友数（本地 DB 查询，零 Token）
   const [usageCounts, setUsageCounts] = useState<Record<string, number>>({});
   const [cardTesting, setCardTesting] = useState<string | null>(null);
+  const [editorIntent, setEditorIntent] = useState<"edit" | "add-model" | "edit-key">("edit");
   // 定版预算：每月上限默认 2000K，达到 80% 提醒（后端 token_budget 真口径）
   const [monthlyK, setMonthlyK] = useState("2000");
   const [budgetStatus, setBudgetStatus] = useState<TokenBudgetStatusView | null>(null);
@@ -190,7 +191,8 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
     setKeyVisible(false); // 审计⑫：Key 显隐状态不跨 draft 残留
   };
 
-  const startEdit = (p: ProviderView) => {
+  const startEdit = (p: ProviderView, intent: "edit" | "add-model" | "edit-key" = "edit") => {
+    setEditorIntent(intent);
     setProbe(null);
     setFetchedModels([]);
     setSaveError(null);
@@ -304,9 +306,18 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
     };
     setSaving(true);
     try {
-      await api.providerSave(input);
+      const saved = await api.providerSave(input);
+      const isNew = !draft.id;
       setDraft(null);
       await reload();
+      if (isNew && saved?.id) {
+        // 定版「保存并测试连接」：新服务商保存后立即真测一次，结果 toast 明示
+        try {
+          const r = await api.providerTest(saved.id);
+          setToast(r.ok ? `已保存，连接成功 · ${r.latencyMs}ms` : `已保存，但连接未通：${r.errorDetail ?? "请检查地址与密钥"}`);
+          await reload();
+        } catch (e) { setToast(`已保存，测试连接失败：${String(e)}`); }
+      }
     } catch (e) {
       setSaveError(String(e));
     } finally {
@@ -401,11 +412,6 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
         }
       />
       <div className="page-scroll" data-testid="secondary-scroll-P12">
-        <div className="notice-card" data-testid="p12-n5b-notice">
-          <Icon name="info" size={16} />
-          <span>没有全局默认模型：每位朋友单独绑定服务商与模型，未绑定的朋友发送前会先提示绑定。</span>
-        </div>
-
         {unbound.length > 0 ? (
           <div className="notice-card notice-card--warn" data-testid="p12-unbound-hint">
             <Icon name="user" size={16} />
@@ -491,8 +497,8 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
                         await reload();
                       } catch (e) { setToast(String(e)); } finally { setCardTesting(null); }
                     }}>{cardTesting === p.id ? "测试中…" : "测试连接"}</button>
-                  <button type="button" className="ghost-button ghost-button--sm" data-testid={`p12-card-add-model-${p.id}`} onClick={() => startEdit(p)}>添加模型</button>
-                  <button type="button" className="ghost-button ghost-button--sm" data-testid={`p12-card-edit-key-${p.id}`} onClick={() => startEdit(p)}>编辑密钥</button>
+                  <button type="button" className="ghost-button ghost-button--sm" data-testid={`p12-card-add-model-${p.id}`} onClick={() => startEdit(p, "add-model")}>添加模型</button>
+                  <button type="button" className="ghost-button ghost-button--sm" data-testid={`p12-card-edit-key-${p.id}`} onClick={() => startEdit(p, "edit-key")}>编辑密钥</button>
                 </div>
               </div>
               );
@@ -503,7 +509,6 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
         {state === "ready" ? (
           <FoldSection title="Token 预算" testId="p12-budget-fold" defaultOpen>
           <section className="budget-card" data-testid="p12-budget">
-            <h2 className="section-title">Token 预算</h2>
             <p className="hint-line">每月上限默认 2,000K，达到 80% 时提醒（只提醒、不停聊）。计数只来自接口返回的真实用量，不做本地估算。</p>
             {budgetStatus ? (
               <p className="hint-line" data-testid="p12-budget-month-used">
@@ -517,7 +522,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
             <label className="field">
               <span className="field__label">每月上限（K Token，定版默认 2000K；0 = 不限）</span>
               <input className="field__input" type="number" inputMode="numeric" min={0} value={monthlyK}
-                onChange={(e) => setMonthlyK(e.target.value)} data-testid="p12-budget-monthly-k" />
+                onChange={(e) => { setBudgetSaved(false); setMonthlyK(e.target.value); }} data-testid="p12-budget-monthly-k" />
               <span className="hint-line">达到上限 80% 时在本页与用量处提醒；提醒阈值固定 80%，与定版一致。</span>
             </label>
             <label className="field">
@@ -576,9 +581,9 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
               type="button"
               className="ghost-button"
               data-testid="p12-budget-reset-rec"
-              onClick={() => setBudget({ ...DEFAULT_BUDGET })}
+              onClick={() => { setBudget({ ...DEFAULT_BUDGET }); setMonthlyK("2000"); setBudgetSaved(false); }}
             >
-              恢复推荐值（上限 {formatTokens(Number(DEFAULT_BUDGET.maxOutputTokens))} / 每日提醒 {formatTokens(Number(DEFAULT_BUDGET.dailyWarnTokens))} / 压缩 {DEFAULT_BUDGET.compressPct}%）
+              恢复推荐值（月上限 2,000K / 单轮上限 {formatTokens(Number(DEFAULT_BUDGET.maxOutputTokens))} / 每日提醒 {formatTokens(Number(DEFAULT_BUDGET.dailyWarnTokens))} / 压缩 {DEFAULT_BUDGET.compressPct}%）
             </button>
 
             <button type="button" className="primary-button" disabled={budgetSaving} onClick={() => void saveBudget()} data-testid="p12-budget-save">
@@ -597,6 +602,10 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
           </section>
           </FoldSection>
         ) : null}
+        <div className="notice-card" data-testid="p12-n5b-notice">
+          <Icon name="info" size={16} />
+          <span>没有全局默认模型：每位朋友单独绑定服务商与模型，未绑定的朋友发送前会先提示绑定。</span>
+        </div>
       </div>
 
       {draftPicking && draft ? (
@@ -621,7 +630,9 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
       ) : null}
 
       {draft && !draftPicking ? (
-        <Sheet onClose={() => setDraft(null)} testId="p12-editor" tall closeOnMask={false} title={<>{draft.id ? "编辑服务商" : "添加服务商"}</>}>
+        <Sheet onClose={() => setDraft(null)} testId="p12-editor" tall closeOnMask={false} title={<>{!draft.id ? "添加服务商" : editorIntent === "add-model" ? "添加模型" : editorIntent === "edit-key" ? "编辑密钥" : "编辑服务商"}</>}>
+            {editorIntent === "add-model" ? <p className="hint-line" data-testid="p12-intent-add-model">填模型名与上下文窗口，保存后即可在朋友详情绑定；当前模型会被新模型替换。</p> : null}
+            {editorIntent === "edit-key" ? <p className="hint-line" data-testid="p12-intent-edit-key">密钥只存本机安全区，永不进入备份包；留空不改，清除后需重新填写。</p> : null}
             <label className="field">
               <span className="field__label">名称</span>
               <input
@@ -744,6 +755,13 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
             </div>
             <label className="field">
               <span className="field__label">上下文窗口（服务商标注才自动填，未知请手动填写）</span>
+              <div className="segmented" data-testid="p12-window-presets">
+                {([[32768, "32K"], [131072, "128K"], [262144, "256K"], [1000000, "1M"]] as const).map(([v, label]) => (
+                  <button key={v} type="button" className={`segmented__item ${draft.contextWindow === String(v) ? "is-active" : ""}`}
+                    aria-pressed={draft.contextWindow === String(v)} data-testid={`p12-window-${label}`}
+                    onClick={() => setDraft({ ...draft, contextWindow: String(v) })}>{label}</button>
+                ))}
+              </div>
               <input
                 className="field__input"
                 type="number"
@@ -766,7 +784,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
                 {probing ? "测试中…" : "测试连接"}
               </button>
               <button type="button" className="primary-button" disabled={saving} onClick={() => void save()} data-testid="p12-save">
-                {saving ? "保存中…" : "保存"}
+                {saving ? "保存中…" : draft.id ? "保存" : "保存并测试连接"}
               </button>
             </div>
 

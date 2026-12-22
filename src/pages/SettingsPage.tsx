@@ -9,7 +9,7 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { ReactElement } from "react";
 import { Icon, type IconName } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
-import { SETTING_KEYS, api, appApi, type LockTiming } from "../lib/api";
+import { SETTING_KEYS, api, appApi, pluginApi, type LockTiming } from "../lib/api";
 import { broadcastLanguage, useLang, type I18nKey } from "../lib/i18n";
 import {
   normalizeSoundChoice,
@@ -129,6 +129,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
   const [cacheBytes, setCacheBytes] = useState<number | null>(null);
   const [folds, setFolds] = useState<Record<string, boolean>>(loadFolds);
   const [lockPreview, setLockPreview] = useState(false);
+  const [pluginCounts, setPluginCounts] = useState<{ total: number; enabled: number } | null>(null);
 
   const measureCache = async () => {
     setCacheBytes(await measureClearableCache());
@@ -138,7 +139,12 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
     void (async () => {
       const keys = [...Object.values(SETTING_KEYS), "notify.sound_choice", "notify.vibrate", "tts.voice", "app.language"];
       const entries = await Promise.all(keys.map(async (k) => [k, await loadSetting(k, "")] as const));
-      setValues(Object.fromEntries(entries));
+      const loaded = Object.fromEntries(entries);
+      // 定版免打扰默认 23:00–08:00：未设置过时落库，聊天页 consumer 读到的就是定版值
+      if (!loaded[SETTING_KEYS.notifyQuietStart]) { loaded[SETTING_KEYS.notifyQuietStart] = "23:00"; void api.settingSet(SETTING_KEYS.notifyQuietStart, "23:00").catch(() => undefined); }
+      if (!loaded[SETTING_KEYS.notifyQuietEnd]) { loaded[SETTING_KEYS.notifyQuietEnd] = "08:00"; void api.settingSet(SETTING_KEYS.notifyQuietEnd, "08:00").catch(() => undefined); }
+      setValues(loaded);
+      pluginApi.list().then((l) => setPluginCounts({ total: l.length, enabled: l.filter((x) => x.enabled).length })).catch(() => undefined);
       // 通知权限真实状态（Android 13+ 运行时权限）
       appApi.notifyGranted().then((r) => setNotifyGranted(r.granted)).catch(() => setNotifyGranted(null));
       void measureCache();
@@ -244,7 +250,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
                   <Icon name={icon as IconName} size={20} />
                   <span className="provider-row__text">
                     <span className="provider-row__name">{t(titleKey)}</span>
-                    <span className="provider-row__meta">{t(metaKey)}</span>
+                    <span className="provider-row__meta">{path === "/plugins" && pluginCounts ? `${t(metaKey)} · 已装 ${pluginCounts.total} · 已启用 ${pluginCounts.enabled}` : path === "/about" ? `${t(metaKey)} · ${__APP_VERSION__}` : t(metaKey)}</span>
                   </span>
                   <Icon name="chevron-right" size={18} className="entry-row__chevron" />
                 </button>
@@ -410,7 +416,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
                 <input
                   className="text-input"
                   type="time"
-                  value={values[SETTING_KEYS.notifyQuietStart] || "22:00"}
+                  value={values[SETTING_KEYS.notifyQuietStart] || "23:00"}
                   data-testid="p14-quiet-start"
                   onChange={(e) => void set(SETTING_KEYS.notifyQuietStart, e.target.value)}
                 />
@@ -463,7 +469,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
                 data-testid="p14-tts-rate"
                 onChange={(e) => void set(SETTING_KEYS.ttsRate, String(Number(e.target.value) / 100))}
               />
-              <span className="form-label">{Number(values[SETTING_KEYS.ttsRate] || 1) * 100}%</span>
+              <span className="form-label">{Number(values[SETTING_KEYS.ttsRate] || 1).toFixed(1)}x</span>
             </label>
             <p className="placeholder-note" data-testid="p14-tts-note">
               {t("tts.note")}
@@ -590,7 +596,11 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
               <input type="checkbox" checked={wipeAck} onChange={(e) => setWipeAck(e.target.checked)} />
             </label>
             <div className="form-actions">
-              <button type="button" className="ghost-button" disabled={wiping} onClick={() => setConfirmWipe(false)}>
+              <button type="button" className="ghost-button" disabled={wiping} data-testid="p14-wipe-backup-first"
+                onClick={() => { setConfirmWipe(false); setWipeAck(false); navigate("/backup"); }}>
+                先去备份
+              </button>
+              <button type="button" className="ghost-button" disabled={wiping} onClick={() => { setConfirmWipe(false); setWipeAck(false); }}>
                 {t("danger.cancel")}
               </button>
               <button
