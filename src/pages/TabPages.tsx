@@ -13,16 +13,22 @@ import {
   type MeProfile,
   type SearchHits,
 } from "../lib/api";
-import { m9Api } from "../lib/api";
+import { m9Api, type MomentSocialView } from "../lib/api";
 import { navigate, useNav, type TabKey } from "../lib/router";
 import { navHint } from "../lib/nav-hint";
 import { isResting } from "../lib/presence";
 import { displayName } from "../lib/display";
-import { formatTokens } from "../lib/num";
 import { PluginSlot } from "../components/PluginSlot";
 import { ImageCropper } from "../components/ImageCropper";
 import { SETTING_KEYS } from "../lib/api";
 import { hideBrokenImg } from "../lib/img-fallback";
+import {
+  MomentPreview,
+  clearReducedAuthors,
+  momentAuthorKey,
+  reduceAuthor,
+  reducedAuthors,
+} from "./MomentPages";
 
 // ---------------------------------------------------------------------------
 // 共用小组件
@@ -53,7 +59,7 @@ export function Avatar({ src, name, size = 48 }: { src?: string | null; name: st
         src={src}
         alt=""
         className="avatar"
-        style={{ width: size, height: size, borderRadius: avatarRadius(size) }}
+        style={{ width: size, height: size, borderRadius: `var(--avatar-radius-override, ${avatarRadius(size)}px)` }}
         onError={() => setBroken(true)}
       />
     );
@@ -66,7 +72,7 @@ export function Avatar({ src, name, size = 48 }: { src?: string | null; name: st
         width: size,
         height: size,
         fontSize: Math.round(size * 0.4),
-        borderRadius: avatarRadius(size),
+        borderRadius: `var(--avatar-radius-override, ${avatarRadius(size)}px)`,
         background: avatarColor(name),
         color: "#fff",
       }}
@@ -407,74 +413,76 @@ function MessagesTab() {
 
   return (
     <>
-      <PageHeader
-        title="消息"
-        testId="header-messages"
-        right={
-          <button
-            type="button"
-            className="icon-button"
-            aria-label="更多入口"
-            data-testid="messages-plus"
-            onClick={() => setPlusOpen(true)}
-          >
-            <Icon name="plus" size={24} />
-          </button>
-        }
-      >
-        <div className="search-box" role="search">
-          <Icon name="search" size={16} />
-          <input
-            className="search-box__input"
-            type="text"
-            placeholder="搜索消息、朋友与动态"
-            aria-label="搜索消息、朋友与动态"
-            data-testid="messages-search-input"
-            value={query}
-            onFocus={() => setSearching(true)}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-          {searching ? (
-            <button
-              type="button"
-              className="search-box__cancel"
-              onClick={() => {
-                setSearching(false);
-                setQuery("");
-                setHits(null);
-              }}
-            >
-              取消
-            </button>
-          ) : null}
-        </div>
-        {modelHint ? (
-          <div className="model-hint" data-testid="messages-model-hint">
-            <span>有 {unboundCount} 位朋友尚未绑定模型，绑定后才能聊天。</span>
-            <button type="button" className="model-hint__action" onClick={() => navigate("/model-service")}>
-              去绑定
-            </button>
-            <button
+            <div className="page-scroll" data-testid="scroll-messages" data-scroll-key="messages">
+        <PageHeader
+          title="消息"
+          testId="header-messages"
+          right={
+            <>
+              <PluginSlot id="topbar.slot" />
+              <button
               type="button"
               className="icon-button"
-              aria-label="关闭提示"
-              data-testid="messages-model-hint-close"
-              onClick={() => {
-                setHintDismissed(true);
-                try {
-                  localStorage.setItem("xuyu.dismiss.modelHint", "1");
-                } catch {
-                  // 忽略
-                }
-              }}
+              aria-label="更多入口"
+              data-testid="messages-plus"
+              onClick={() => setPlusOpen(true)}
             >
-              <Icon name="x" size={14} />
-            </button>
+              <Icon name="plus" size={24} />
+              </button>
+            </>
+          }
+        >
+          <div className="search-box" role="search">
+            <Icon name="search" size={16} />
+            <input
+              className="search-box__input"
+              type="text"
+              placeholder="搜索消息、朋友与动态"
+              aria-label="搜索消息、朋友与动态"
+              data-testid="messages-search-input"
+              value={query}
+              onFocus={() => setSearching(true)}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+            {searching ? (
+              <button
+                type="button"
+                className="search-box__cancel"
+                onClick={() => {
+                  setSearching(false);
+                  setQuery("");
+                  setHits(null);
+                }}
+              >
+                取消
+              </button>
+            ) : null}
           </div>
-        ) : null}
-      </PageHeader>
-
-      <div className="page-scroll" data-testid="scroll-messages" data-scroll-key="messages">
+          {modelHint ? (
+            <div className="model-hint" data-testid="messages-model-hint">
+              <span>有 {unboundCount} 位朋友尚未绑定模型，绑定后才能聊天。</span>
+              <button type="button" className="model-hint__action" onClick={() => navigate("/model-service")}>
+                去绑定
+              </button>
+              <button
+                type="button"
+                className="icon-button"
+                aria-label="关闭提示"
+                data-testid="messages-model-hint-close"
+                onClick={() => {
+                  setHintDismissed(true);
+                  try {
+                    localStorage.setItem("xuyu.dismiss.modelHint", "1");
+                  } catch {
+                    // 忽略
+                  }
+                }}
+              >
+                <Icon name="x" size={14} />
+              </button>
+            </div>
+          ) : null}
+        </PageHeader>
         {searching ? (
           <div className="search-results" data-testid="search-results">
             {!query.trim() ? (
@@ -964,52 +972,138 @@ function ContactsTab() {
   // 定版 Demo 字母索引全表（无 I/O/U/V 常用拼音首字母位）
   const letters = useMemo(() => "ABCDEFGHJKLMNPQRSTWXYZ".split(""), []);
 
+  // 字母索引跳首个（批次C）：按当前展示顺序，每字母只锚定第一位朋友
+  // （旧实现 ref 回调逐个覆盖，跳到的是同字母最后一位）。
+  const firstIdByLetter = useMemo(() => {
+    const map = new Map<string, string>();
+    for (const [group, list] of groups) {
+      if (collapsed.has(group)) continue; // 折叠组不渲染，不参与锚定
+      for (const f of list) {
+        const letter = indexLetterOf(displayName(f));
+        if (!map.has(letter)) map.set(letter, f.id);
+      }
+    }
+    return map;
+  }, [groups, collapsed]);
+
   const jumpTo = (letter: string) => {
     if (letter === "↑") {
       scrollRef.current?.scrollTo({ top: 0, behavior: "smooth" });
       return;
     }
-    const key = letter === "#" ? "#" : letter;
-    const el = anchors.current.get(key);
-    el?.scrollIntoView({ behavior: "smooth", block: "start" });
+    // 本字母无人时跳到其后第一个有人的字母（无则不跳，不误滚到底）
+    const order = [...letters, "#"];
+    const from = order.indexOf(letter);
+    for (let i = from; i < order.length; i += 1) {
+      const el = anchors.current.get(order[i]);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+        return;
+      }
+    }
+  };
+
+  // 长按导出数据（定版）：单朋友 .xuyu 包（全范围、不加密、不含 API Key）
+  const [exportingId, setExportingId] = useState<string | null>(null);
+  const exportFriendData = async (f: FriendListItem) => {
+    if (exportingId) return;
+    setExportingId(f.id);
+    try {
+      const res = await m9Api.friendPackExport(
+        f.id,
+        { persona: true, chat: true, memories: true, moments: true },
+        null,
+        "xuyu",
+      );
+      const bin = Uint8Array.from(atob(res.b64), (c) => c.charCodeAt(0));
+      const file = new File([bin], res.fileName, { type: "application/octet-stream" });
+      const nav = navigator as Navigator & {
+        canShare?: (d: { files: File[] }) => boolean;
+        share?: (d: { files: File[]; title?: string }) => Promise<void>;
+      };
+      if (nav.canShare?.({ files: [file] }) && nav.share) {
+        await nav.share({ files: [file], title: "絮语朋友数据" });
+        setToast(`已调起系统分享（${displayName(f)}的数据，不含 API Key）`);
+      } else if (typeof URL.createObjectURL === "function") {
+        const url = URL.createObjectURL(file);
+        const a = document.createElement("a");
+        a.href = url;
+        a.download = res.fileName;
+        a.click();
+        setTimeout(() => URL.revokeObjectURL(url), 1000);
+        setToast(`已导出 ${res.fileName}（不含 API Key）`);
+      } else {
+        setToast(`已保存：${res.savedPath}`);
+      }
+    } catch (e) {
+      setToast(`导出失败：${String(e)}`);
+    } finally {
+      setExportingId(null);
+    }
+  };
+
+  // 管理分组新增（定版：新增后 chip 与分组段立即出现，空组也显示）
+  const [newGroupName, setNewGroupName] = useState("");
+  const [groupAddBusy, setGroupAddBusy] = useState(false);
+  const addGroup = async () => {
+    const name = newGroupName.trim();
+    if (!name || groupAddBusy) return;
+    if (knownGroups.includes(name)) {
+      setToast(`分组「${name}」已存在`);
+      return;
+    }
+    setGroupAddBusy(true);
+    try {
+      await m9Api.groupEnsure(name);
+      setNewGroupName("");
+      setToast(`已新增分组「${name}」`);
+      void reload();
+    } catch {
+      setToast("新增分组没成功，再试一次");
+    } finally {
+      setGroupAddBusy(false);
+    }
   };
 
   return (
     <>
-      <PageHeader
-        title="通讯录"
-        testId="header-contacts"
-        right={
-          <button
-            type="button"
-            className="icon-button"
-            aria-label="新建朋友"
-            data-testid="contacts-plus"
-            onClick={() => navigate("/friend-new")}
-          >
-            <Icon name="plus" size={24} />
-          </button>
-        }
-      >
-        <div className="search-box" role="search">
-          <Icon name="search" size={16} />
-          <input
-            className="search-box__input"
-            type="text"
-            placeholder="搜索网名或备注"
-            aria-label="搜索朋友"
-            data-testid="contacts-search-input"
-            value={query}
-            onChange={(e) => setQuery(e.target.value)}
-          />
-        </div>
-      </PageHeader>
-      <div
+            <div
         className="page-scroll contacts-scroll"
         ref={scrollRef}
         data-testid="scroll-contacts"
         data-scroll-key="contacts"
       >
+        <PageHeader
+          title="通讯录"
+          testId="header-contacts"
+          right={
+            <>
+              <PluginSlot id="topbar.slot" />
+              <button
+              type="button"
+              className="icon-button"
+              aria-label="新建朋友"
+              data-testid="contacts-plus"
+              onClick={() => navigate("/friend-new")}
+            >
+              <Icon name="plus" size={24} />
+              </button>
+            </>
+          }
+        >
+          <div className="search-box" role="search">
+            <Icon name="search" size={16} />
+            <input
+              className="search-box__input"
+              type="text"
+              placeholder="搜索网名或备注"
+              aria-label="搜索朋友"
+              data-testid="contacts-search-input"
+              value={query}
+              onChange={(e) => setQuery(e.target.value)}
+            />
+          </div>
+        </PageHeader>
         {/* 分组筛选 chip：只有「全部 + 各分组」带人数，无状态筛选（定版） */}
         {friends.length > 0 ? (
           <>
@@ -1033,7 +1127,7 @@ function ContactsTab() {
                   onClick={() => setFilterGroup(filterGroup === g ? null : g)}
                 >
                   <span className="friend-chip__label">{g}</span>
-                  {count > 0 ? <span className="friend-chip__count">{count}</span> : null}
+                  <span className="friend-chip__count">{count}</span>
                 </button>
               ))}
             </div>
@@ -1125,11 +1219,15 @@ function ContactsTab() {
                 const resting = isResting(f.id, { wakeStart: f.wakeStart, wakeEnd: f.wakeEnd });
                 return (
                   <div key={f.id}>
-                    <div
-                      ref={(el) => {
-                        if (el) anchors.current.set(indexLetterOf(displayName(f)), el);
-                      }}
-                    />
+                    {firstIdByLetter.get(indexLetterOf(displayName(f))) === f.id ? (
+                      <div
+                        className="alpha-anchor"
+                        ref={(el) => {
+                          if (el) anchors.current.set(indexLetterOf(displayName(f)), el);
+                          else anchors.current.delete(indexLetterOf(displayName(f)));
+                        }}
+                      />
+                    ) : null}
                     <LongPressable
                       className="friend-row"
                       testId={`contacts-friend-${f.id}`}
@@ -1267,6 +1365,20 @@ function ContactsTab() {
               <button
                 type="button"
                 className="ghost-button"
+                data-testid="contacts-action-export-data"
+                disabled={exportingId === actionFor.id}
+                onClick={() => {
+                  const f = actionFor;
+                  setActionFor(null);
+                  void exportFriendData(f);
+                }}
+              >
+                {exportingId === actionFor.id ? "导出中…" : "导出数据"}
+                <small className="menu-item__hint">只导出这位朋友：人设 / 聊天 / 记忆 / 动态，不含 API Key</small>
+              </button>
+              <button
+                type="button"
+                className="ghost-button"
                 onClick={() => {
                   navigate(`/friend/${actionFor.id}`);
                   setActionFor(null);
@@ -1362,6 +1474,7 @@ function ContactsTab() {
                   ) : (
                     <>
                       <span className="group-manage__name">{g}</span>
+                      <span className="group-manage__count">{groupCounts.find(([name]) => name === g)?.[1] ?? 0} 人</span>
                       <button type="button" className="ghost-button" data-testid="contacts-group-rename"
                         onClick={() => { setRenameFor(g); setRenameText(g); }}>改名</button>
                       <button type="button" className="danger-button" data-testid="contacts-group-delete"
@@ -1382,6 +1495,28 @@ function ContactsTab() {
                 </div>
               ))}
             </div>
+            <div className="group-add-row">
+              <input
+                className="text-input"
+                placeholder="新分组名"
+                aria-label="新分组名"
+                data-testid="contacts-group-add-input"
+                maxLength={20}
+                value={newGroupName}
+                onChange={(e) => setNewGroupName(e.target.value)}
+                onKeyDown={(e) => { if (e.key === "Enter") void addGroup(); }}
+              />
+              <button
+                type="button"
+                className="ghost-button"
+                data-testid="contacts-group-add"
+                disabled={groupAddBusy || !newGroupName.trim()}
+                onClick={() => void addGroup()}
+              >
+                {groupAddBusy ? "添加中…" : "添加"}
+              </button>
+            </div>
+            <p className="hint-line">分组只在本机整理联系人；新增后通讯录筛选与分组段立即出现（空组也显示），删分组不删朋友，朋友回到未分组。</p>
             <div className="form-actions">
               <button type="button" className="ghost-button" onClick={() => setManageGroupsOpen(false)}>
                 完成
@@ -1443,6 +1578,7 @@ function ContactsTab() {
                   ) : (
                     <>
                       <span className="group-manage__name">{g}</span>
+                      <span className="group-manage__count">{groupCounts.find(([name]) => name === g)?.[1] ?? 0} 人</span>
                       <button type="button" className="ghost-button" data-testid="contacts-group-rename"
                         onClick={() => { setRenameFor(g); setRenameText(g); }}>改名</button>
                       <button type="button" className="danger-button" data-testid="contacts-group-delete"
@@ -1526,6 +1662,33 @@ function MomentsTab() {
   const [coverCropFile, setCoverCropFile] = useState<File | null>(null);
   const [loadMoreBusy, setLoadMoreBusy] = useState(false);
   const coverInputRef = useRef<HTMLInputElement>(null);
+  // 集成轮：信息流点赞（后端真数据）/ 图片预览 / 减少这类动态过滤，与 MomentPages 同源
+  const [socials, setSocials] = useState<Map<string, MomentSocialView>>(new Map());
+  const [preview, setPreview] = useState<{ images: string[]; index: number } | null>(null);
+  const [reduced, setReduced] = useState<string[]>(() => reducedAuthors());
+  const [likeBusy, setLikeBusy] = useState<string | null>(null);
+
+  const loadSocials = (rows: Awaited<ReturnType<typeof socialApi.momentList>>) => {
+    void Promise.all(
+      rows.map((m) => m9Api.momentSocial(m.id).then((v) => [m.id, v] as const).catch(() => null)),
+    ).then((pairs) => {
+      setSocials((prev) => {
+        const next = new Map(prev);
+        for (const pair of pairs) if (pair) next.set(pair[0], pair[1]);
+        return next;
+      });
+    });
+  };
+  const toggleLike = (m: Awaited<ReturnType<typeof socialApi.momentList>>[number]) => {
+    if (likeBusy) return;
+    setLikeBusy(m.id);
+    void m9Api
+      .momentLikeToggle(m.id)
+      .then(() => m9Api.momentSocial(m.id))
+      .then((v) => setSocials((prev) => new Map(prev).set(m.id, v)))
+      .catch(() => setToast("点赞没成功，再试一次"))
+      .finally(() => setLikeBusy(null));
+  };
 
   const reload = () =>
     socialApi
@@ -1534,6 +1697,7 @@ function MomentsTab() {
         setMoments(rows);
         setLoadError(false);
         setLoaded(true);
+        loadSocials(rows);
       })
       .catch(() => {
         setLoadError(true);
@@ -1557,6 +1721,7 @@ function MomentsTab() {
 
   useEffect(() => {
     if (active) {
+      setReduced(reducedAuthors());
       void reload();
       void socialApi.meProfileGet().then(setMe).catch(() => undefined);
       void api
@@ -1577,25 +1742,28 @@ function MomentsTab() {
 
   return (
     <>
-      <PageHeader
-        title="动态"
-        testId="header-moments"
-        right={
-          <button
-            type="button"
-            className="icon-button"
-            aria-label="发布动态"
-            data-testid="moments-publish"
-            onClick={() => navigate("/moment-publish")}
-          >
-            <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
-              <path d="M4 8h3l2-2.5h6L17 8h3v11H4z" />
-              <circle cx="12" cy="13" r="3.4" />
-            </svg>
-          </button>
-        }
-      />
-      <div className="page-scroll" data-testid="scroll-moments" data-scroll-key="moments">
+            <div className="page-scroll" data-testid="scroll-moments" data-scroll-key="moments">
+        <PageHeader
+          title="动态"
+          testId="header-moments"
+          right={
+            <>
+              <PluginSlot id="topbar.slot" />
+              <button
+              type="button"
+              className="icon-button"
+              aria-label="发布动态"
+              data-testid="moments-publish"
+              onClick={() => navigate("/moment-publish")}
+            >
+              <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.9" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+                <path d="M4 8h3l2-2.5h6L17 8h3v11H4z" />
+                <circle cx="12" cy="13" r="3.4" />
+              </svg>
+              </button>
+            </>
+          }
+        />
         {/* 定版 Demo 封面：210 渐变 + 右下名字/64 头像压边，随流滚动 */}
         <div className="moments-cover" data-testid="moments-cover">
           {/* 封面用 img 绝对铺满而非 background-image：真机出现过 background
@@ -1650,6 +1818,23 @@ function MomentsTab() {
             </span>
           </div>
         </div>
+        {reduced.length > 0 ? (
+          <div className="state-card" data-testid="moments-reduced-bar">
+            <p className="state-card__hint">已减少 {reduced.length} 位作者的动态</p>
+            <button
+              type="button"
+              className="ghost-button"
+              data-testid="moments-reduced-restore"
+              onClick={() => {
+                clearReducedAuthors();
+                setReduced([]);
+                setToast("已恢复显示");
+              }}
+            >
+              恢复显示
+            </button>
+          </div>
+        ) : null}
         {loaded && loadError && moments.length === 0 ? (
           <div className="state-card" data-testid="moments-load-error">
             <p className="state-card__title">动态没加载出来</p>
@@ -1658,11 +1843,11 @@ function MomentsTab() {
               重试
             </button>
           </div>
-        ) : loaded && moments.length === 0 ? (
+        ) : loaded && moments.filter((m) => !reduced.includes(momentAuthorKey(m))).length === 0 ? (
           <div className="state-card" data-testid="moments-empty">
             <Icon name="image" size={30} />
-            <p>还没有动态</p>
-            <p className="state-card__hint">记录一段日常，或替朋友发条动态</p>
+            <p>{moments.length > 0 ? "这类动态已减少" : "还没有动态"}</p>
+            <p className="state-card__hint">{moments.length > 0 ? "点上方「恢复显示」可以看回来" : "记录一段日常，或替朋友发条动态"}</p>
             <button
               type="button"
               className="primary-button"
@@ -1674,7 +1859,7 @@ function MomentsTab() {
           </div>
         ) : (
           <div className="moment-list" data-testid="moment-list">
-            {moments.map((m) => (
+            {moments.filter((m) => !reduced.includes(momentAuthorKey(m))).map((m) => (
               <LongPressable
                 key={m.id}
                 className="moment-card"
@@ -1693,6 +1878,7 @@ function MomentsTab() {
                       className="icon-button moment-card__more row-more"
                       aria-label="动态操作"
                       data-testid={`moment-more-${m.id}`}
+                      onPointerDown={(e) => e.stopPropagation()}
                       onClick={(e) => {
                         e.stopPropagation();
                         setMenuFor(m);
@@ -1706,16 +1892,20 @@ function MomentsTab() {
                     // 审计⑪：列表用缩略图渲染（thumbs），不全量读回大图
                     <div className={`moment-grid moment-grid--${Math.min((m.thumbs.length ? m.thumbs : m.images).length, 9)}`}>
                       {(m.thumbs.length ? m.thumbs : m.images).slice(0, 9).map((img, i) => (
-                        <img
+                        <button
                           key={i}
-                          src={img}
-                          alt=""
-                          className="moment-grid__img"
-                          onError={(e) => {
-                            // UI 重做轮 M6U-B：图片 onError 兜底——加载失败隐藏，不显破图
-                            (e.currentTarget as HTMLImageElement).style.display = "none";
+                          type="button"
+                          className="moment-grid__imgbtn"
+                          aria-label={`查看第 ${i + 1} 张图片`}
+                          data-testid={`moment-img-${m.id}-${i}`}
+                          onPointerDown={(e) => e.stopPropagation()}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            setPreview({ images: m.images.length ? m.images : m.thumbs, index: i });
                           }}
-                        />
+                        >
+                          <img src={img} alt="" className="moment-grid__img" onError={hideBrokenImg} />
+                        </button>
                       ))}
                     </div>
                   ) : null}
@@ -1723,6 +1913,22 @@ function MomentsTab() {
                     <span className="moment-card__time">{fmtWhen(m.createdAt)}</span>
                     {m.location ? <span className="moment-card__location">· {m.location}</span> : null}
                     {m.visibility === "private" ? <span className="row-tag row-tag--gray">仅自己</span> : null}
+                    <button
+                      type="button"
+                      className={`ghost-button moment-like${socials.get(m.id)?.likedByMe ? " moment-like--on" : ""}`}
+                      data-testid={`moment-like-${m.id}`}
+                      aria-pressed={!!socials.get(m.id)?.likedByMe}
+                      aria-label={socials.get(m.id)?.likedByMe ? "取消点赞" : "点赞"}
+                      disabled={likeBusy === m.id}
+                      style={socials.get(m.id)?.likedByMe ? { color: "var(--danger)", fontWeight: 600 } : undefined}
+                      onPointerDown={(e) => e.stopPropagation()}
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        toggleLike(m);
+                      }}
+                    >
+                      <Icon name="heart" size={16} /> {socials.get(m.id)?.likeCount ?? 0}
+                    </button>
                     <button
                       type="button"
                       className="moment-card__detail"
@@ -1750,7 +1956,10 @@ function MomentsTab() {
                   const last = moments[moments.length - 1];
                   void socialApi
                     .momentList(null, 50, last?.createdAt ?? null)
-                    .then((rows) => setMoments((prev) => [...prev, ...rows.filter((r) => !prev.some((x) => x.id === r.id))]))
+                    .then((rows) => {
+                      setMoments((prev) => [...prev, ...rows.filter((r) => !prev.some((x) => x.id === r.id))]);
+                      loadSocials(rows);
+                    })
                     .catch(() => setToast("加载更多没成功，再试一次"))
                     .finally(() => setLoadMoreBusy(false));
                 }}
@@ -1781,12 +1990,25 @@ function MomentsTab() {
                     return;
                   }
                   void navigator.clipboard.writeText(text).then(
-                    () => setToast("已复制文字"),
+                    () => setToast("已复制动态文字"),
                     () => setToast("复制没成功，再试一次"),
                   );
                 }}
               >
-                复制文字
+                <Icon name="copy" size={18} /> 复制文字
+              </button>
+              <button
+                type="button"
+                className="ghost-button"
+                data-testid="moment-menu-reduce"
+                onClick={() => {
+                  reduceAuthor(momentAuthorKey(menuFor));
+                  setReduced(reducedAuthors());
+                  setMenuFor(null);
+                  setToast("已减少这类动态");
+                }}
+              >
+                <Icon name="eye-off" size={18} /> 减少这类动态
               </button>
               <button
                 type="button"
@@ -1797,10 +2019,7 @@ function MomentsTab() {
                   setMenuFor(null);
                 }}
               >
-                删除
-              </button>
-              <button type="button" className="ghost-button" onClick={() => setMenuFor(null)}>
-                取消
+                <Icon name="trash" size={18} /> 删除这条动态
               </button>
             </div>
         </Sheet>
@@ -1838,6 +2057,15 @@ function MomentsTab() {
         </Sheet>
       ) : null}
 
+      {preview ? (
+        <MomentPreview
+          images={preview.images}
+          index={preview.index}
+          onIndex={(i) => setPreview((v) => (v ? { ...v, index: i } : v))}
+          onClose={() => setPreview(null)}
+          onToast={setToast}
+        />
+      ) : null}
       {coverCropFile ? (
         <ImageCropper
           file={coverCropFile}
@@ -1926,6 +2154,7 @@ function MeTab() {
   const [usage, setUsage] = useState<Awaited<ReturnType<typeof m9Api.localUsage>> | null>(null);
   const [budgetText, setBudgetText] = useState("");
   const [budgetSaving, setBudgetSaving] = useState(false);
+  const [budgetOpen, setBudgetOpen] = useState(false);
   const [toast, setToast] = useToast();
 
   useEffect(() => {
@@ -1954,8 +2183,8 @@ function MeTab() {
 
   return (
     <>
-      <PageHeader title="我的" testId="header-me" />
-      <div className="page-scroll" data-testid="scroll-me" data-scroll-key="me">
+            <div className="page-scroll" data-testid="scroll-me" data-scroll-key="me">
+        <PageHeader title="我的" testId="header-me" right={<PluginSlot id="topbar.slot" />} />
         <div
           className="profile-card"
           data-testid="me-profile"
@@ -1993,10 +2222,10 @@ function MeTab() {
           <div className="token-card__head">
             <span className="token-card__title">本月 Token</span>
             <span className="token-card__budget-label">
-              {monthlyBudget > 0 ? `预算 ${formatTokens(monthlyBudget)}` : "预算不限"}
+              {monthlyBudget > 0 ? `预算 ${monthlyBudget.toLocaleString("zh-CN")}` : "预算不限"}
             </span>
           </div>
-          <div className="token-card__big">{formatTokens(stats?.monthTotalTokens ?? budget?.monthUsed)}</div>
+          <div className="token-card__big" data-testid="me-token-big">{(stats?.monthTotalTokens ?? budget?.monthUsed) == null ? "—" : (stats?.monthTotalTokens ?? budget?.monthUsed)!.toLocaleString("zh-CN")}</div>
           <div className="token-card__track" aria-hidden="true">
             <div className="token-card__fill" style={{ width: `${budgetPct ?? 0}%` }} />
           </div>
@@ -2005,13 +2234,13 @@ function MeTab() {
               {budgetPct != null ? `已用 ${budgetPct}% · ` : ""}仅统计接口真实用量
             </span>
             <span>
-              剩余 {budget ? (budget.monthRemaining < 0 ? "不限" : formatTokens(budget.monthRemaining)) : "—"}
+              剩余 {budget ? (budget.monthRemaining < 0 ? "不限" : budget.monthRemaining.toLocaleString("zh-CN")) : "—"}
             </span>
           </div>
           {stats ? (
             <p className="token-card__detail">
-              输入 {formatTokens(stats.monthInputTokens)} · 输出 {formatTokens(stats.monthOutputTokens)} · 累计{" "}
-              {formatTokens(stats.totalTokens)} · 本月 {stats.monthTurns} 次回复
+              输入 {stats.monthInputTokens.toLocaleString("zh-CN")} · 输出 {stats.monthOutputTokens.toLocaleString("zh-CN")} · 累计{" "}
+              {stats.totalTokens.toLocaleString("zh-CN")} · 本月 {stats.monthTurns} 次回复
               {stats.unreturnedUsageTurns > 0
                 ? ` · ${stats.unreturnedUsageTurns} 次回复的服务商未返回用量`
                 : ""}
@@ -2021,9 +2250,20 @@ function MeTab() {
           )}
           {/* M9⑨：月度 Token 预算编辑（80% 提醒） */}
           <div className="token-card__budget-edit" data-testid="me-token-budget">
+            <button
+              type="button"
+              className="token-card__budget-toggle"
+              data-testid="me-budget-toggle"
+              aria-expanded={budgetOpen}
+              onClick={() => setBudgetOpen((v) => !v)}
+            >
+              {budgetOpen ? "收起预算设置" : "调整预算"}
+            </button>
+            {budgetOpen ? (
+              <>
             {budget && budget.warn80 ? (
               <p className="form-error" role="alert" data-testid="me-budget-warn">
-                本月已用 {formatTokens(budget.monthUsed)} Token，超过预算的 80%。
+                本月已用 {budget.monthUsed.toLocaleString("zh-CN")} Token，超过预算的 80%。
               </p>
             ) : null}
             <div className="token-card__budget-row">
@@ -2065,6 +2305,8 @@ function MeTab() {
               </button>
             </div>
             <p className="token-card__hint">预算只存本机，超 80% 在本页提醒。</p>
+              </>
+            ) : null}
           </div>
         </section>
 

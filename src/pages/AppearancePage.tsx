@@ -4,7 +4,7 @@ import { useEffect, useRef, useState } from "react";
 import type { ReactElement } from "react";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
-import { api, type FriendListItem } from "../lib/api";
+import { api, pluginApi, type FriendListItem, type InstalledPluginInfo } from "../lib/api";
 import { goBack, navigate, type TabKey } from "../lib/router";
 import {
   ACCENT_PRESETS,
@@ -56,6 +56,12 @@ function bgSwatchValue(sw: (typeof BG_SWATCHES)[number]): string | null {
   return `data:image/svg+xml,${encodeURIComponent(svg)}`;
 }
 
+/** 定版强调色 5 克制色（全 App 唯一强调）。 */
+const ACCENT5: Array<[string, string]> = [
+  ["#476b9c", "蓝灰"], ["#5b6472", "岩灰"], ["#3aa675", "森绿"], ["#2aa5b5", "湖青"], ["#8a5cf6", "梦紫"],
+];
+void ACCENT_PRESETS;
+
 export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): ReactElement {
   const [cfg, setCfg] = useState<ThemeConfig>(loadTheme);
   const [friends, setFriends] = useState<FriendListItem[]>([]);
@@ -66,6 +72,20 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
   // M8 双层扩展：自定义 CSS 文本域状态（气泡分段页内编辑）
   const [customCss, setCustomCss] = useState("");
   const [customCssError, setCustomCssError] = useState<string | null>(null);
+  const [themePacks, setThemePacks] = useState<InstalledPluginInfo[]>([]);
+  const [beautify, setBeautify] = useState<Record<string, string>>({});
+  useEffect(() => {
+    void pluginApi?.list?.().then((l) => setThemePacks(l.filter((x) => x.kind === "theme"))).catch(() => undefined);
+    const keys = ["theme.bubbleStyle", "theme.beautify.bubbleShape", "theme.beautify.avatarShape", "theme.beautify.font", "theme.beautify.iconStroke", "theme.beautify.motion", "theme.beautify.cssDemo"];
+    void Promise.all(keys.map(async (k) => [k, (await api.settingGet(k).catch(() => null)) ?? ""] as const))
+      .then((rows) => setBeautify(Object.fromEntries(rows)));
+  }, []);
+  /** 美化/气泡设置：真实落 settings；可走 token 变量的即时注入 cssVars，其余标注待接线范围。 */
+  const setBeautifyKey = (key: string, value: string, vars?: Record<string, string>) => {
+    setBeautify((b) => ({ ...b, [key]: value }));
+    void api.settingSet(key, value).catch(() => undefined);
+    if (vars) update({ cssVars: { ...(cfg.cssVars ?? {}), ...vars } });
+  };
   useEffect(() => {
     void api.settingGet("theme.customCss").then((css) => setCustomCss(css ?? "")).catch(() => undefined);
   }, []);
@@ -146,9 +166,9 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
         <div className="segmented" data-testid="p10-tabs">
           {(
             [
-              ["style", "样式"],
-              ["bg", "聊天背景"],
-              ["bubble", "气泡与主题包"],
+              ["style", "外观"],
+              ["bg", "气泡与背景"],
+              ["bubble", "主题包"],
             ] as const
           ).map(([v, label]) => (
             <button
@@ -189,13 +209,13 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
           ))}
         </div>
 
-        <h3 className="section-title">强调色</h3>
+        <h3 className="section-title">强调色（全 App 唯一强调）</h3>
         <div className="accent-swatches" data-testid="p10-accent">
-          {ACCENT_PRESETS.map((hex) => (
+          {ACCENT5.map(([hex, name]) => (
             <button
               key={hex}
               type="button"
-              aria-label={`强调色 ${hex}`}
+              aria-label={`强调色 ${name} ${hex}`}
               aria-pressed={cfg.accent === hex}
               className={`accent-swatch ${cfg.accent === hex ? "is-active" : ""}`}
               style={{ background: hex }}
@@ -205,19 +225,14 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
           ))}
         </div>
 
-        <h3 className="section-title">圆滑程度</h3>
-        <label className="slider-row">
-          <input
-            type="range"
-            min={0}
-            max={100}
-            value={cfg.smooth}
-            aria-label="圆滑程度"
-            data-testid="p10-smooth"
-            onChange={(e) => update({ smooth: Number(e.target.value) })}
-          />
-          <span className="slider-row__value">{cfg.smooth}%</span>
-        </label>
+        <h3 className="section-title">圆角</h3>
+        <div className="segmented" data-testid="p10-smooth">
+          {([[15, "利落"], [50, "标准"], [85, "圆润"]] as const).map(([v, label]) => (
+            <button key={v} type="button" className={`segmented__item ${cfg.smooth === v ? "is-active" : ""}`}
+              aria-pressed={cfg.smooth === v} data-testid={`p10-radius-${v}`}
+              onClick={() => update({ smooth: v })}>{label}</button>
+          ))}
+        </div>
 
         <h3 className="section-title">字号</h3>
         <label className="slider-row">
@@ -240,6 +255,18 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
 
         {seg === "bg" ? (
           <>
+        <h3 className="section-title">气泡样式</h3>
+        <div className="segmented" data-testid="p10-bubble-style">
+          {([["gray", "浅灰填充"], ["outline", "描边"], ["accent", "强调色"]] as const).map(([v, label]) => (
+            <button key={v} type="button" className={`segmented__item ${(beautify["theme.bubbleStyle"] || "gray") === v ? "is-active" : ""}`}
+              aria-pressed={(beautify["theme.bubbleStyle"] || "gray") === v} data-testid={`p10-bubble-${v}`}
+              onClick={() => setBeautifyKey("theme.bubbleStyle", v,
+                v === "gray" ? { "--bubble-self": "#e6edf6", "--bubble-other": "#f4f5f7", "--bubble-me": "#e6edf6", "--bubble-them": "#f4f5f7" }
+                : v === "outline" ? { "--bubble-self": "transparent", "--bubble-other": "transparent", "--bubble-me": "transparent", "--bubble-them": "transparent" }
+                : { "--bubble-self": cfg.accent, "--bubble-other": "#f4f5f7", "--bubble-me": cfg.accent, "--bubble-them": "#f4f5f7" })}>{label}</button>
+          ))}
+        </div>
+        <p className="hint-line">即时注入气泡 token 变量并存入 settings；描边为透明填充（边框描边待聊天样式接线）。可全局生效，也可在聊天设置里只给某位朋友换背景。</p>
         <h3 className="section-title">聊天背景</h3>
         <div className="notice-card" data-testid="p10-chatbg-global">
           <Icon name="image" size={16} />
@@ -363,26 +390,76 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
 
         {seg === "bubble" ? (
           <>
-        <h3 className="section-title">气泡样式</h3>
-
-        <div className="notice-card" data-testid="p10-bubble-style">
-          <Icon name="message-circle" size={16} />
-          <span>简洁圆角气泡（当前唯一风格；尖角尾巴暂不提供）</span>
-        </div>
-
-        <button
-          type="button"
-          className="provider-row"
-          data-testid="p10-theme-pack-entry"
-          onClick={() => navigate("/plugins")}
-        >
+        <h3 className="section-title">已安装的主题包</h3>
+        {themePacks.length === 0 ? (
+          <p className="placeholder-note" data-testid="p10-theme-packs-empty">还没有已安装的主题包插件，去插件中心获取后会直接出现在这里。</p>
+        ) : (
+          <div className="entry-list" data-testid="p10-theme-packs">
+            {themePacks.map((t) => (
+              <div className="provider-row" key={t.id} data-testid={`p10-theme-pack-${t.id}`}>
+                <Icon name="palette" size={20} />
+                <span className="provider-row__text">
+                  <span className="provider-row__name">{t.name}</span>
+                  <span className="provider-row__meta">v{t.version} · {t.enabled ? "已启用" : "已停用"}{t.verified ? "" : " · 未签名 · 隔离运行"}</span>
+                </span>
+                <button type="button" className="ghost-button ghost-button--sm" onClick={() => navigate("/plugins")}>管理</button>
+              </div>
+            ))}
+          </div>
+        )}
+        <button type="button" className="provider-row" data-testid="p10-theme-pack-entry" onClick={() => navigate("/plugins")}>
           <Icon name="puzzle" size={20} />
           <span className="provider-row__text">
-            <span className="provider-row__name">主题包</span>
-            <span className="provider-row__meta">前往插件中心安装主题包</span>
+            <span className="provider-row__name">去插件中心获取更多主题包</span>
+            <span className="provider-row__meta">market.theme-packs · 已安装的主题包插件直接出现上方列表；此入口常驻，是发现入口、不是插件功能</span>
           </span>
           <Icon name="chevron-right" size={18} className="entry-row__chevron" />
         </button>
+
+        <h3 className="section-title">美化扩展点演示</h3>
+        <p className="hint-line">data-* / --token：与插件作者同一套接口——变体选值存入 settings，token 类即时注入；恢复原版外观即整表回滚。头像形状/图标线宽已接线即时生效；气泡「小尾巴」目前只保存选择，待气泡样式接线后生效。</p>
+        {([
+          ["theme.beautify.bubbleShape", "气泡形状", [["orig", "原版"], ["round", "全圆"], ["square", "方正"], ["tail", "小尾巴"]],
+            (v: string) => ({ "--bubble-radius": v === "round" ? "24px" : v === "square" ? "6px" : "18px", "--bubble-radius-me": v === "round" ? "24px" : v === "square" ? "6px" : "18px" })],
+          ["theme.beautify.avatarShape", "头像形状", [["rounded", "圆角方"], ["circle", "正圆"], ["square", "方正"], ["ring", "描边环"]],
+            (v: string) => ({
+              "--avatar-radius-override": v === "circle" || v === "ring" ? "50%" : v === "square" ? "2px" : "",
+              "--avatar-ring": v === "ring" ? "0 0 0 2px var(--accent)" : "",
+            })],
+          ["theme.beautify.font", "字体", [["system", "系统"], ["song", "宋体"], ["round", "圆体"]],
+            (v: string) => ({ "--font-sans": v === "song" ? '"Songti SC","STSong",serif' : v === "round" ? '"Yuanti SC","PingFang SC",sans-serif' : '-apple-system,"PingFang SC",system-ui,sans-serif' })],
+          ["theme.beautify.iconStroke", "图标线宽", [["thin", "细线"], ["orig", "原版"], ["bold", "粗线"]],
+            (v: string) => ({ "--icon-stroke": v === "thin" ? "1.4" : v === "bold" ? "2.6" : "" })],
+          ["theme.beautify.motion", "动效", [["soft", "柔和"], ["orig", "原版"], ["snappy", "利落"], ["off", "关闭"]],
+            (v: string) => { const d = v === "off" ? "1ms" : v === "soft" ? "0.4s" : v === "snappy" ? "0.1s" : "0.25s"; return { "--dur-fast": d, "--dur-base": d, "--dur-sheet": d }; }],
+        ] as const).map(([key, label, opts, vars]) => (
+          <div className="form-field" key={key}>
+            <span className="form-label">{label}</span>
+            <div className="segmented" data-testid={`p10-beautify-${key.split(".").pop()}`}>
+              {opts.map(([v, l]) => (
+                <button key={v} type="button" className={`segmented__item ${(beautify[key] || opts[0][0]) === v ? "is-active" : ""}`}
+                  aria-pressed={(beautify[key] || opts[0][0]) === v}
+                  onClick={() => setBeautifyKey(key, v, vars ? vars(v) : undefined)}>{l}</button>
+              ))}
+            </div>
+          </div>
+        ))}
+        <label className="switch-row" data-testid="p10-beautify-css-demo">
+          <span>自定义 CSS 注入演示<small>作用域隔离：只作用于本页预览气泡，关掉即移除回滚；选择存入 settings。</small></span>
+          <input type="checkbox" checked={beautify["theme.beautify.cssDemo"] === "1"}
+            onChange={(e) => {
+              const on = e.target.checked;
+              setBeautifyKey("theme.beautify.cssDemo", on ? "1" : "0");
+              document.getElementById("xuyu-css-demo")?.remove();
+              if (on) {
+                const st = document.createElement("style");
+                st.id = "xuyu-css-demo";
+                st.textContent = ".theme-preview__bubble{outline:2px dashed var(--accent);outline-offset:2px}";
+                document.head.appendChild(st);
+              }
+            }} />
+        </label>
+        <p className="hint-line">v1 只有原版主题；主题包为原版的克制变体，不做花哨玻璃。</p>
 
         {/* M8 双层扩展：自定义 CSS（最高优先级层，06 Demo 外观页规格） */}
         <h3 className="section-title">自定义 CSS（最高层，覆盖以上全部）</h3>

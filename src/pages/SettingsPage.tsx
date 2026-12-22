@@ -5,7 +5,6 @@ import { useToast } from "../hooks/useToast";
 // UI 重做轮 M6U-B：分组折叠（FoldSection）+ 设置写失败回滚 + 开发文案清零。
 import { useEffect, useState } from "react";
 import type { ReactElement } from "react";
-import { FoldSection } from "../components/FoldSection";
 import { Icon, type IconName } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
 import { SETTING_KEYS, api, appApi, playNotifySound } from "../lib/api";
@@ -32,14 +31,25 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
   const [toast, setToast] = useToast();
   const [notifyGranted, setNotifyGranted] = useState<boolean | null>(null);
   const [wiping, setWiping] = useState(false);
+  const [cacheBytes, setCacheBytes] = useState<number | null>(null);
+  const measureCache = async () => {
+    try {
+      const est = await navigator.storage?.estimate?.();
+      if (est?.usage != null) { setCacheBytes(est.usage); return; }
+    } catch { /* 回退本地估算 */ }
+    let n = 0;
+    try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i) ?? ""; n += k.length + (localStorage.getItem(k)?.length ?? 0); } } catch { /* ignore */ }
+    setCacheBytes(n * 2);
+  };
 
   useEffect(() => {
     void (async () => {
-      const keys = Object.values(SETTING_KEYS);
+      const keys = [...Object.values(SETTING_KEYS), "notify.sound_choice", "notify.vibrate", "tts.voice", "app.language"];
       const entries = await Promise.all(keys.map(async (k) => [k, await loadSetting(k, "")] as const));
       setValues(Object.fromEntries(entries));
       // M4 审计① P1：通知权限真实状态（Android 13+ 运行时权限）
       appApi.notifyGranted().then((r) => setNotifyGranted(r.granted)).catch(() => setNotifyGranted(null));
+      void measureCache();
     })();
   }, []);
 
@@ -104,7 +114,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
         {/* 插件宿主：设置页插件槽（仅启用插件时呈现） */}
         <PluginSlot id="settings.plugins" />
 
-        <FoldSection title="聊天细节" testId="p14-fold-chat">
+        <h3 className="section-title" data-testid="p14-fold-chat">{"聊天"}</h3>
         <div className="detail-actions detail-actions--switches">
           <label className="switch-row" data-testid="p14-show-thinking">
             <span>显示模型思考<small>默认关；模型内部推理，非朋友发言，开启后折叠一行</small></span>
@@ -162,9 +172,19 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
           </div>
         </div>
 
-        </FoldSection>
 
-        <FoldSection title="通知" testId="p14-fold-notify">
+        <div className="form-field">
+          <span className="form-label">摘要方式<small>本地抽取零 Token；模型摘要更连贯但消耗用量。切换只影响之后生成的摘要，聊天引擎真实消费此设置。</small></span>
+          <div className="segmented" data-testid="p14-summary-mode">
+            {([["local", "本地抽取"], ["llm", "模型摘要"]] as const).map(([v, label]) => (
+              <button key={v} type="button" className={`segmented__item ${(values[SETTING_KEYS.summaryMode] || "local") === v ? "is-active" : ""}`}
+                aria-pressed={(values[SETTING_KEYS.summaryMode] || "local") === v}
+                onClick={() => set(SETTING_KEYS.summaryMode, v)}>{label}</button>
+            ))}
+          </div>
+        </div>
+
+        <h3 className="section-title" data-testid="p14-fold-notify">{"通知与声音"}</h3>
         <div className="detail-actions detail-actions--switches">
           <label className="switch-row" data-testid="p14-notify">
             <span>新消息提示<small>App 内播放提示音；系统通知栏推送受系统权限约束</small></span>
@@ -179,13 +199,20 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
               }}
             />
           </label>
-          <label className="switch-row" data-testid="p14-notify-sound">
-            <span>提示音</span>
-            <input
-              type="checkbox"
-              checked={toggle(SETTING_KEYS.notifySound, true)}
-              onChange={(e) => set(SETTING_KEYS.notifySound, e.target.checked ? "1" : "0")}
-            />
+          <div className="form-field">
+            <span className="form-label">通知提示音<small>选择存入 settings（notify.sound_choice）；「无声」同步关闭 App 内提示音。试听按所选音色合成；新消息实际播放仍为默认提示音文件，系统通知音由系统渠道决定。</small></span>
+            <div className="segmented" data-testid="p14-notify-sound">
+              {([["dingdong", "叮咚"], ["muyu", "木鱼"], ["fengling", "风铃"], ["silent", "无声（仅振动）"]] as const).map(([v, label]) => (
+                <button key={v} type="button" className={`segmented__item ${(values["notify.sound_choice"] || "dingdong") === v ? "is-active" : ""}`}
+                  aria-pressed={(values["notify.sound_choice"] || "dingdong") === v}
+                  onClick={() => { set("notify.sound_choice", v); set(SETTING_KEYS.notifySound, v === "silent" ? "0" : "1"); }}>{label}</button>
+              ))}
+            </div>
+          </div>
+          <label className="switch-row" data-testid="p14-notify-vibrate">
+            <span>振动<small>存入 settings（notify.vibrate）；试听时立即振动验证，新消息振动待系统通知渠道接线。</small></span>
+            <input type="checkbox" checked={toggle("notify.vibrate", true)}
+              onChange={(e) => { set("notify.vibrate", e.target.checked ? "1" : "0"); if (e.target.checked) navigator.vibrate?.(60); }} />
           </label>
         </div>
         <div className="detail-actions">
@@ -194,6 +221,20 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
             className="ghost-button"
             data-testid="p14-notify-preview"
             onClick={async () => {
+              if (toggle("notify.vibrate", true)) navigator.vibrate?.(60);
+              const choice = values["notify.sound_choice"] || "dingdong";
+              if (choice === "silent") { setToast("无声（仅振动）"); return; }
+              try {
+                const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
+                if (Ctx) {
+                  const ctx = new Ctx(); const o = ctx.createOscillator(); const g = ctx.createGain();
+                  o.frequency.value = choice === "muyu" ? 220 : choice === "fengling" ? 1560 : 880;
+                  g.gain.setValueAtTime(0.15, ctx.currentTime);
+                  g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.5);
+                  o.connect(g).connect(ctx.destination); o.start(); o.stop(ctx.currentTime + 0.5);
+                  return;
+                }
+              } catch { /* 回退默认提示音文件 */ }
               const ok = await playNotifySound();
               if (!ok) setToast("提示音文件缺失或系统静音");
             }}
@@ -246,9 +287,27 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
           </div>
         </div>
 
-        </FoldSection>
 
-        <FoldSection title="语音" testId="p14-fold-tts">
+        <h3 className="section-title" data-testid="p14-fold-tts">{"朗读语音"}</h3>
+        <div className="form-field">
+          <span className="form-label">朗读音色<small>存入 settings（tts.voice）；试听按所选音调合成，聊天朗读目前消费语速，音色待朗读接线后生效。</small></span>
+          <div className="segmented" data-testid="p14-tts-voice">
+            {([["default", "默认"], ["warm", "温和"], ["bright", "清亮"]] as const).map(([v, label]) => (
+              <button key={v} type="button" className={`segmented__item ${(values["tts.voice"] || "default") === v ? "is-active" : ""}`}
+                aria-pressed={(values["tts.voice"] || "default") === v}
+                onClick={() => set("tts.voice", v)}>{label}</button>
+            ))}
+          </div>
+          <button type="button" className="ghost-button ghost-button--sm" data-testid="p14-tts-preview"
+            onClick={() => {
+              const synth = window.speechSynthesis;
+              if (!synth) { setToast("当前设备不支持朗读试听"); return; }
+              const u = new SpeechSynthesisUtterance("絮语，朗读试听。");
+              u.rate = Number(values[SETTING_KEYS.ttsRate] || 1);
+              u.pitch = values["tts.voice"] === "warm" ? 0.8 : values["tts.voice"] === "bright" ? 1.3 : 1;
+              synth.cancel(); synth.speak(u);
+            }}>试听</button>
+        </div>
         <label className="form-field">
           <span className="form-label">朗读语速（长按气泡「朗读」使用系统 TTS）</span>
           <input
@@ -263,12 +322,11 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
           <span className="form-label">{Number(values[SETTING_KEYS.ttsRate] || 1) * 100}%</span>
         </label>
         <p className="placeholder-note" data-testid="p14-tts-note">
-          音色跟随系统 TTS 设置；语音输入在聊天页麦克风按钮。
+          基础音色来自系统 TTS；语音输入在聊天页麦克风按钮。
         </p>
 
-        </FoldSection>
 
-        <FoldSection title="应用锁" testId="p14-fold-lock">
+        <h3 className="section-title" data-testid="p14-fold-lock">{"隐私与数据"}</h3>
         <div className="detail-actions detail-actions--switches">
           <label className="switch-row" data-testid="p14-lock">
             <span>应用锁<small>使用系统指纹 / PIN 验证，不自设密码</small></span>
@@ -302,9 +360,38 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
           </div>
         </div>
 
-        </FoldSection>
 
-        <FoldSection title="危险区" testId="p14-fold-danger">
+        <div className="form-field">
+          <span className="form-label">语言<small>存入 settings（app.language）；当前界面文案为简体中文，选择先保存，待多语言文案接线后生效。</small></span>
+          <div className="segmented" data-testid="p14-language">
+            {([["system", "跟随系统"], ["zh-CN", "简体中文"], ["en", "English"]] as const).map(([v, label]) => (
+              <button key={v} type="button" className={`segmented__item ${(values["app.language"] || "system") === v ? "is-active" : ""}`}
+                aria-pressed={(values["app.language"] || "system") === v}
+                onClick={() => set("app.language", v)}>{label}</button>
+            ))}
+          </div>
+        </div>
+
+        <h3 className="section-title">外观与关于</h3>
+        <p className="hint-line">主题外观、模型服务、插件中心、关于与检查更新见上方「通用」入口；数据备份见「通用 · 数据备份」。</p>
+
+        <h3 className="section-title" data-testid="p14-fold-danger">{"危险区"}</h3>
+        <div className="provider-row" data-testid="p14-clear-cache">
+          <span className="provider-row__text">
+            <span className="provider-row__name">清除缓存</span>
+            <span className="provider-row__meta">图片与临时文件，不动聊天记录{cacheBytes != null ? ` · 当前约 ${(cacheBytes / 1024 / 1024).toFixed(1)} MB` : ""}</span>
+          </span>
+          <button type="button" className="ghost-button ghost-button--sm" data-testid="p14-clear-cache-btn"
+            onClick={async () => {
+              try {
+                if ("caches" in window) { const ks = await caches.keys(); await Promise.all(ks.map((k) => caches.delete(k))); }
+                sessionStorage.clear();
+                localStorage.removeItem("xuyu.plugins.registryCache");
+                await measureCache();
+                setToast("缓存已清除，聊天记录未受影响");
+              } catch { setToast("清除缓存失败，请稍后重试"); }
+            }}>清除</button>
+        </div>
         <div className="notice-card notice-card--warn" data-testid="p14-danger">
           <Icon name="circle-alert" size={16} />
           <span>
@@ -320,7 +407,6 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
             清空全部数据
           </button>
         </div>
-        </FoldSection>
       </div>
 
       {toast ? (

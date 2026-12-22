@@ -23,6 +23,10 @@ vi.mock("../lib/api", async (importOriginal) => {
   return {
     ...orig,
     api: mocks,
+    m9Api: {
+      tokenBudget: vi.fn(() => Promise.resolve({ monthlyBudget: 2000000, monthUsed: 1000, monthRemaining: 1999000, warn80: false })),
+      tokenBudgetSet: vi.fn(() => Promise.resolve(undefined)),
+    },
   };
 });
 
@@ -84,7 +88,11 @@ describe("P12 模型服务页", () => {
     expect(row1.textContent).toContain("DeepSeek");
     expect(row1.textContent).toContain("88ms");
     const row2 = screen.getByTestId("p12-provider-p2");
-    expect(row2.textContent).toContain("未选模型");
+    expect(screen.getByTestId("p12-card-p2").textContent).toContain("未选模型");
+    expect(screen.getByTestId("p12-conn-p1").textContent).toContain("已连接");
+    expect(screen.getByTestId("p12-card-test-p1")).toBeTruthy();
+    expect(screen.getByTestId("p12-card-add-model-p1")).toBeTruthy();
+    expect(screen.getByTestId("p12-card-edit-key-p1")).toBeTruthy();
     expect(row2.textContent).toContain("timeout");
     await userEvent.click(row1);
     expect(screen.getByTestId("p12-editor")).toBeTruthy();
@@ -176,14 +184,14 @@ describe("P12 模型服务页", () => {
     expect(check.checked).toBe(false);
 
     await userEvent.click(screen.getByTestId("p12-editor-cancel"));
-    // Token 预算区（M5 一屏原则：默认折叠，先展开再操作）
-    await userEvent.click(screen.getByTestId("p12-budget-fold").querySelector("button") as HTMLElement);
+    // Token 预算区定版默认展开；月上限默认 2000K
+    expect((screen.getByTestId("p12-budget-monthly-k") as HTMLInputElement).value).toBe("2000");
     await userEvent.type(screen.getByTestId("p12-budget-max-output"), "0");
     await userEvent.click(screen.getByTestId("p12-budget-save"));
     await waitFor(() => expect(mocks.settingSet).toHaveBeenCalled());
     const keys = mocks.settingSet.mock.calls.map((c) => c[0]);
     expect(keys).toContain("token.budget.max_output_tokens");
-    expect(keys).toContain("chat.summary_mode");
+    expect(keys).not.toContain("chat.summary_mode"); // 摘要方式已移 P14 设置（定版位置）
   });
 });
 
@@ -227,7 +235,6 @@ describe("P12 预算推荐值", () => {
   it("恢复推荐值真实改值", async () => {
     render(<ProviderPage parentTab="me" />);
     await screen.findByTestId("p12-empty");
-    await userEvent.click(screen.getByTestId("p12-budget-fold").querySelector("button") as HTMLElement);
     const input = screen.getByTestId("p12-budget-max-output") as HTMLInputElement;
     await userEvent.clear(input);
     await userEvent.type(input, "4096");

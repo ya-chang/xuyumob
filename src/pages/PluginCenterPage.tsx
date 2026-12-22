@@ -8,13 +8,16 @@ import type { ReactElement } from "react";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
 import {
+  api,
   pluginApi,
   type InstalledPluginInfo,
 } from "../lib/api";
 import { goBack, type TabKey } from "../lib/router";
 import { applyTheme, loadTheme, saveTheme } from "../lib/theme";
 import { hideBrokenImg } from "../lib/img-fallback";
-import { PluginSlot } from "../components/PluginSlot";
+import { PluginSlot, effectivePluginScope, setPluginScopeOverride } from "../components/PluginSlot";
+import { displayName } from "../lib/display";
+import type { FriendListItem } from "../lib/api";
 
 /** 官方市场 registry 三源降级（强制 https）：官网主源 → CDN 备源 → GitHub Release 备源。 */
 const REGISTRY_SOURCES = [
@@ -149,7 +152,11 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
   const [marketError, setMarketError] = useState<string | null>(null);
   const [installed, setInstalled] = useState<InstalledPluginInfo[]>([]);
   const [detail, setDetail] = useState<MarketItem | null>(null);
-  const [detailKind, setDetailKind] = useState<"market" | "local">("market");
+  const [detailKind, setDetailKind] = useState<"market" | "local" | "installed">("market");
+  const [detailInstalled, setDetailInstalled] = useState<InstalledPluginInfo | null>(null);
+  const [scopeChoice, setScopeChoice] = useState<"global" | "friend">("global");
+  const [scopeFriendId, setScopeFriendId] = useState("");
+  const [scopeFriends, setScopeFriends] = useState<FriendListItem[]>([]);
   const [busy, setBusy] = useState<string | null>(null);
   const [toast, setToast] = useToast();
   const [confirmRemove, setConfirmRemove] = useState<InstalledPluginInfo | null>(null);
@@ -451,7 +458,16 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                   return (
                     <div className="provider-row" key={p.id} data-testid={`p11-installed-${p.id}`}>
                       <Icon name={(p.kind === "theme" ? "palette" : p.kind === "prompt" ? "message-square" : "smile")} size={20} />
-                      <span className="provider-row__text">
+                      <button type="button" className="provider-row__text" data-testid={`p11-detail-open-${p.id}`}
+                        onClick={() => {
+                          setDetailInstalled(p);
+                          setDetail({ id: p.id, name: p.name, version: p.version, kind: p.kind, author: p.author, description: p.description, permissions: p.permissions ?? [], scope: p.scope, size: 0, downloadUrl: "", sha256: "" });
+                          setDetailKind("installed");
+                          const eff = effectivePluginScope(p);
+                          setScopeChoice(eff.startsWith("friend:") ? "friend" : "global");
+                          setScopeFriendId(eff.startsWith("friend:") ? eff.slice("friend:".length) : "");
+                          void api.friendList().then(setScopeFriends).catch(() => undefined);
+                        }}>
                         <span className="provider-row__name">
                           {p.name}
                           <span className="entry-grid__badge">{KIND_LABEL[p.kind]}</span>
@@ -467,7 +483,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                           {p.verified ? null : <em className="entry-grid__badge">未签名 · 隔离运行</em>}
                           {p.kind === "prompt" ? ` · 范围：${p.scope === "global" ? "全局" : "单朋友"}` : ""}
                         </span>
-                      </span>
+                      </button>
                       <button
                         type="button"
                         role="switch"
@@ -608,6 +624,50 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                 不会串入其他人设。
               </p>
             ) : null}
+            <ul className="perm-list" data-testid="p11-detail-fields">
+              <li>版本：v{detail.version}</li>
+              <li>分类：{KIND_LABEL[detail.kind]}</li>
+              <li>扩展位：{detailInstalled?.manifest.ui?.length ? detailInstalled.manifest.ui.map((u) => u.slot).join("、") : "—"}</li>
+              <li>入口出现条件：已安装且启用时{detailInstalled && !detailInstalled.verified ? "（未签名包隔离运行，扩展位不注入）" : ""}</li>
+              <li>网络访问：无 · 声明式包禁止联网</li>
+              <li>数据边界：仅声明权限内 · 永不读 API Key</li>
+            </ul>
+            {detailKind === "installed" ? (
+            <div className="form-field">
+              <span className="form-label">启用范围<small>保存在本机，立即影响各入口出现位置；提示词包自动注入仍按包内范围。</small></span>
+              <div className="segmented" data-testid="p11-detail-scope-switch">
+                {([["global", "全局"], ["friend", "按朋友"]] as const).map(([v, label]) => (
+                  <button key={v} type="button" className={`segmented__item ${scopeChoice === v ? "is-active" : ""}`}
+                    aria-pressed={scopeChoice === v}
+                    onClick={() => {
+                      setScopeChoice(v);
+                      // 与 PluginSlot 详情同一口径：localStorage 覆盖 + 广播（此前写 settings 无人读）
+                      setPluginScopeOverride(detail.id, v === "global" ? "global" : `friend:${scopeFriendId}`);
+                    }}>{label}</button>
+                ))}
+              </div>
+              {scopeChoice === "friend" ? (
+                <div className="identity-switch" role="group" aria-label="选择朋友" data-testid="p11-detail-scope-friends">
+                  {scopeFriends.map((f) => (
+                    <button
+                      type="button"
+                      key={f.id}
+                      className={`identity-chip ${scopeFriendId === f.id ? "identity-chip--active" : ""}`}
+                      aria-pressed={scopeFriendId === f.id}
+                      data-testid={`p11-detail-scope-friend-${f.id}`}
+                      onClick={() => {
+                        setScopeFriendId(f.id);
+                        setPluginScopeOverride(detail.id, `friend:${f.id}`);
+                      }}
+                    >
+                      {displayName(f)}
+                    </button>
+                  ))}
+                  {scopeFriends.length === 0 ? <span className="sheet__hint">还没有朋友可选</span> : null}
+                </div>
+              ) : null}
+            </div>
+            ) : null}
             <h3 className="section-title">权限（先看再装）</h3>
             <ul className="perm-list" data-testid="p11-detail-perms">
               {(detail.permissions?.length ? detail.permissions : ["无额外权限（仅本地样式/文本/图片）"]).map((perm) => (
@@ -629,7 +689,10 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
               <button type="button" className="ghost-button" onClick={() => setDetail(null)}>
                 取消
               </button>
-              {detailKind === "market" ? (
+              {detailKind === "installed" && detailInstalled ? (
+                <button type="button" className="danger-button" data-testid="p11-detail-uninstall"
+                  onClick={() => { setConfirmRemove(detailInstalled); setDetail(null); }}>卸载</button>
+              ) : detailKind === "market" ? (
                 <button
                   type="button"
                   className="primary-button"

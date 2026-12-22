@@ -34,6 +34,17 @@ export function useKeyboardWatcher(): void {
     let editableFocused = false;
     let nativeIme = 0;
     let nativeAvailable = false;
+    // 集成轮：卸载后定时器/异步回调不得再碰 window（单测环境 teardown 后 window 不存在，
+    // 曾产生未处理拒绝；真机卸载同理避免写已销毁 root）
+    let disposed = false;
+    const timers = new Set<number>();
+    const later = (fn: () => void, ms: number) => {
+      const id = window.setTimeout(() => {
+        timers.delete(id);
+        if (!disposed) fn();
+      }, ms);
+      timers.add(id);
+    };
 
     const refreshNativeInsets = async (): Promise<void> => {
       if (!isTauriRuntime()) return;
@@ -51,6 +62,7 @@ export function useKeyboardWatcher(): void {
     };
 
     const update = () => {
+      if (disposed || typeof window === "undefined") return;
       const vv = window.visualViewport;
       const viewportKb = vv ? Math.max(0, window.innerHeight - vv.height - vv.offsetTop) : 0;
       const keyboard = Math.max(viewportKb, nativeIme);
@@ -61,8 +73,8 @@ export function useKeyboardWatcher(): void {
 
     const probe = () => {
       void refreshNativeInsets().then(update);
-      window.setTimeout(() => void refreshNativeInsets().then(update), 140);
-      window.setTimeout(() => void refreshNativeInsets().then(update), 420);
+      later(() => void refreshNativeInsets().then(update), 140);
+      later(() => void refreshNativeInsets().then(update), 420);
     };
 
     const onFocusIn = (event: FocusEvent) => {
@@ -74,7 +86,7 @@ export function useKeyboardWatcher(): void {
     };
     const onFocusOut = () => {
       editableFocused = false;
-      window.setTimeout(update, 0);
+      later(update, 0);
       probe();
     };
     const onResize = () => {
@@ -93,6 +105,9 @@ export function useKeyboardWatcher(): void {
     update();
 
     return () => {
+      disposed = true;
+      for (const id of timers) window.clearTimeout(id);
+      timers.clear();
       document.removeEventListener("focusin", onFocusIn);
       document.removeEventListener("focusout", onFocusOut);
       window.removeEventListener("resize", onResize);

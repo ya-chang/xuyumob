@@ -19,6 +19,20 @@ vi.mock("../lib/api", async (importOriginal) => {
   return {
     ...orig,
     api: mocks,
+    m9Api: {
+      ...orig.m9Api,
+      memoryStats: vi.fn().mockResolvedValue({
+        anchorCount: 1, activeCount: 1, ephemeralCount: 0, summaryCount: 2, lastInjectTokens: 548,
+      }),
+      memoryEntries: vi.fn().mockResolvedValue([
+        { id: "a1", layer: 0, content: "喜欢旧书店", category: "anchor", importance: 1, createdAt: 1 },
+        { id: "b1", layer: 1, content: "周末去拿书", category: "fact", importance: 0.5, createdAt: 2 },
+      ]),
+      memoryAnchorAdd: vi.fn().mockResolvedValue("a2"),
+      memoryAnchorDelete: vi.fn().mockResolvedValue(true),
+      memoryAnchorClear: vi.fn().mockResolvedValue(1),
+      friendPackEstimate: vi.fn().mockResolvedValue(null),
+    },
     socialApi: {
       ...orig.socialApi,
       relationStats: vi.fn().mockResolvedValue({
@@ -111,7 +125,11 @@ describe("P06 定版：备注优先 / 状态点 / 作息总开关 / 记忆 / 导
 
     await userEvent.click(screen.getByTestId("p06-memory-row"));
     expect((await screen.findByTestId("p06-memory-cap")).textContent).toContain("600 Token（只算记忆三层");
-    expect(screen.getByTestId("p06-memory-empty")).toBeTruthy();
+    // 分层明细 + 注入量 + 权重（批次C）
+    expect((await screen.findByTestId("p06-memory-inject")).textContent).toContain("548 / 600 Token");
+    expect(screen.getByTestId("p06-memory-layer-0").textContent).toContain("喜欢旧书店");
+    expect(screen.getByTestId("p06-memory-layer-1").textContent).toContain("权重中");
+    expect(screen.getByTestId("p06-memory-regen-summary")).toBeTruthy();
   });
 
   it("分组可改并落接口；导出范围说明不含 API Key", async () => {
@@ -122,7 +140,9 @@ describe("P06 定版：备注优先 / 状态点 / 作息总开关 / 记忆 / 导
     await userEvent.click(screen.getByTestId("p06-group-save"));
     await waitFor(() => expect(mocks.friendSetGroup).toHaveBeenCalledWith("f1", "家人"));
 
-    await userEvent.click(screen.getByTestId("p06-export-data-row"));
+    // 导出数据入口在 ⋯ 菜单（定版主行组无导出行）
+    await userEvent.click(screen.getByTestId("p06-more"));
+    await userEvent.click(await screen.findByTestId("p06-menu-export-data"));
     expect((await screen.findByTestId("p06-export-scope-note")).textContent).toContain("绝不包含 API Key");
     expect(screen.getByTestId("p06-export-scope-chat")).toBeTruthy();
   });
@@ -180,5 +200,26 @@ describe("P06 已绑定模型显示服务商名不露 UUID", () => {
     const bound = await screen.findByTestId("p06-bound");
     expect(bound.textContent).toContain("已绑定服务商");
     expect(bound.textContent).not.toContain("da25ba76");
+  });
+});
+
+describe("P06 批次C 定版顺序", () => {
+  it("三格统计 + 行组顺序 + 拍一拍预设 chips", async () => {
+    render(<FriendDetailPage parentTab="contacts" friendId="f1" />);
+    await screen.findByTestId("p06-profile");
+    const rel = screen.getByTestId("p06-relation");
+    expect(rel.textContent).toContain("往来消息");
+    expect(rel.textContent).toContain("相识天数");
+    expect(rel.textContent).toContain("累计 Token");
+    expect(rel.querySelectorAll(".relation-cell").length).toBe(3);
+    // 行组顺序：绑定 → 拍一拍 → 分组 → 他的动态 → 记忆 → 作息 → 置顶 → 免打扰 → 清空
+    const order = ["p06-unbound", "p06-pat-row", "p06-group-row", "p06-moments", "p06-memory-row", "p06-schedule-row", "p06-pin-row", "p06-mute-row", "p06-clear-row"]
+      .map((id) => screen.getByTestId(id));
+    for (let i = 1; i < order.length; i += 1) {
+      expect(order[i - 1].compareDocumentPosition(order[i]) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    }
+    await userEvent.click(screen.getByTestId("p06-pat-row"));
+    await userEvent.click(await screen.findByTestId("p06-pat-preset-的脑袋"));
+    expect(screen.getByTestId("p06-pat-preview").textContent).toContain("你拍了拍小雨的脑袋");
   });
 });

@@ -81,6 +81,11 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
   const [preview, setPreview] = useState<{ card: CharaCard; draft: FriendInput; lorebook: LorebookInput[] } | null>(null);
   const [dup, setDup] = useState<{ id: string; name: string } | null>(null);
   const [busy, setBusy] = useState(false);
+  // 定版 P08 三段：从模板 / 空白新建 / 导入
+  const [seg, setSeg] = useState<"template" | "blank" | "import">("template");
+  const [templatePreview, setTemplatePreview] = useState<(typeof FRIEND_TEMPLATES)[number] | null>(null);
+  const [blank, setBlank] = useState({ name: "", remark: "", signature: "", groupName: "" });
+  const [scanMsg, setScanMsg] = useState<string | null>(null);
 
   // 审计⑨：「导入角色卡」入口直达导入面板（与「新建朋友」路由区分）。
   useEffect(() => {
@@ -146,68 +151,146 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
         <p className="hint-line" data-testid="p08-intro">
           自己设定人设、作息与说话方式；模板只是起点，网名、备注、人设、作息都能改。创建后先绑定模型，才能开始聊天。
         </p>
-        <h2 className="section-title">创建方式</h2>
-        <div className="entry-list">
-          <button type="button" className="provider-row" onClick={() => fileInput.current?.click()} data-testid="p08-import">
-            <Icon name="folder-open" size={20} />
-            <span className="provider-row__text">
-              <span className="provider-row__name">导入角色卡</span>
-              <span className="provider-row__meta">高级 · V2 JSON / PNG 格式，导入前先预览；密钥与聊天记录不在角色卡里</span>
-            </span>
-            <Icon name="chevron-right" size={18} className="entry-row__chevron" />
-          </button>
-          <button
-            type="button"
-            className="provider-row"
-            onClick={() => {
-              setPendingDraft(emptyFriendDraft());
-              navigate("/friend-edit/new");
-            }}
-            data-testid="p08-blank"
-          >
-            <Icon name="user" size={20} />
-            <span className="provider-row__text">
-              <span className="provider-row__name">空白创建</span>
-              <span className="provider-row__meta">从零填写基础资料与人设</span>
-            </span>
-            <Icon name="chevron-right" size={18} className="entry-row__chevron" />
-          </button>
-        </div>
-        <input
-          ref={fileInput}
-          type="file"
-          accept=".json,.png,application/json,image/png"
-          aria-label="选择角色卡文件"
-          hidden
-          data-testid="p08-file-input"
-          onChange={(e) => {
-            const f = e.target.files?.[0];
-            if (f) void pickFile(f);
-            e.target.value = "";
-          }}
-        />
-
-        <h2 className="section-title">从模板创建</h2>
-        <div className="template-grid" data-testid="p08-templates">
-          {FRIEND_TEMPLATES.map((t) => (
-            <button
-              type="button"
-              key={t.id}
-              className="template-card"
-              onClick={() => {
-                setPendingDraft(t.build());
-                navigate("/friend-edit/new");
-              }}
-              aria-label={`用模板「${t.name}」创建朋友`}
-              data-testid={`p08-template-${t.id}`}
-            >
-              <span className="template-card__ava" aria-hidden="true">{t.name.slice(0, 1)}</span>
-              <span className="template-card__name">{t.name}</span>
-              <span className="template-card__blurb">{t.blurb}</span>
-            </button>
+        <div className="segmented" data-testid="p08-tabs">
+          {([["template", "从模板"], ["blank", "空白新建"], ["import", "导入"]] as const).map(([v, label]) => (
+            <button key={v} type="button" className={`segmented__item ${seg === v ? "is-active" : ""}`}
+              data-testid={v === "blank" ? "p08-blank" : `p08-tab-${v}`} aria-pressed={seg === v}
+              onClick={() => setSeg(v)}>{label}</button>
           ))}
         </div>
+
+        {seg === "template" ? (
+          <>
+            <h2 className="section-title">从模板创建</h2>
+            <div className="template-grid" data-testid="p08-templates">
+              {FRIEND_TEMPLATES.map((t) => (
+                <button type="button" key={t.id} className="template-card"
+                  onClick={() => setTemplatePreview(t)}
+                  aria-label={`预览模板「${t.name}」`} data-testid={`p08-template-${t.id}`}>
+                  <span className="template-card__ava" aria-hidden="true">{t.name.slice(0, 1)}</span>
+                  <span className="template-card__name">{t.name}</span>
+                  <span className="template-card__blurb">{t.blurb}</span>
+                </button>
+              ))}
+            </div>
+            <p className="hint-line">点模板先预览人设，再决定是否用它创建。</p>
+          </>
+        ) : null}
+
+        {seg === "blank" ? (
+          <div data-testid="p08-blank-form">
+            <label className="field"><span className="field__label">网名</span>
+              <input className="field__input" value={blank.name} data-testid="p08-blank-name"
+                onChange={(e) => setBlank({ ...blank, name: e.target.value })} placeholder="朋友的网名" /></label>
+            <label className="field"><span className="field__label">备注（可选）</span>
+              <input className="field__input" value={blank.remark} data-testid="p08-blank-remark"
+                onChange={(e) => setBlank({ ...blank, remark: e.target.value })} /></label>
+            <label className="field"><span className="field__label">一句话签名</span>
+              <input className="field__input" value={blank.signature} data-testid="p08-blank-signature"
+                onChange={(e) => setBlank({ ...blank, signature: e.target.value })} /></label>
+            <div className="form-field"><span className="form-label">分组</span>
+              <div className="segmented" data-testid="p08-blank-group">
+                {["", "朋友", "常聊", "家人", "工作"].map((g) => (
+                  <button key={g || "none"} type="button" className={`segmented__item ${blank.groupName === g ? "is-active" : ""}`}
+                    aria-pressed={blank.groupName === g} onClick={() => setBlank({ ...blank, groupName: g })}>{g || "不分组"}</button>
+                ))}
+              </div>
+            </div>
+            <button type="button" className="primary-button" data-testid="p08-blank-create"
+              onClick={() => {
+                const d = emptyFriendDraft();
+                d.name = blank.name.trim();
+                d.remark = blank.remark.trim() || null;
+                d.signature = blank.signature.trim() || null;
+                d.groupName = blank.groupName || null;
+                setPendingDraft(d);
+                navigate("/friend-edit/new");
+              }}>创建并编辑人设</button>
+            <p className="hint-line">创建后先绑定模型，才能开始聊天。</p>
+          </div>
+        ) : null}
+
+        {seg === "import" ? (
+          <div className="entry-list">
+            <button type="button" className="provider-row" onClick={() => fileInput.current?.click()} data-testid="p08-import">
+              <Icon name="folder-open" size={20} />
+              <span className="provider-row__text">
+                <span className="provider-row__name">选择角色卡文件（高级 · V2）</span>
+                <span className="provider-row__meta">JSON / PNG 格式，导入前先预览；密钥与聊天记录不在角色卡里</span>
+              </span>
+              <Icon name="chevron-right" size={18} className="entry-row__chevron" />
+            </button>
+            <button type="button" className="provider-row" data-testid="p08-scan"
+              onClick={async () => {
+                // 扫一扫导入分享包：有 BarcodeDetector+相机则真扫；否则明确说明并回退选文件（不假装已扫）
+                const BD = (window as unknown as { BarcodeDetector?: unknown }).BarcodeDetector;
+                if (!BD || !navigator.mediaDevices?.getUserMedia) {
+                  setScanMsg("当前设备不支持扫码（无条码识别或相机权限），请改用上方「选择角色卡文件」导入分享包。");
+                  return;
+                }
+                setScanMsg("正在打开相机扫码…请对准分享包二维码。");
+                try {
+                  const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+                  const video = document.createElement("video");
+                  video.srcObject = stream; await video.play();
+                  const detector = new (BD as new (o: object) => { detect: (v: HTMLVideoElement) => Promise<Array<{ rawValue: string }>> })({ formats: ["qr_code"] });
+                  const deadline = Date.now() + 30000;
+                  let raw = "";
+                  while (Date.now() < deadline && !raw) {
+                    const codes = await detector.detect(video).catch(() => []);
+                    raw = codes[0]?.rawValue ?? "";
+                    if (!raw) await new Promise((r) => setTimeout(r, 300));
+                  }
+                  stream.getTracks().forEach((t) => t.stop());
+                  if (!raw) { setScanMsg("30 秒内未扫到二维码，已停止。可重试或改用选文件导入。"); return; }
+                  const b64 = btoa(unescape(encodeURIComponent(raw)));
+                  const card = await api.charaParse(b64);
+                  const { draft, lorebook } = draftFromChara(card);
+                  setScanMsg(null);
+                  setPreview({ card, draft, lorebook });
+                } catch (e) {
+                  setScanMsg(`扫码失败：${String(e)}。可改用选文件导入。`);
+                }
+              }}>
+              <Icon name="camera" size={20} />
+              <span className="provider-row__text">
+                <span className="provider-row__name">扫一扫导入分享包</span>
+                <span className="provider-row__meta">扫朋友分享的二维码，导入前先预览</span>
+              </span>
+              <Icon name="chevron-right" size={18} className="entry-row__chevron" />
+            </button>
+            {scanMsg ? <p className="hint-line" role="status" data-testid="p08-scan-msg">{scanMsg}</p> : null}
+          </div>
+        ) : null}
+        <input ref={fileInput} type="file" accept=".json,.png,application/json,image/png"
+          aria-label="选择角色卡文件" hidden data-testid="p08-file-input"
+          onChange={(e) => { const f = e.target.files?.[0]; if (f) void pickFile(f); e.target.value = ""; }} />
       </div>
+
+      {templatePreview ? (() => {
+        const d = templatePreview.build();
+        return (
+        <Sheet onClose={() => setTemplatePreview(null)} testId="p08-template-preview" title={<>{templatePreview.name}</>}>
+            <p className="hint-line">{templatePreview.blurb} · 网名「{d.name}」</p>
+            <ul className="perm-list">
+              <li>性格：{d.persona.fields.personality || "—"}</li>
+              <li>背景：{d.persona.fields.background || "—"}</li>
+              <li>说话方式：{d.persona.fields.speaking || "—"}</li>
+              <li>关系：{d.persona.fields.relation || "—"}</li>
+              <li>开场白：{d.persona.greeting || "—"}</li>
+              <li>作息：{d.schedule.start} – {d.schedule.end}</li>
+            </ul>
+            <p className="hint-line">模板只是起点，人设、作息、说话方式都能改。</p>
+            <div className="form-actions">
+              <button type="button" className="ghost-button" onClick={() => setTemplatePreview(null)}>取消</button>
+              <button type="button" className="primary-button" data-testid="p08-template-use"
+                onClick={() => { setPendingDraft(templatePreview.build()); setTemplatePreview(null); navigate("/friend-edit/new"); }}>
+                用这个模板创建
+              </button>
+            </div>
+        </Sheet>
+        );
+      })() : null}
 
       {importing ? <div className="saving-tip" data-testid="p08-importing">解析角色卡中…</div> : null}
 

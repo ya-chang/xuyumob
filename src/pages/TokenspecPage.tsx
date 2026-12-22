@@ -132,6 +132,18 @@ export function TokenspecPage(): ReactElement {
           </p>
         </FoldSection>
 
+        <FoldSection title="全局层与五态（复刻规格）" testId="tokenspec-fold-states" defaultOpen>
+          <ul className="usage-list" data-testid="tokenspec-states">
+            <li>应用锁屏：密码 / 指纹，离开即锁；锁屏不泄露聊天内容。</li>
+            <li>图片预览：全屏查看，支持翻页与保存。</li>
+            <li>全局搜索：朋友、消息、动态一处搜。</li>
+            <li>首次引导：先建朋友、再绑模型，不跳步。</li>
+            <li>空状态：还没有内容时说清下一步做什么，并给一个可点的入口（如「新建第一位朋友」）。</li>
+            <li>加载状态：骨架屏占位，不跳版。</li>
+            <li>错误状态：说清失败原因、已输入内容保留、给重试入口（如局域网 Ollama 无响应）。</li>
+          </ul>
+        </FoldSection>
+
         <FoldSection title="安全界限（插件 / 主题包 / 自定义 CSS）" testId="tokenspec-fold-safety">
           <ul className="usage-list" data-testid="tokenspec-safety">
             {SAFETY.map((line) => (

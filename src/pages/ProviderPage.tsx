@@ -15,6 +15,8 @@ import {
   type ProviderInput,
   type ProviderView,
   type TestResult,
+  m9Api,
+  type TokenBudgetStatusView,
 } from "../lib/api";
 import { goBack, navigate, type TabKey } from "../lib/router";
 import { clampNumStr, formatTokens } from "../lib/num";
@@ -128,6 +130,12 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
   const [saving, setSaving] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const [budgetSaving, setBudgetSaving] = useState(false);
+  // 定版 P12：服务商卡模型清单的在用朋友数（本地 DB 查询，零 Token）
+  const [usageCounts, setUsageCounts] = useState<Record<string, number>>({});
+  const [cardTesting, setCardTesting] = useState<string | null>(null);
+  // 定版预算：每月上限默认 2000K，达到 80% 提醒（后端 token_budget 真口径）
+  const [monthlyK, setMonthlyK] = useState("2000");
+  const [budgetStatus, setBudgetStatus] = useState<TokenBudgetStatusView | null>(null);
 
   const reload = useCallback(async () => {
     setState("loading");
@@ -149,6 +157,13 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
         summaryMode: s4 ?? DEFAULT_BUDGET.summaryMode,
       });
       setState("ready");
+      void Promise.all(
+        list.map(async (p) => [p.id, (await api.providerUsage(p.id).catch(() => [])).length] as const),
+      ).then((rows) => setUsageCounts(Object.fromEntries(rows)));
+      void m9Api.tokenBudget().then((st) => {
+        setBudgetStatus(st);
+        if (st.monthlyBudget > 0) setMonthlyK(String(Math.round(st.monthlyBudget / 1000)));
+      }).catch(() => undefined);
     } catch {
       setState("error");
     }
@@ -344,7 +359,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
       maxOutputTokens: clampNumStr(budget.maxOutputTokens, 1, Number.MAX_SAFE_INTEGER) || DEFAULT_BUDGET.maxOutputTokens,
       dailyWarnTokens: clampNumStr(budget.dailyWarnTokens, 1, Number.MAX_SAFE_INTEGER) || DEFAULT_BUDGET.dailyWarnTokens,
       compressPct: clampNumStr(budget.compressPct, 50, 95) || DEFAULT_BUDGET.compressPct,
-      summaryMode: budget.summaryMode === "llm" ? "llm" : "local",
+      summaryMode: budget.summaryMode,
     };
     setBudget(next);
     setBudgetSaved(false);
@@ -354,8 +369,10 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
         api.settingSet(SETTING_KEYS.maxOutputTokens, next.maxOutputTokens),
         api.settingSet(SETTING_KEYS.dailyWarnTokens, next.dailyWarnTokens),
         api.settingSet(SETTING_KEYS.compressPct, next.compressPct),
-        api.settingSet(SETTING_KEYS.summaryMode, next.summaryMode),
+        // 月上限（K→Token）走后端 token_budget_set；80% 提醒线由后端判定
+        m9Api.tokenBudgetSet(Math.max(0, Math.round(Number(monthlyK) || 0)) * 1000),
       ]);
+      void m9Api.tokenBudget().then(setBudgetStatus).catch(() => undefined);
       setBudgetSaved(true);
     } catch (e) {
       setBudgetError(`预算保存失败：${String(e)}`);
@@ -431,35 +448,78 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
 
         {state === "ready" && providers.length > 0 ? (
           <div className="provider-list" data-testid="p12-list">
-            {providers.map((p) => (
-              <button
-                type="button"
-                key={p.id}
-                className="provider-row"
-                onClick={() => startEdit(p)}
-                data-testid={`p12-provider-${p.id}`}
-              >
-                <span className={`status-dot status-dot--${p.lastTest ? (p.lastTest.ok ? "ok" : "fail") : "idle"}`} />
-                <span className="provider-row__text">
-                  <span className="provider-row__name">{p.name}</span>
-                  <span className="provider-row__meta">
-                    {p.model || "未选模型"}
-                    {p.lastTest
-                      ? ` · ${p.lastTest.ok ? `${p.lastTest.latencyMs}ms` : p.lastTest.errorKind ?? "连接失败"}`
-                      : " · 未测试"}
+            {providers.map((p) => {
+              const models = Array.from(new Set([p.model, ...(presetById(p.presetId ?? "")?.models ?? [])].filter(Boolean))) as string[];
+              const host = (() => { try { return new URL(p.baseUrl).host; } catch { return p.baseUrl; } })();
+              const conn = p.lastTest ? (p.lastTest.ok ? "已连接" : "未连接") : "未测试";
+              return (
+              <div key={p.id} className="card" data-testid={`p12-card-${p.id}`}>
+                <button type="button" className="provider-row" onClick={() => startEdit(p)} data-testid={`p12-provider-${p.id}`}>
+                  <span className={`status-dot status-dot--${p.lastTest ? (p.lastTest.ok ? "ok" : "fail") : "idle"}`} />
+                  <span className="provider-row__text">
+                    <span className="provider-row__name">{p.name}</span>
+                    <span className="provider-row__meta">
+                      {host} · {p.keyStatus.exists ? `密钥 ${p.keyStatus.masked || "••••"}` : "免密钥"}
+                      {p.lastTest ? ` · ${p.lastTest.ok ? `${p.lastTest.latencyMs}ms` : p.lastTest.errorKind ?? "连接失败"}` : ""}
+                    </span>
                   </span>
-                </span>
-                <Icon name="chevron-right" size={18} className="entry-row__chevron" />
-              </button>
-            ))}
+                  <span className="entry-grid__badge" data-testid={`p12-conn-${p.id}`}>{conn}</span>
+                  <Icon name="chevron-right" size={18} className="entry-row__chevron" />
+                </button>
+                <div data-testid={`p12-models-${p.id}`}>
+                  {!p.model ? <p className="hint-line">未选模型（下方为可选模型）</p> : null}
+                  {models.map((m) => (
+                    <div className="provider-row" key={m}>
+                      <span className="provider-row__text">
+                        <span className="provider-row__name">{m}{m === p.model ? "（当前）" : ""}</span>
+                        <span className="provider-row__meta">
+                          {m === p.model && p.contextWindow ? `${formatTokens(p.contextWindow)} 上下文 · ` : ""}
+                          {m === p.model ? `${usageCounts[p.id] ?? 0} 位朋友在用` : "可选模型"}
+                        </span>
+                      </span>
+                    </div>
+                  ))}
+                </div>
+                <div className="form-actions">
+                  <button type="button" className="ghost-button ghost-button--sm" data-testid={`p12-card-test-${p.id}`}
+                    disabled={cardTesting === p.id}
+                    onClick={async () => {
+                      setCardTesting(p.id);
+                      try {
+                        const r = await api.providerTest(p.id);
+                        setToast(r.ok ? `「${p.name}」连接成功 · ${r.latencyMs}ms` : `「${p.name}」${r.errorDetail ?? "连接失败"}`);
+                        await reload();
+                      } catch (e) { setToast(String(e)); } finally { setCardTesting(null); }
+                    }}>{cardTesting === p.id ? "测试中…" : "测试连接"}</button>
+                  <button type="button" className="ghost-button ghost-button--sm" data-testid={`p12-card-add-model-${p.id}`} onClick={() => startEdit(p)}>添加模型</button>
+                  <button type="button" className="ghost-button ghost-button--sm" data-testid={`p12-card-edit-key-${p.id}`} onClick={() => startEdit(p)}>编辑密钥</button>
+                </div>
+              </div>
+              );
+            })}
           </div>
         ) : null}
 
         {state === "ready" ? (
-          <FoldSection title="Token 预算与摘要" testId="p12-budget-fold">
+          <FoldSection title="Token 预算" testId="p12-budget-fold" defaultOpen>
           <section className="budget-card" data-testid="p12-budget">
             <h2 className="section-title">Token 预算</h2>
-            <p className="hint-line">不懂就别动，推荐值就是稳妥值；调乱了点下面「恢复推荐值」，再保存。计数只来自接口返回的真实 usage，不做本地估算；每日阈值只提醒、不停聊，也不是月度硬上限。</p>
+            <p className="hint-line">每月上限默认 2,000K，达到 80% 时提醒（只提醒、不停聊）。计数只来自接口返回的真实用量，不做本地估算。</p>
+            {budgetStatus ? (
+              <p className="hint-line" data-testid="p12-budget-month-used">
+                本月已用 {formatTokens(budgetStatus.monthUsed)}
+                {budgetStatus.monthlyBudget > 0 ? ` / 上限 ${formatTokens(budgetStatus.monthlyBudget)}，剩余 ${formatTokens(Math.max(0, budgetStatus.monthRemaining))}` : "（未设月上限，保存后按下方数值生效）"}
+              </p>
+            ) : null}
+            {budgetStatus?.warn80 ? (
+              <p className="form-error" role="alert" data-testid="p12-budget-warn80">本月用量已达到月上限的 80%，请留意。</p>
+            ) : null}
+            <label className="field">
+              <span className="field__label">每月上限（K Token，定版默认 2000K；0 = 不限）</span>
+              <input className="field__input" type="number" inputMode="numeric" min={0} value={monthlyK}
+                onChange={(e) => setMonthlyK(e.target.value)} data-testid="p12-budget-monthly-k" />
+              <span className="hint-line">达到上限 80% 时在本页与用量处提醒；提醒阈值固定 80%，与定版一致。</span>
+            </label>
             <label className="field">
               <span className="field__label">单轮回复上限（Token，推荐 {formatTokens(Number(DEFAULT_BUDGET.maxOutputTokens))}，前端不设上限）</span>
               <input
@@ -520,30 +580,6 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
             >
               恢复推荐值（上限 {formatTokens(Number(DEFAULT_BUDGET.maxOutputTokens))} / 每日提醒 {formatTokens(Number(DEFAULT_BUDGET.dailyWarnTokens))} / 压缩 {DEFAULT_BUDGET.compressPct}%）
             </button>
-
-            <h2 className="section-title">摘要方式（滚动摘要）</h2>
-            <label className="radio-row" data-testid="p12-summary-local">
-              <input
-                type="radio"
-                name="summary-mode"
-                checked={budget.summaryMode === "local"}
-                onChange={() => setBudget({ ...budget, summaryMode: "local" })}
-              />
-              <span>
-                本地抽取（默认）：零 Token、即时生成；摘要是关键词拼接，连贯性一般。
-              </span>
-            </label>
-            <label className="radio-row" data-testid="p12-summary-llm">
-              <input
-                type="radio"
-                name="summary-mode"
-                checked={budget.summaryMode === "llm"}
-                onChange={() => setBudget({ ...budget, summaryMode: "llm" })}
-              />
-              <span>
-                LLM 摘要：连贯准确；每约 50 轮多一次调用（用该朋友绑定的模型，计入用量，约 200–500 Token/次）。切换只影响之后生成的摘要。
-              </span>
-            </label>
 
             <button type="button" className="primary-button" disabled={budgetSaving} onClick={() => void saveBudget()} data-testid="p12-budget-save">
               保存预算设置

@@ -8,11 +8,13 @@ import { hideBrokenImg } from "../lib/img-fallback";
 import { PageHeader } from "../components/ShellParts";
 import {
   api,
+  m9Api,
   pluginApi,
   roughTokens,
   type FriendInput,
   type LorebookInput,
   type PersonaInput,
+  type PromptPackView,
   type SamplingInput,
 } from "../lib/api";
 import {
@@ -133,6 +135,11 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
     isNew ? "normal" : (restReplyOverride(friendId) ?? "normal"),
   );
   const [groupOptions, setGroupOptions] = useState<string[]>([]);
+  // 批次C 高级区：绑定行（详情同源）/ 删除朋友确认
+  const [boundModel, setBoundModel] = useState<string | null>(null);
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [editToast, setEditToast] = useState<string | null>(null);
   const avatarInput = useRef<HTMLInputElement>(null);
   const coverInput = useRef<HTMLInputElement>(null);
   // 头像（方形）/封面背景（宽幅）裁剪：选图先进裁剪组件，确认后写入草稿
@@ -190,6 +197,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
         setScheduleOnState(on);
         setRestModeState(rest);
         setDraft(d);
+        setBoundModel(view.modelBinding?.model ?? null);
         setLorebook(view.lorebook);
         setBaseline(JSON.stringify([d, view.lorebook, on, rest, null, {}]));
         setLoaded(true);
@@ -262,6 +270,30 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
     const rest = ids.filter((id) => !head.includes(id));
     return [...head, ...rest];
   }, [draft.persona.promptPacks, packList]);
+  // 批次C：自建提示词包（prompt_packs 表）——可编辑/启停/删除，计数含自建。
+  // 插件包（pluginApi）与自建包同列展示：启用即每轮自动注入，芯片只临时插入一次。
+  const [dbPacks, setDbPacks] = useState<PromptPackView[]>([]);
+  const [packEdit, setPackEdit] = useState<null | {
+    id: string | null;
+    name: string;
+    content: string;
+    scope: "global" | "friend";
+    enabled: boolean;
+  }>(null);
+  const [packBusy, setPackBusy] = useState(false);
+  const reloadDbPacks = () => {
+    if (typeof m9Api.promptPackList !== "function") return;
+    void m9Api
+      .promptPackList()
+      .then((list) =>
+        setDbPacks(list.filter((p) => p.scope === "global" || p.friendId === friendId)),
+      )
+      .catch(() => undefined);
+  };
+  useEffect(reloadDbPacks, [friendId]);
+  const enabledPackCount =
+    packList.length + dbPacks.filter((p) => p.enabled).length;
+
   const movePack = (index: number, delta: number) => {
     const next = [...packOrder];
     const j = index + delta;
@@ -439,17 +471,17 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
 
   return (
     <section className="secondary-page" data-testid="secondary-P07" data-page-id="P07">
-      <PageHeader
-        title={isNew ? "新建朋友" : "编辑朋友"}
-        onBack={() => goBack(parentTab)}
-        testId="secondary-header-P07"
-        right={
-          <button type="button" className="text-button" onClick={() => void headerSave()} disabled={!loaded || saving} data-testid="p07-save">
-            保存
-          </button>
-        }
-      />
       <div className="page-scroll" data-testid="secondary-scroll-P07">
+              <PageHeader
+          title={isNew ? "新建朋友" : "编辑朋友"}
+          onBack={() => goBack(parentTab)}
+          testId="secondary-header-P07"
+          right={
+            <button type="button" className="text-button" onClick={() => void headerSave()} disabled={!loaded || saving} data-testid="p07-save">
+              保存
+            </button>
+          }
+        />
         {!loaded ? (
           <div className="skeleton-list" data-testid="p07-loading" aria-label="加载中">
             <div className="skeleton-row" />
@@ -586,6 +618,33 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
               </div>
               <input id="p07-group-input" className="field__input" value={draft.groupName ?? ""} maxLength={20} placeholder="或输入新分组名（留空为未分组）" onChange={(e) => setDraft({ ...draft, groupName: e.target.value })} data-testid="p07-group" />
               <span className="hint-line">一位朋友只在一个分组；新建默认未分组，保存后通讯录筛选与分组段立即同步。</span>
+            </div>
+            <div className="field">
+              <label className="field__label" htmlFor="p07-pat-input">拍一拍后缀</label>
+              <input
+                id="p07-pat-input"
+                className="field__input"
+                value={draft.schedule.patSuffix ?? ""}
+                maxLength={12}
+                placeholder="例如：的肩膀"
+                onChange={(e) => setDraft({ ...draft, schedule: { ...draft.schedule, patSuffix: e.target.value } })}
+                data-testid="p07-pat-suffix"
+              />
+              <div className="group-chip-row" role="group" aria-label="常用后缀">
+                {["的肩膀", "的脑袋", "的后背", "的手", ""].map((preset) => (
+                  <button
+                    key={preset || "none"}
+                    type="button"
+                    className={`friend-chip ${(draft.schedule.patSuffix ?? "") === preset ? "friend-chip--active" : ""}`}
+                    aria-pressed={(draft.schedule.patSuffix ?? "") === preset}
+                    data-testid={`p07-pat-preset-${preset || "none"}`}
+                    onClick={() => setDraft({ ...draft, schedule: { ...draft.schedule, patSuffix: preset } })}
+                  >
+                    {preset || "无后缀"}
+                  </button>
+                ))}
+              </div>
+              <span className="hint-line">聊天里双击头像拍一拍时跟在备注后面（无备注跟在网名后面），留空只显示名字。详情页也可改。</span>
             </div>
             <div className="field">
               <label className="switch-row" data-testid="p07-schedule-row">
@@ -749,66 +808,89 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                 </span>
               ) : null}
             </div>
-            {/* M5 修复轮 P1-16：单朋友提示词包生效顺序（可改可排序；启用即自动注入，chips 为手动一次性插入） */}
-            {packList.length > 0 ? (
-              <div className="token-note" data-testid="p07-pack-order">
-                <div className="field__label">提示词包生效顺序（启用即自动注入，上下可调）</div>
-                {packOrder.map((pid, i) => (
-                  <div key={pid} className="prompt-order-row">
-                    <span>{packList.find((x) => x.id === pid)?.name ?? pid}</span>
-                    <button
-                      type="button"
-                      className="ghost-button"
-                      disabled={i === 0}
-                      aria-label={`上移提示词包 ${packList.find((x) => x.id === pid)?.name ?? pid}`}
-                      onClick={() => movePack(i, -1)}
-                    >
-                      上移
-                    </button>
-                    <button
-                      type="button"
-                      className="ghost-button"
-                      disabled={i === packOrder.length - 1}
-                      aria-label={`下移提示词包 ${packList.find((x) => x.id === pid)?.name ?? pid}`}
-                      onClick={() => movePack(i, 1)}
-                    >
-                      下移
-                    </button>
-                  </div>
-                ))}
+            {/* 提示词包（定版 sheet-packs）：启用的包每轮自动注入并计入上下文条
+                （不占记忆的 600）；表情面板芯片只临时插入一次。计数含自建包。 */}
+            <div className="token-note" data-testid="p07-pack-order">
+              <div className="field__label" data-testid="p07-pack-count">
+                提示词包（已启用 {enabledPackCount} 个，含自建 {dbPacks.filter((p) => p.enabled).length} 个）
               </div>
-            ) : null}
+              <p className="hint-line">启用的包每轮自动注入，占用计入上下文条；临时芯片只插入一次。插件包可调生效顺序，自建包可直接编辑。</p>
+              {packOrder.map((pid, i) => (
+                <div key={pid} className="prompt-order-row">
+                  <span>{packList.find((x) => x.id === pid)?.name ?? pid}（插件）</span>
+                  <button
+                    type="button"
+                    className="ghost-button"
+                    disabled={i === 0}
+                    aria-label={`上移提示词包 ${packList.find((x) => x.id === pid)?.name ?? pid}`}
+                    onClick={() => movePack(i, -1)}
+                  >
+                    上移
+                  </button>
+                  <button
+                    type="button"
+                    className="ghost-button"
+                    disabled={i === packOrder.length - 1}
+                    aria-label={`下移提示词包 ${packList.find((x) => x.id === pid)?.name ?? pid}`}
+                    onClick={() => movePack(i, 1)}
+                  >
+                    下移
+                  </button>
+                </div>
+              ))}
+              {dbPacks.map((p) => (
+                <div key={p.id} className="prompt-order-row" data-testid={`p07-pack-row-${p.id}`}>
+                  <span>
+                    {p.name}
+                    <small className="menu-item__hint">
+                      自建 · {p.scope === "global" ? "全局" : "仅当前朋友"} · 约 {roughTokens(p.content)} Token/轮
+                    </small>
+                  </span>
+                  <label className="pack-switch">
+                    <input
+                      type="checkbox"
+                      aria-label={`启用提示词包 ${p.name}`}
+                      checked={p.enabled}
+                      data-testid={`p07-pack-enabled-${p.id}`}
+                      onChange={async (e) => {
+                        const next = e.target.checked;
+                        setDbPacks((list) => list.map((x) => (x.id === p.id ? { ...x, enabled: next } : x)));
+                        try {
+                          await m9Api.promptPackSetEnabled(p.id, next);
+                        } catch {
+                          setDbPacks((list) => list.map((x) => (x.id === p.id ? { ...x, enabled: !next } : x)));
+                          setEditToast("启停没成功，再试一次");
+                        }
+                      }}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="ghost-button"
+                    data-testid={`p07-pack-edit-${p.id}`}
+                    onClick={() =>
+                      setPackEdit({ id: p.id, name: p.name, content: p.content, scope: p.scope, enabled: p.enabled })
+                    }
+                  >
+                    编辑
+                  </button>
+                </div>
+              ))}
+              <button
+                type="button"
+                className="ghost-button"
+                data-testid="p07-pack-new"
+                onClick={() => setPackEdit({ id: null, name: "", content: "", scope: "global", enabled: true })}
+              >
+                新建提示词包
+              </button>
+            </div>
           </div>
         ) : null}
 
         {tab === "advanced" ? (
           <div data-testid="p07-advanced">
             <p className="hint-line">高级区用酒馆术语：角色卡 / 世界书。以下均为手动配置，无 AI 润色/扩写入口。</p>
-
-            {!isNew ? (
-              <div className="token-note" data-testid="p07-export-row">
-                <div className="field__label">导出这位朋友的数据</div>
-                <p className="hint-line">
-                  导出数据是这位朋友自己的留底/换机包（人设、聊天、记忆、动态可选范围，永不含 API 密钥与他人数据）；
-                  导出角色卡只含人设、开场白与世界书，适合分享。两者都在朋友详情 ⋯ 菜单里。
-                </p>
-                <button
-                  type="button"
-                  className="ghost-button"
-                  data-testid="p07-goto-detail-export"
-                  onClick={() => {
-                    // 有未保存修改时先走三选一守卫，不直接跳走丢修改
-                    if (dirty) {
-                      setLeaveDialog({ kind: "nav", path: `/friend/${friendId}` });
-                    } else {
-                      replaceRoute(`/friend/${friendId}`);
-                    }
-                  }}
-                >
-                  去详情导出数据 / 角色卡
-                </button>
-              </div>
-            ) : null}
 
             <button
               type="button"
@@ -1071,10 +1153,242 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                 </button>
               </div>
             ) : null}
+
+            {/* 定版高级区末尾：注入记忆 / 绑定模型行组 + 导出 + 删除 */}
+            <div className="detail-actions detail-actions--switches" data-testid="p07-advanced-rows">
+              <label className="switch-row" data-testid="p07-memory-inject-row">
+                <span>
+                  注入记忆
+                  <small>NMAFC 三层衰减；每轮上限 600 Token，只算记忆。后端暂无关闭开关，记忆始终注入</small>
+                </span>
+                <input type="checkbox" aria-label="注入记忆（后端暂无开关，始终开启）" checked disabled />
+              </label>
+              {!isNew ? (
+                <button
+                  type="button"
+                  className="switch-row switch-row--link"
+                  data-testid="p07-bind-row"
+                  onClick={() => {
+                    if (dirty) setLeaveDialog({ kind: "nav", path: `/friend/${friendId}` });
+                    else replaceRoute(`/friend/${friendId}`);
+                  }}
+                >
+                  <span>绑定模型<small>点按去朋友详情更换</small></span>
+                  <span className="row-value">{boundModel ?? "未绑定"}</span>
+                  <Icon name="chevron-right" size={18} className="entry-row__chevron" />
+                </button>
+              ) : null}
+            </div>
+            {!isNew ? (
+              <div className="advanced-danger-zone">
+                <button
+                  type="button"
+                  className="ghost-button"
+                  data-testid="p07-goto-detail-export"
+                  onClick={() => {
+                    if (dirty) setLeaveDialog({ kind: "nav", path: `/friend/${friendId}` });
+                    else replaceRoute(`/friend/${friendId}`);
+                  }}
+                >
+                  导出这位朋友的数据
+                </button>
+                <p className="hint-line">
+                  导出数据是这位朋友自己的留底/换机包（人设、聊天、记忆、动态可选范围，永不含 API 密钥与他人数据）；
+                  导出角色卡只含人设、开场白与世界书，适合分享。两者都在朋友详情 ⋯ 菜单里。
+                </p>
+                <button
+                  type="button"
+                  className="danger-button"
+                  data-testid="p07-delete-friend"
+                  onClick={() => setDeleteOpen(true)}
+                >
+                  删除这位朋友
+                </button>
+              </div>
+            ) : null}
           </div>
         ) : null}
 
       </div>
+
+      {packEdit ? (
+        <Sheet
+          onClose={() => setPackEdit(null)}
+          testId="p07-pack-edit-sheet"
+          tall
+          closeOnMask={false}
+          title={<>{packEdit.id ? "编辑提示词包" : "新建提示词包"}</>}
+        >
+          <label className="field">
+            <span className="field__label">名称</span>
+            <input
+              className="field__input"
+              value={packEdit.name}
+              maxLength={16}
+              placeholder="例如：温柔语气"
+              data-testid="p07-pack-name"
+              onChange={(e) => setPackEdit({ ...packEdit, name: e.target.value })}
+            />
+          </label>
+          <label className="field">
+            <span className="field__label">内容</span>
+            <textarea
+              className="field__input field__input--area"
+              rows={4}
+              maxLength={1000}
+              placeholder="每轮注入的提示词…"
+              data-testid="p07-pack-content"
+              value={packEdit.content}
+              onChange={(e) => setPackEdit({ ...packEdit, content: e.target.value })}
+            />
+            <span className="hint-line">
+              预计每轮约 {roughTokens(packEdit.content)} Token（按字数粗估，实际以接口 usage 为准）
+            </span>
+          </label>
+          <div className="field">
+            <span className="field__label">适用范围</span>
+            <div className="segmented segmented--sub" role="group" aria-label="适用范围">
+              <button
+                type="button"
+                className={`segmented__item ${packEdit.scope === "global" ? "segmented__item--active" : ""}`}
+                aria-pressed={packEdit.scope === "global"}
+                data-testid="p07-pack-scope-global"
+                onClick={() => setPackEdit({ ...packEdit, scope: "global" })}
+              >
+                全局
+              </button>
+              <button
+                type="button"
+                className={`segmented__item ${packEdit.scope === "friend" ? "segmented__item--active" : ""}`}
+                aria-pressed={packEdit.scope === "friend"}
+                data-testid="p07-pack-scope-friend"
+                disabled={isNew}
+                onClick={() => setPackEdit({ ...packEdit, scope: "friend" })}
+              >
+                仅当前朋友
+              </button>
+            </div>
+            <span className="hint-line">启用的包每轮自动注入并计入上下文条；表情面板芯片只临时插入一次。</span>
+          </div>
+          <label className="switch-row">
+            <span>启用（每轮自动注入）</span>
+            <input
+              type="checkbox"
+              aria-label="启用提示词包"
+              checked={packEdit.enabled}
+              data-testid="p07-pack-enabled"
+              onChange={(e) => setPackEdit({ ...packEdit, enabled: e.target.checked })}
+            />
+          </label>
+          <div className="form-actions">
+            <button type="button" className="ghost-button" onClick={() => setPackEdit(null)}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="primary-button"
+              data-testid="p07-pack-save"
+              disabled={packBusy || !packEdit.name.trim() || !packEdit.content.trim()}
+              onClick={async () => {
+                setPackBusy(true);
+                try {
+                  await m9Api.promptPackSave({
+                    id: packEdit.id,
+                    name: packEdit.name.trim(),
+                    content: packEdit.content,
+                    scope: packEdit.scope,
+                    friendId: packEdit.scope === "friend" ? friendId : null,
+                    enabled: packEdit.enabled,
+                  });
+                  setPackEdit(null);
+                  reloadDbPacks();
+                  setEditToast("提示词包已保存");
+                } catch (e) {
+                  setEditToast(`保存没成功：${String(e)}`);
+                } finally {
+                  setPackBusy(false);
+                }
+              }}
+            >
+              {packBusy ? "保存中…" : "保存"}
+            </button>
+          </div>
+          {packEdit.id ? (
+            <button
+              type="button"
+              className="danger-button"
+              data-testid="p07-pack-delete"
+              disabled={packBusy}
+              onClick={async () => {
+                setPackBusy(true);
+                try {
+                  await m9Api.promptPackDelete(packEdit.id!);
+                  setPackEdit(null);
+                  reloadDbPacks();
+                  setEditToast("提示词包已删除");
+                } catch {
+                  setEditToast("删除没成功，再试一次");
+                } finally {
+                  setPackBusy(false);
+                }
+              }}
+            >
+              删除这个包
+            </button>
+          ) : null}
+        </Sheet>
+      ) : null}
+
+      {deleteOpen ? (
+        <Sheet onClose={() => setDeleteOpen(false)} testId="p07-delete-sheet" closeOnMask={false} title={<>删除这位朋友？</>}>
+          <p className="form-error">
+            人设、记忆、聊天记录与他的动态会一并删除，无法恢复。建议先把这位朋友的数据单独导出留底。
+          </p>
+          <div className="leave-actions">
+            <button
+              type="button"
+              className="ghost-button"
+              data-testid="p07-delete-export-first"
+              onClick={() => {
+                setDeleteOpen(false);
+                if (dirty) setLeaveDialog({ kind: "nav", path: `/friend/${friendId}` });
+                else replaceRoute(`/friend/${friendId}`);
+              }}
+            >
+              先导出他的数据
+            </button>
+            <button
+              type="button"
+              className="danger-button"
+              data-testid="p07-delete-confirm"
+              disabled={deleting}
+              onClick={async () => {
+                if (deleting) return;
+                setDeleting(true);
+                try {
+                  await api.friendDelete(friendId);
+                  setLeaveGuard(null);
+                  goBack("contacts");
+                } catch (e) {
+                  setEditToast(`删除没成功：${String(e)}`);
+                  setDeleting(false);
+                }
+              }}
+            >
+              {deleting ? "删除中…" : "确认删除"}
+            </button>
+            <button type="button" className="ghost-button" onClick={() => setDeleteOpen(false)}>
+              取消
+            </button>
+          </div>
+        </Sheet>
+      ) : null}
+
+      {editToast ? (
+        <div className="toast" role="status" data-testid="p07-toast" onClick={() => setEditToast(null)}>
+          {editToast}
+        </div>
+      ) : null}
 
       {cropTarget ? (
         <ImageCropper

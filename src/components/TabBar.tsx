@@ -57,9 +57,14 @@ export function TabBar({ active }: { active: TabKey }) {
 
   return (
     <nav className="tabbar" aria-label="主导航" data-testid="tabbar">
-      {TABS.map((tab) => {
+      {TABS.flatMap((tab) => {
+        // 定版 tabbar.slot：底栏「我的」之前，最多 1 个 Tab 形入口（限数/形状见 PluginSlot）；
+        // 未装/停用/详情里关「显示在底栏」时不渲染，底栏恒为四项。
+        const pluginTab =
+          tab.key === "me" ? <PluginSlot key="tabbar.slot" id="tabbar.slot" /> : null;
         const isActive = tab.key === active;
-        return (
+        return [
+          pluginTab,
           <a
             key={tab.key}
             href={tab.path}
@@ -89,10 +94,9 @@ export function TabBar({ active }: { active: TabKey }) {
               <span className="tab-item__dot" data-testid="tab-moments-dot" aria-hidden="true" />
             ) : null}
             <span className="tab-item__label">{tab.label}</span>
-          </a>
-        );
+          </a>,
+        ];
       })}
-      <PluginSlot id="tabbar.slot" />
     </nav>
   );
 }

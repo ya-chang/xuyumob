@@ -61,6 +61,8 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
   const [autoEnabled, setAutoEnabled] = useState(false);
   const [autoCopies, setAutoCopies] = useState("3");
   const [autoInterval, setAutoInterval] = useState("7");
+  const [autoOnExit, setAutoOnExit] = useState(false);
+  const [snapBusy, setSnapBusy] = useState(false);
   const [snapshots, setSnapshots] = useState<SnapshotItem[]>([]);
   const [dbRecovery, setDbRecovery] = useState<string | null>(null);
   const [desktopOpen, setDesktopOpen] = useState(false);
@@ -86,6 +88,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
       setAutoEnabled((await g("backup.auto_enabled", "0")) === "1");
       setAutoCopies(await g("backup.auto_copies", "3"));
       setAutoInterval(await g("backup.auto_interval_days", "7"));
+      setAutoOnExit((await g("backup.auto_on_exit", "0")) === "1");
     })();
   }, []);
 
@@ -296,8 +299,8 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
             [
               ["export", "导出"],
               ["import", "导入"],
-              ["auto", "自动"],
-              ["interop", "互通"],
+              ["auto", "快照"],
+              ["interop", "桌面互通"],
             ] as const
           ).map(([v, label]) => (
             <button
@@ -334,6 +337,18 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
                   />
                 </label>
               ))}
+            </div>
+            <div className="card" data-testid="p13-export-manifest">
+              <div className="provider-row"><span className="provider-row__text"><span className="provider-row__name">朋友与人设</span><span className="provider-row__meta">{stats ? `${stats.friendCount} 位朋友 · 含世界书` : "…"}</span></span></div>
+              <div className="provider-row"><span className="provider-row__text"><span className="provider-row__name">聊天记录</span><span className="provider-row__meta">{stats ? `${stats.messageCount} 条` : "…"}</span></span></div>
+              <div className="provider-row"><span className="provider-row__text"><span className="provider-row__name">记忆</span><span className="provider-row__meta">锚点与活跃上下文（随聊天记忆导出）</span></span></div>
+              <div className="provider-row"><span className="provider-row__text"><span className="provider-row__name">动态与图片</span><span className="provider-row__meta">{stats ? `${stats.momentCount} 条动态` : "…"}</span></span></div>
+              <div className="provider-row"><span className="provider-row__text"><span className="provider-row__name">设置与主题</span><span className="provider-row__meta">随备份导出（不含密钥）</span></span></div>
+              <div className="provider-row" data-testid="p13-export-estimate"><span className="provider-row__text">
+                <span className="provider-row__name">预计备份包大小</span>
+                <span className="provider-row__meta">{stats ? `约 ${fmtBytes(Math.round(stats.totalBytes * (Object.values(sections).filter(Boolean).length / 4)))}（按本机总占用与勾选分项估算，实际以导出文件为准）` : "…"}</span>
+              </span></div>
+              <div className="provider-row"><span className="provider-row__text"><span className="provider-row__name">API 密钥</span><span className="provider-row__meta">永不进入备份包</span></span></div>
             </div>
             <div className="detail-actions detail-actions--switches">
               {/* M9⑩：备份加密已接真（AES-256-GCM，密码派生 10 万轮 SHA-256；导出 .xuyuenc） */}
@@ -437,31 +452,6 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
               </div>
             ) : null}
 
-            {/* 快照与回滚（导入前自动快照） */}
-            <h3 className="section-title">快照与回滚</h3>
-            {snapshots.length === 0 ? (
-              <p className="placeholder-note" data-testid="p13-snapshots-empty">暂无快照（导入备份前会自动留一份）。</p>
-            ) : (
-              <div className="entry-list" data-testid="p13-snapshots">
-                {snapshots.map((s) => (
-                  <div className="provider-row" key={s.name}>
-                    <Icon name="history" size={20} />
-                    <span className="provider-row__text">
-                      <span className="provider-row__name">快照 {fmtTimeMs(s.atMs)}</span>
-                      <span className="provider-row__meta">{fmtBytes(s.sizeBytes)} · 覆盖式恢复</span>
-                    </span>
-                    <button
-                      type="button"
-                      className="ghost-button ghost-button--sm"
-                      data-testid={`p13-rollback-${s.atMs}`}
-                      onClick={() => setRollbackTarget(s)}
-                    >
-                      回滚
-                    </button>
-                  </div>
-                ))}
-              </div>
-            )}
           </>
         ) : null}
 
@@ -476,6 +466,18 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
                   checked={autoEnabled}
                   onChange={(e) => setAuto("backup.auto_enabled", e.target.checked ? "1" : "0")}
                 />
+              </label>
+            </div>
+            <div className="detail-actions detail-actions--switches">
+              <label className="switch-row" data-testid="p13-auto-on-exit">
+                <span>每次退出自动备份<small>存入 settings（backup.auto_on_exit）；开启时立即判定备份一次，退出时触发待宿主生命周期接线。在本机留最近 5 份快照。</small></span>
+                <input type="checkbox" checked={autoOnExit}
+                  onChange={(e) => {
+                    setAutoOnExit(e.target.checked);
+                    void api.settingSet("backup.auto_on_exit", e.target.checked ? "1" : "0")
+                      .then(() => { if (e.target.checked) void backupApi.autoRun(5, 0).then((p) => { if (p) { setToast("已自动备份一份（本地保留）"); refresh(); } }).catch(() => undefined); })
+                      .catch(() => { setAutoOnExit(!e.target.checked); setToast("设置保存失败，已还原"); });
+                  }} />
               </label>
             </div>
             <div className="form-field">
@@ -514,6 +516,43 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
                 ))}
               </div>
             </div>
+            <div className="form-actions">
+              <button type="button" className="ghost-button" data-testid="p13-snapshot-now" disabled={snapBusy}
+                onClick={async () => {
+                  setSnapBusy(true);
+                  try {
+                    const path = await backupApi.autoRun(5, 0);
+                    setToast(path ? "已创建快照（本机自动备份目录，保留最近 5 份）" : "快照创建未执行，请稍后重试");
+                    refresh();
+                  } catch (e) { setToast(`创建快照失败：${String(e)}`); } finally { setSnapBusy(false); }
+                }}>{snapBusy ? "创建中…" : "立即创建快照"}</button>
+            </div>
+            <p className="hint-line">手动快照存本机自动备份目录；下方回滚列表为导入前自动快照。</p>
+            {/* 本机快照（导入前自动快照） */}
+            <h3 className="section-title">本机快照</h3>
+            {snapshots.length === 0 ? (
+              <p className="placeholder-note" data-testid="p13-snapshots-empty">暂无快照（导入备份前会自动留一份，也可立即创建）。</p>
+            ) : (
+              <div className="entry-list" data-testid="p13-snapshots">
+                {snapshots.map((s) => (
+                  <div className="provider-row" key={s.name}>
+                    <Icon name="history" size={20} />
+                    <span className="provider-row__text">
+                      <span className="provider-row__name">快照 {fmtTimeMs(s.atMs)}</span>
+                      <span className="provider-row__meta">{fmtBytes(s.sizeBytes)} · 覆盖式恢复</span>
+                    </span>
+                    <button
+                      type="button"
+                      className="ghost-button ghost-button--sm"
+                      data-testid={`p13-rollback-${s.atMs}`}
+                      onClick={() => setRollbackTarget(s)}
+                    >
+                      回滚
+                    </button>
+                  </div>
+                ))}
+              </div>
+            )}
           </>
         ) : null}
 

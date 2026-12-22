@@ -94,28 +94,28 @@ export function MeEditPage(): ReactElement {
 
   return (
     <section className="secondary-page" data-testid="me-edit-page">
-      <PageHeader
-        title="编辑资料"
-        onBack={() => goBack("me")}
-        testId="me-edit-header"
-        right={
-          <button
-            type="button"
-            className="text-button"
-            disabled={saving || !loaded}
-            onClick={async () => {
-              if (await save()) {
-                setToast("已保存");
-                setTimeout(() => forceLeave({ kind: "back" }), 400);
-              }
-            }}
-            data-testid="me-edit-save"
-          >
-            {saving ? "保存中…" : "保存"}
-          </button>
-        }
-      />
       <div className="page-scroll">
+              <PageHeader
+          title="编辑资料"
+          onBack={() => goBack("me")}
+          testId="me-edit-header"
+          right={
+            <button
+              type="button"
+              className="text-button"
+              disabled={saving || !loaded}
+              onClick={async () => {
+                if (await save()) {
+                  setToast("已保存");
+                  setTimeout(() => forceLeave({ kind: "back" }), 400);
+                }
+              }}
+              data-testid="me-edit-save"
+            >
+              {saving ? "保存中…" : "保存"}
+            </button>
+          }
+        />
         {loadError ? (
           <div className="state-card" data-testid="me-edit-error">
             <p>资料加载失败</p>
@@ -176,6 +176,24 @@ export function MeEditPage(): ReactElement {
             <p className="hint-line">资料只保存在本机，没有账号，也没有云同步。</p>
           </>
         )}
+      </div>
+
+      {/* 底部保存大钮（定版编辑资料：顶栏保存 + 底部大钮双入口） */}
+      <div className="me-edit-footer">
+        <button
+          type="button"
+          className="primary-button me-edit-footer__save"
+          disabled={saving || !loaded}
+          data-testid="me-edit-save-bottom"
+          onClick={async () => {
+            if (await save()) {
+              setToast("已保存");
+              setTimeout(() => forceLeave({ kind: "back" }), 400);
+            }
+          }}
+        >
+          {saving ? "保存中…" : "保存"}
+        </button>
       </div>
 
       {cropFile ? (

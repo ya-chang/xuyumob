@@ -143,8 +143,10 @@ describe("P08 新建/导入页（G1A/G3A/G4A）", () => {
     const { container } = render(<NewFriendPage parentTab="contacts" />);
     await screen.findByTestId("p08-blank");
 
-    // 模板 → /friend-edit/new 预填
+    // 模板 → 先预览 → 用这个模板创建 → /friend-edit/new 预填
     await userEvent.click(screen.getByTestId("p08-template-warm-friend"));
+    expect(await screen.findByTestId("p08-template-preview")).toBeTruthy();
+    await userEvent.click(screen.getByTestId("p08-template-use"));
     await waitFor(() => expect(window.location.pathname).toBe("/friend-edit/new"));
 
     cleanup();
@@ -152,6 +154,7 @@ describe("P08 新建/导入页（G1A/G3A/G4A）", () => {
     const second = render(<NewFriendPage parentTab="contacts" />);
     await screen.findByTestId("p08-blank");
     await userEvent.click(screen.getByTestId("p08-blank"));
+    await userEvent.click(screen.getByTestId("p08-blank-create"));
     await waitFor(() => expect(window.location.pathname).toBe("/friend-edit/new"));
 
     // 导入失败：明确原因弹窗，不产生半成品（不调保存）

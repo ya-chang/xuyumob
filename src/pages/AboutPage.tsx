@@ -8,7 +8,6 @@ import { useEffect, useState } from "react";
 import type { ReactElement } from "react";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
-import { FoldSection } from "../components/FoldSection";
 import { appInfo, logTail, updateApi, type AppInfoView } from "../lib/api";
 import { goBack, type TabKey } from "../lib/router";
 
@@ -43,6 +42,7 @@ type UpdateState =
       apkUrl: string;
       sha256: string;
       changelogUrl: string;
+      releaseNotes: string;
     }
   | { phase: "downloading"; pct: number }
   | { phase: "verified"; path: string }
@@ -96,6 +96,7 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
         apkUrl: m.apkUrl,
         sha256: m.sha256,
         changelogUrl: "https://xuyu.lxi.be/mobile/changelog",
+        releaseNotes: m.releaseNotes ?? "",
       });
     } catch (e) {
       setUpdate({ phase: "error", message: String(e) });
@@ -191,7 +192,10 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
           {update.phase === "available" ? (
             <div className="notice-card" data-testid="p15-available">
               <Icon name="download" size={16} />
-              <span>发现新版本 {update.version}（当前 {info?.version ?? __APP_VERSION__}）</span>
+              <span>发现新版本 {update.version}（当前 {info?.version ?? __APP_VERSION__}）· 可更新</span>
+              {update.releaseNotes ? (
+                <pre className="diag-preview" data-testid="p15-release-notes">{update.releaseNotes}</pre>
+              ) : null}
               <div className="form-actions">
                 <a className="ghost-button" href={update.changelogUrl} target="_blank" rel="noreferrer" data-testid="p15-changelog">
                   查看更新日志（网页）
@@ -240,20 +244,27 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
           ) : null}
         </div>
 
-        <FoldSection title="隐私说明" testId="p15-fold-privacy">
+        <h3 className="section-title" data-testid="p15-fold-privacy">隐私说明</h3>
           <p className="field-note" data-testid="p15-privacy">
             朋友、聊天记录、记忆与动态只保存在本机。没有账号，没有云同步。聊天时只有对话内容发往你自己绑定的模型服务商；
             API 密钥存本机安全区，永不进入备份包。检查更新需手动触发，不自动联网。
           </p>
-        </FoldSection>
-        <FoldSection title="开源许可" testId="p15-fold-license">
+        <h3 className="section-title" data-testid="p15-fold-license">开源许可</h3>
           <ul className="perm-list" data-testid="p15-license">
             <li>絮语移动端 · MIT</li>
             <li>Tauri · MIT / Apache-2.0</li>
             <li>SQLite · Public Domain</li>
           </ul>
           <p className="field-note">完整许可文本见各开源项目仓库。</p>
-        </FoldSection>
+
+        <h3 className="section-title">运行日志</h3>
+        <div className="detail-actions">
+          <button type="button" className="ghost-button" data-testid="p15-log-load"
+            onClick={() => { void logTail().then(setDiagLog).catch(() => setDiagLog("日志读取失败")); }}>
+            查看最近日志（内联，已脱敏）
+          </button>
+          {diagLog ? <pre className="diag-preview" data-testid="p15-log-inline">{diagLog}</pre> : null}
+        </div>
 
         <h3 className="section-title">反馈</h3>
         <div className="detail-actions">

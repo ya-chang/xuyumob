@@ -5,7 +5,6 @@ import { useCallback, useEffect, useMemo, useState } from "react";
 import { Icon } from "../components/Icon";
 import { hideBrokenImg } from "../lib/img-fallback";
 import { clampNumStr, formatTokens } from "../lib/num";
-import { PageHeader } from "../components/ShellParts";
 import { presetById } from "../data/providerPresets";
 import {
   api,
@@ -16,7 +15,14 @@ import {
   type ProviderView,
   type RelationStats,
 } from "../lib/api";
-import { m9Api, type FriendPackEstimateView, type FriendPackSectionsInput } from "../lib/api";
+import {
+  m9Api,
+  roughTokens,
+  type FriendPackEstimateView,
+  type FriendPackSectionsInput,
+  type MemoryEntryView,
+  type MemoryLayerStatsView,
+} from "../lib/api";
 import { goBack, navigate, type TabKey } from "../lib/router";
 import { navHint } from "../lib/nav-hint";
 import {
@@ -93,6 +99,16 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
   const [exportingCard, setExportingCard] = useState(false);
   const [groupSaving, setGroupSaving] = useState(false);
   const [bindingSaving, setBindingSaving] = useState(false);
+  // 批次C：拍一拍后缀行 + 预设 chips（schedule.patSuffix 后端为准）
+  const [patOpen, setPatOpen] = useState(false);
+  const [patDraft, setPatDraft] = useState("");
+  const [patSaving, setPatSaving] = useState(false);
+  // 批次C：记忆抽屉分层明细（memory_stats / memory_entries 真数据）
+  const [memStats, setMemStats] = useState<MemoryLayerStatsView | null>(null);
+  const [memEntries, setMemEntries] = useState<MemoryEntryView[] | null>(null);
+  const [anchorDraft, setAnchorDraft] = useState("");
+  const [memBusy, setMemBusy] = useState(false);
+  const [memClearConfirm, setMemClearConfirm] = useState(false);
 
   // M9⑩：导出弹层打开时按勾选范围估大小（后端 friend_pack_estimate）
   useEffect(() => {
@@ -117,7 +133,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
 
   // 作息写后端（schedule JSON 随 friend_save 落库、进备份；localStorage 同步镜像）
   const persistSchedule = useCallback(
-    async (base: FriendView, patch: { enabled?: boolean; restReply?: string }) => {
+    async (base: FriendView, patch: { enabled?: boolean; restReply?: string; patSuffix?: string }) => {
       const f = base.full;
       try {
         const saved = await api.friendSave({
@@ -138,6 +154,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
             ...f.schedule,
             enabled: patch.enabled ?? f.schedule.enabled ?? true,
             restReply: patch.restReply ?? f.schedule.restReply ?? "normal",
+            patSuffix: patch.patSuffix ?? f.schedule.patSuffix ?? "",
           },
         });
         setView((cur) => (cur ? { ...cur, full: saved.full } : cur));
@@ -176,6 +193,10 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
       // 首屏 providers 为空，providerName 回退把 UUID 直接露在界面上）
       api.providerList().then(setProviders).catch(() => undefined);
       socialApi.relationStats(friendId).then(setStats).catch(() => undefined);
+      // 记忆行副文案：核心锚点条数 + 本轮注入量（后端 memory_stats）
+      if (typeof m9Api.memoryStats === "function") {
+        m9Api.memoryStats(friendId).then(setMemStats).catch(() => undefined);
+      }
       socialApi
         .conversationList()
         .then((list) => {
@@ -259,6 +280,47 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
 
   // 界面永不露内部 ID：服务商被删/列表未到时用中性文案，不回退 UUID
   const providerName = (id: string) => providers.find((p) => p.id === id)?.name ?? "已绑定服务商";
+
+  // 拍一拍后缀保存：写后端 schedule.patSuffix + 聊天页本地镜像同步
+  const savePat = async () => {
+    if (!view || patSaving) return;
+    setPatSaving(true);
+    try {
+      await persistSchedule(view, { patSuffix: patDraft.trim() });
+      try {
+        localStorage.setItem(`xuyu.chat.patSuffix.${friendId}`, patDraft.trim());
+      } catch { /* 镜像失败以后端为准 */ }
+      setPatOpen(false);
+      setToast("拍一拍后缀已保存");
+    } finally {
+      setPatSaving(false);
+    }
+  };
+
+  // 记忆抽屉打开：拉三层条数/注入量 + 逐条明细（权重=importance）
+  const openMemory = () => {
+    setMemoryOpen(true);
+    setMemClearConfirm(false);
+    if (typeof m9Api.memoryStats === "function") {
+      m9Api.memoryStats(friendId).then(setMemStats).catch(() => undefined);
+    }
+    if (typeof m9Api.memoryEntries === "function") {
+      m9Api.memoryEntries(friendId).then(setMemEntries).catch(() => setMemEntries([]));
+    } else {
+      setMemEntries([]);
+    }
+    socialApi.relationStats(friendId).then(setStats).catch(() => undefined);
+  };
+
+  const refreshMemory = async () => {
+    const [st, entries] = await Promise.all([
+      m9Api.memoryStats(friendId).catch(() => null),
+      m9Api.memoryEntries(friendId).catch(() => [] as MemoryEntryView[]),
+    ]);
+    if (st) setMemStats(st);
+    setMemEntries(entries);
+    socialApi.relationStats(friendId).then(setStats).catch(() => undefined);
+  };
 
   const openGroup = () => {
     setGroupDraft(view?.full.groupName ?? "");
@@ -373,19 +435,39 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
     }
   };
 
+  const resting = view
+    ? isRestingEnabled(scheduleOn, {
+        wakeStart: view.full.schedule?.start ?? "08:00",
+        wakeEnd: view.full.schedule?.end ?? "22:00",
+      })
+    : false;
+  const patSuffix = view?.full.schedule?.patSuffix ?? "";
+
   return (
     <section className="secondary-page" data-testid="secondary-P06" data-page-id="P06">
-      <PageHeader
-        title="朋友详情"
-        onBack={() => goBack(parentTab)}
-        testId="secondary-header-P06"
-        right={
-          <button type="button" className="icon-button" aria-label="更多" data-testid="p06-more" onClick={() => setMenuOpen(true)}>
+      <div className="page-scroll" data-testid="secondary-scroll-P06">
+        {/* 透明顶栏叠封面（定版 P06）：无标题、白图标、随滚常驻于封面之上 */}
+        <header className="detail-topbar" data-testid="secondary-header-P06">
+          <button
+            type="button"
+            className="icon-button detail-topbar__btn"
+            aria-label="返回"
+            data-testid="back-button"
+            onClick={() => goBack(parentTab)}
+          >
+            <Icon name="chevron-left" size={22} />
+          </button>
+          <span className="detail-topbar__spacer" />
+          <button
+            type="button"
+            className="icon-button detail-topbar__btn"
+            aria-label="更多"
+            data-testid="p06-more"
+            onClick={() => setMenuOpen(true)}
+          >
             <Icon name="more-horizontal" size={22} />
           </button>
-        }
-      />
-      <div className="page-scroll" data-testid="secondary-scroll-P06">
+        </header>
         {state === "loading" ? (
           <div className="skeleton-list" data-testid="p06-loading">
             <div className="skeleton-row" />
@@ -405,10 +487,8 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
 
         {state === "ready" && view ? (
           <div data-testid="p06-profile">
-            {/* 封面头（M2-B）：封面渐变 + 头像 + 名字 + 签名 */}
+            {/* 封面头（定版）：170 封面 + 76 圆角20 头像左对齐压边 30 */}
             <div className="detail-cover" data-testid="p06-cover">
-              {/* 封面定高容器 + 渐变兜底垫底 + img 绝对铺满：图片迟到/加载失败
-                  都不改变高度，滚动时封面与内容不重叠跳动，破图露渐变不塌陷 */}
               <div className="detail-cover__media" aria-hidden="true">
                 {view.full.coverPath ? (
                   <img src={view.full.coverPath} alt="" className="detail-cover__img" onError={hideBrokenImg} />
@@ -424,26 +504,11 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                 )}
                 <h2 className="detail-cover__name" data-testid="p06-name">
                   {displayName(view.full)}
-                  {/* 状态只用绿/灰点（定版）：关作息恒绿；无可见状态文字 */}
                   <span
-                    className={`status-dot ${
-                      isRestingEnabled(scheduleOn, {
-                        wakeStart: view.full.schedule?.start ?? "08:00",
-                        wakeEnd: view.full.schedule?.end ?? "22:00",
-                      })
-                        ? ""
-                        : "status-dot--ok"
-                    }`}
+                    className={`status-dot ${resting ? "" : "status-dot--ok"}`}
                     data-testid="p06-status"
                     role="img"
-                    aria-label={
-                      isRestingEnabled(scheduleOn, {
-                        wakeStart: view.full.schedule?.start ?? "08:00",
-                        wakeEnd: view.full.schedule?.end ?? "22:00",
-                      })
-                        ? "休息中"
-                        : "在线"
-                    }
+                    aria-label={resting ? "休息中" : "在线"}
                   />
                 </h2>
                 {view.full.remark?.trim() && view.full.remark.trim() !== view.full.name ? (
@@ -464,19 +529,35 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
               </div>
             </div>
 
-            {/* 关系数据（M2-B）：相识天数 / 消息 / 记忆 / 累计 Token */}
+            {/* 双钮（定版顺序：发消息 / 编辑朋友） */}
+            <div className="detail-btnrow">
+              <button
+                type="button"
+                className="primary-button"
+                onClick={() => navigate(`/chat/${friendId}`)}
+                data-testid="p06-message"
+              >
+                发消息
+              </button>
+              <button
+                type="button"
+                className="ghost-button"
+                onClick={() => navigate(`/friend-edit/${friendId}`)}
+                data-testid="p06-edit"
+              >
+                编辑朋友
+              </button>
+            </div>
+
+            {/* 三格统计（定版：往来消息 / 相识天数 / 累计 Token） */}
             <div className="relation-row" data-testid="p06-relation">
               <div className="relation-cell">
-                <span className="relation-cell__num">{stats?.daysSinceMet ?? 0}</span>
+                <span className="relation-cell__num">{(stats?.messageCount ?? 0).toLocaleString("zh-CN")}</span>
+                <span className="relation-cell__label">往来消息</span>
+              </div>
+              <div className="relation-cell">
+                <span className="relation-cell__num">{stats?.daysSinceMet ?? 0} 天</span>
                 <span className="relation-cell__label">相识天数</span>
-              </div>
-              <div className="relation-cell">
-                <span className="relation-cell__num">{stats?.messageCount ?? 0}</span>
-                <span className="relation-cell__label">消息</span>
-              </div>
-              <div className="relation-cell">
-                <span className="relation-cell__num">{stats?.memoryCount ?? 0}</span>
-                <span className="relation-cell__label">记忆</span>
               </div>
               <div className="relation-cell">
                 <span className="relation-cell__num">{formatTokens(stats?.totalTokens ?? 0)}</span>
@@ -484,107 +565,72 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
               </div>
             </div>
 
-            {/* 人设简介摘要 + 查看完整（M2-B） */}
-            {personaSummary ? (
-              <div className="notice-card" data-testid="p06-persona">
-                <Icon name="user" size={16} />
-                <span>
-                  {personaSummary.length > 48 && !personaFull
-                    ? `${personaSummary.slice(0, 48)}…`
-                    : personaSummary}
-                </span>
-                <button
-                  type="button"
-                  className="ghost-button ghost-button--sm"
-                  data-testid="p06-persona-toggle"
-                  aria-expanded={personaFull}
-                  onClick={() => setPersonaFull((v) => !v)}
-                >
-                  {personaFull ? "收起" : "查看完整"}
-                </button>
-              </div>
-            ) : null}
-            {personaFull && view ? (
-              <div className="persona-full" data-testid="p06-persona-full">
-                {view.full.persona.mode === "structured" ? (
-                  <>
-                    {(Object.entries(PERSONA_FIELD_LABELS) as [keyof PersonaInput["fields"], string][])
-                      .filter(([k]) => Boolean(view.full.persona.fields[k]))
-                      .map(([k, label]) => (
-                        <div className="persona-full__row" key={k}>
-                          <span className="persona-full__label">{label}</span>
-                          <span className="persona-full__value">{view.full.persona.fields[k]}</span>
-                        </div>
-                      ))}
-                    {view.full.persona.greeting ? (
-                      <div className="persona-full__row">
-                        <span className="persona-full__label">开场白</span>
-                        <span className="persona-full__value">{view.full.persona.greeting}</span>
-                      </div>
-                    ) : null}
-                  </>
-                ) : (
-                  <div className="persona-full__row">
-                    <span className="persona-full__value">{view.full.persona.text}</span>
-                  </div>
-                )}
-              </div>
-            ) : null}
-
-            {/* 会话设置：置顶 / 免打扰（M2-B） */}
+            {/* 设置行组（定版顺序） */}
             <div className="detail-actions detail-actions--switches">
-              <label className="switch-row" data-testid="p06-pin-row">
-                <span>置顶会话</span>
-                <input
-                  type="checkbox"
-                  aria-label="置顶会话"
-                  checked={flags.pinned}
-                  onChange={(e) => {
-                    const next = e.target.checked;
-                    setFlags((f) => ({ ...f, pinned: next }));
-                    void socialApi.conversationSetFlags(friendId, next, null).catch(() => {
-                      setFlags((f) => ({ ...f, pinned: !next }));
-                      setToast("置顶没成功，再试一次");
-                    });
-                  }}
-                />
-              </label>
-              <label className="switch-row" data-testid="p06-mute-row">
-                <span>免打扰</span>
-                <input
-                  type="checkbox"
-                  aria-label="免打扰"
-                  checked={flags.muted}
-                  onChange={(e) => {
-                    const next = e.target.checked;
-                    setFlags((f) => ({ ...f, muted: next }));
-                    void socialApi.conversationSetFlags(friendId, null, next).catch(() => {
-                      setFlags((f) => ({ ...f, muted: !next }));
-                      setToast("免打扰没成功，再试一次");
-                    });
-                  }}
-                />
-              </label>
-              {/* 聊天背景行（M3 审计⑫）：与 P10 主题外观联动（全局 + 每位朋友单独） */}
               <button
                 type="button"
                 className="switch-row switch-row--link"
-                data-testid="p06-chat-bg"
-                onClick={() => {
-                  navHint.appearanceFriend = friendId;
-                  navigate("/appearance");
-                }}
+                data-testid={binding ? "p06-bound" : "p06-unbound"}
+                onClick={() => void openBinding()}
               >
-                <span>聊天背景</span>
+                <span>
+                  绑定模型
+                  <small>每位朋友单独绑定，没有全局默认</small>
+                </span>
+                <span className="row-value">
+                  {binding
+                    ? `${providerName(binding.providerId)} / ${binding.model ?? "未选模型"}${binding.contextWindow != null ? `（上下文 ${formatTokens(binding.contextWindow)}）` : ""}`
+                    : "未绑定"}
+                </span>
                 <Icon name="chevron-right" size={18} className="entry-row__chevron" />
               </button>
-            </div>
-
-            {/* 分组 / 作息 / 记忆 / 导出数据（定版） */}
-            <div className="detail-actions detail-actions--switches">
+              <button
+                type="button"
+                className="switch-row switch-row--link"
+                data-testid="p06-pat-row"
+                onClick={() => {
+                  setPatDraft(patSuffix);
+                  setPatOpen(true);
+                }}
+              >
+                <span>
+                  拍一拍后缀
+                  <small>聊天里双击头像拍一拍，单击头像看详情</small>
+                </span>
+                <span className="row-value">{patSuffix || "无后缀"}</span>
+                <Icon name="chevron-right" size={18} className="entry-row__chevron" />
+              </button>
               <button type="button" className="switch-row switch-row--link" data-testid="p06-group-row" onClick={openGroup}>
-                <span>分组</span>
+                <span>
+                  分组
+                  <small>点按切换或新建分组，通讯录立即同步</small>
+                </span>
                 <span className="row-value">{view.full.groupName?.trim() || "未分组"}</span>
+                <Icon name="chevron-right" size={18} className="entry-row__chevron" />
+              </button>
+              <button
+                type="button"
+                className="switch-row switch-row--link"
+                data-testid="p06-moments"
+                onClick={() => navigate(`/moment-list/${friendId}`)}
+              >
+                <span>他的动态</span>
+                <Icon name="chevron-right" size={18} className="entry-row__chevron" />
+              </button>
+              <button
+                type="button"
+                className="switch-row switch-row--link"
+                data-testid="p06-memory-row"
+                onClick={openMemory}
+              >
+                <span>
+                  记忆
+                  <small>
+                    {memStats
+                      ? `核心锚点 ${memStats.anchorCount} 条 · 本轮注入 ${memStats.lastInjectTokens} / 600 Token`
+                      : `${stats?.memoryCount ?? 0} 条`}
+                  </small>
+                </span>
                 <Icon name="chevron-right" size={18} className="entry-row__chevron" />
               </button>
               <label className="switch-row" data-testid="p06-schedule-row">
@@ -609,111 +655,117 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                 />
               </label>
               {scheduleOn ? (
-                <div className="switch-row" data-testid="p06-rest-reply-row">
-                  <span>休息时回复</span>
-                  <div className="segmented segmented--sub" role="group" aria-label="休息时回复">
-                    {REST_REPLY_OPTIONS.map(([mode, label]) => (
-                      <button
-                        key={mode}
-                        type="button"
-                        className={`segmented__item ${restMode === mode ? "segmented__item--active" : ""}`}
-                        data-testid={`p06-rest-reply-${mode}`}
-                        aria-pressed={restMode === mode}
-                        onClick={() => {
-                          setRestReplyMode(friendId, mode);
-                          setRestModeState(mode);
-                          if (view) void persistSchedule(view, { restReply: mode });
-                        }}
-                      >
-                        {label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
+                <button
+                  type="button"
+                  className="switch-row switch-row--link"
+                  data-testid="p06-rest-reply-row"
+                  onClick={() => navigate(`/friend-edit/${friendId}`)}
+                >
+                  <span>
+                    休息时回复
+                    <small>作息的子设置 · 点按去编辑里改时段与回复方式</small>
+                  </span>
+                  <span className="row-value">
+                    {view.full.schedule?.end ?? "22:00"}–{view.full.schedule?.start ?? "08:00"} ·{" "}
+                    {REST_REPLY_OPTIONS.find(([m]) => m === restMode)?.[1] ?? "正常回复"}
+                  </span>
+                  <Icon name="chevron-right" size={18} className="entry-row__chevron" />
+                </button>
               ) : null}
-              {scheduleOn ? (
-                <p className="hint-line" data-testid="p06-rest-reply-hint">
-                  {REST_REPLY_OPTIONS.find(([m]) => m === restMode)?.[2]}
-                </p>
-              ) : null}
+              <label className="switch-row" data-testid="p06-pin-row">
+                <span>置顶会话</span>
+                <input
+                  type="checkbox"
+                  aria-label="置顶会话"
+                  checked={flags.pinned}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setFlags((f) => ({ ...f, pinned: next }));
+                    void socialApi.conversationSetFlags(friendId, next, null).catch(() => {
+                      setFlags((f) => ({ ...f, pinned: !next }));
+                      setToast("置顶没成功，再试一次");
+                    });
+                  }}
+                />
+              </label>
+              <label className="switch-row" data-testid="p06-mute-row">
+                <span>消息免打扰</span>
+                <input
+                  type="checkbox"
+                  aria-label="消息免打扰"
+                  checked={flags.muted}
+                  onChange={(e) => {
+                    const next = e.target.checked;
+                    setFlags((f) => ({ ...f, muted: next }));
+                    void socialApi.conversationSetFlags(friendId, null, next).catch(() => {
+                      setFlags((f) => ({ ...f, muted: !next }));
+                      setToast("免打扰没成功，再试一次");
+                    });
+                  }}
+                />
+              </label>
               <button
                 type="button"
                 className="switch-row switch-row--link"
-                data-testid="p06-memory-row"
-                onClick={() => {
-                  setMemoryOpen(true);
-                  socialApi.relationStats(friendId).then(setStats).catch(() => undefined);
-                }}
+                data-testid="p06-clear-row"
+                onClick={() => setConfirmAction("clear")}
               >
-                <span>记忆</span>
-                <span className="row-value">{stats?.memoryCount ?? 0} 条</span>
-                <Icon name="chevron-right" size={18} className="entry-row__chevron" />
-              </button>
-              <button
-                type="button"
-                className="switch-row switch-row--link"
-                data-testid="p06-export-data-row"
-                onClick={() => setExportOpen(true)}
-              >
-                <span>
-                  导出数据
-                  <small>只导出这位朋友，可选范围；不含 API Key（与导出角色卡不同）</small>
-                </span>
+                <span className="row-danger-label">清空聊天记录</span>
                 <Icon name="chevron-right" size={18} className="entry-row__chevron" />
               </button>
             </div>
 
             {/* 插件宿主：朋友详情槽 */}
-            <PluginSlot id="friend.detail" />
+            <PluginSlot id="friend.detail" friendId={friendId} />
 
-            {/* 专属模型（M2-B） */}
-            {binding ? (
-              <div className="notice-card" data-testid="p06-bound">
-                <Icon name="check" size={16} />
-                <span>
-                  已绑定模型：{providerName(binding.providerId)} / {binding.model ?? "未选模型"}
-                  {binding.contextWindow != null ? `（上下文 ${formatTokens(binding.contextWindow)}）` : ""}
-                </span>
-                <button type="button" className="ghost-button ghost-button--sm" onClick={() => void openBinding()} data-testid="p06-rebind">
-                  更换
-                </button>
+            {/* 人设摘要卡（定版末位） */}
+            {personaSummary ? (
+              <div className="persona-card" data-testid="p06-persona">
+                <div className="persona-card__head">
+                  <span className="persona-card__title">人设摘要</span>
+                  <button
+                    type="button"
+                    className="ghost-button ghost-button--sm"
+                    data-testid="p06-persona-toggle"
+                    aria-expanded={personaFull}
+                    onClick={() => setPersonaFull((v) => !v)}
+                  >
+                    {personaFull ? "收起" : "查看完整"}
+                  </button>
+                </div>
+                <p className="persona-card__text">
+                  {personaSummary.length > 48 && !personaFull
+                    ? `${personaSummary.slice(0, 48)}…`
+                    : personaSummary}
+                </p>
+                {personaFull ? (
+                  <div className="persona-full" data-testid="p06-persona-full">
+                    {view.full.persona.mode === "structured" ? (
+                      <>
+                        {(Object.entries(PERSONA_FIELD_LABELS) as [keyof PersonaInput["fields"], string][])
+                          .filter(([k]) => Boolean(view.full.persona.fields[k]))
+                          .map(([k, label]) => (
+                            <div className="persona-full__row" key={k}>
+                              <span className="persona-full__label">{label}</span>
+                              <span className="persona-full__value">{view.full.persona.fields[k]}</span>
+                            </div>
+                          ))}
+                        {view.full.persona.greeting ? (
+                          <div className="persona-full__row">
+                            <span className="persona-full__label">开场白</span>
+                            <span className="persona-full__value">{view.full.persona.greeting}</span>
+                          </div>
+                        ) : null}
+                      </>
+                    ) : (
+                      <div className="persona-full__row">
+                        <span className="persona-full__value">{view.full.persona.text}</span>
+                      </div>
+                    )}
+                  </div>
+                ) : null}
               </div>
-            ) : (
-              <div className="notice-card notice-card--warn" data-testid="p06-unbound">
-                <Icon name="circle-alert" size={16} />
-                <span>还没绑定模型：绑定后才能开始聊天</span>
-                <button type="button" className="primary-button primary-button--sm" onClick={() => void openBinding()} data-testid="p06-bind">
-                  绑定模型
-                </button>
-              </div>
-            )}
-
-            <div className="detail-actions">
-              <button
-                type="button"
-                className="primary-button"
-                onClick={() => navigate(`/chat/${friendId}`)}
-                data-testid="p06-message"
-              >
-                发消息
-              </button>
-              <button
-                type="button"
-                className="ghost-button"
-                onClick={() => navigate(`/friend-edit/${friendId}`)}
-                data-testid="p06-edit"
-              >
-                编辑人设
-              </button>
-              <button
-                type="button"
-                className="ghost-button"
-                onClick={() => navigate(`/moment-list/${friendId}`)}
-                data-testid="p06-moments"
-              >
-                她的动态
-              </button>
-            </div>
+            ) : null}
           </div>
         ) : null}
       </div>
@@ -730,7 +782,32 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                 navigate(`/friend-edit/${friendId}`);
               }}
             >
-              编辑人设
+              编辑朋友
+              <small className="menu-item__hint">网名、备注、人设、作息与分组</small>
+            </button>
+            <button
+              type="button"
+              className="ghost-button"
+              data-testid="p06-menu-group"
+              onClick={() => {
+                setMenuOpen(false);
+                openGroup();
+              }}
+            >
+              设置分组
+              <small className="menu-item__hint">当前「{view?.full.groupName?.trim() || "未分组"}」，可切换或新建</small>
+            </button>
+            <button
+              type="button"
+              className="ghost-button"
+              data-testid="p06-chat-bg"
+              onClick={() => {
+                setMenuOpen(false);
+                navHint.appearanceFriend = friendId;
+                navigate("/appearance");
+              }}
+            >
+              聊天背景
             </button>
             <button
               type="button"
@@ -765,7 +842,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                 setConfirmAction("clear");
               }}
             >
-              清空会话
+              清空聊天记录
             </button>
             <button
               type="button"
@@ -888,23 +965,211 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
         </Sheet>
       ) : null}
 
+      {patOpen ? (
+        <Sheet onClose={() => setPatOpen(false)} testId="p06-pat-sheet" title={<>拍一拍后缀</>}>
+          <label className="field">
+            <span className="field__label">拍{view ? displayName(view.full) : ""}时</span>
+            <input
+              className="field__input"
+              value={patDraft}
+              maxLength={12}
+              placeholder="例如：的肩膀"
+              aria-label="拍一拍后缀"
+              data-testid="p06-pat-input"
+              onChange={(e) => setPatDraft(e.target.value)}
+            />
+            <span className="hint-line" data-testid="p06-pat-preview">
+              预览：你拍了拍{view ? displayName(view.full) : ""}{patDraft.trim()}。留空则只显示名字。
+            </span>
+          </label>
+          <div className="group-chip-row" role="group" aria-label="常用后缀">
+            {["的肩膀", "的脑袋", "的后背", "的手", ""].map((preset) => (
+              <button
+                key={preset || "none"}
+                type="button"
+                className={`friend-chip ${patDraft.trim() === preset ? "friend-chip--active" : ""}`}
+                aria-pressed={patDraft.trim() === preset}
+                data-testid={`p06-pat-preset-${preset || "none"}`}
+                onClick={() => setPatDraft(preset)}
+              >
+                {preset || "无后缀"}
+              </button>
+            ))}
+          </div>
+          <div className="form-actions">
+            <button type="button" className="ghost-button" onClick={() => setPatOpen(false)}>
+              取消
+            </button>
+            <button
+              type="button"
+              className="primary-button"
+              data-testid="p06-pat-save"
+              disabled={patSaving}
+              onClick={() => void savePat()}
+            >
+              {patSaving ? "保存中…" : "保存后缀"}
+            </button>
+          </div>
+          <p className="hint-line">聊天里双击头像拍一拍，单击对方头像打开朋友详情、单击自己头像打开「我的」。每位朋友的后缀单独保存。</p>
+        </Sheet>
+      ) : null}
+
       {memoryOpen ? (
         <Sheet onClose={() => setMemoryOpen(false)} testId="p06-memory-sheet" tall title={<>记忆</>}>
+          <p className="hint-line">
+            沿用桌面版 NMAFC 三层衰减，本地运行、不调模型、不耗 Token。每位朋友一份，互不串话。
+          </p>
           <p className="hint-line" data-testid="p06-memory-cap">
             每轮注入上限 600 Token（只算记忆三层：核心锚点 / 活跃上下文 / 临时状态）。
             人设、世界书、已启用提示词包、最近对话与摘要不占这 600，另行计入上下文。
-            超限时先裁临时状态，核心锚点最后裁。
+            超限时先裁临时状态、再裁活跃命中的低权重条，核心锚点最后裁；单条记忆最长 120 字。
           </p>
-          {(stats?.memoryCount ?? 0) > 0 ? (
-            <div data-testid="p06-memory-count">
-              <p>已有 {stats?.memoryCount} 条记忆，聊天时按三层衰减自动注入。</p>
-              <p className="hint-line">当前版本只显示条数，逐条明细暂不可查看。</p>
+          {memStats ? (
+            <div data-testid="p06-memory-stats">
+              <div className="memory-kv"><span>① 核心锚点 · 长期保留</span><b>{memStats.anchorCount} 条</b></div>
+              <div className="memory-kv"><span>② 活跃上下文 · 随对话更新</span><b>{memStats.activeCount} 条</b></div>
+              <div className="memory-kv"><span>③ 临时状态 · 当下情绪与场景</span><b>{memStats.ephemeralCount} 项</b></div>
+              <div className="memory-kv"><span>对话摘要</span><b>{memStats.summaryCount} 条</b></div>
+              <div className="memory-kv" data-testid="p06-memory-inject">
+                <span>本轮记忆注入合计</span>
+                <b>{memStats.lastInjectTokens} / 600 Token</b>
+              </div>
             </div>
           ) : (
+            <p className="hint-line" data-testid="p06-memory-count">已有 {stats?.memoryCount ?? 0} 条记忆，聊天时按三层衰减自动注入。</p>
+          )}
+          {memEntries === null ? (
+            <p className="hint-line">正在读取记忆明细…</p>
+          ) : memEntries.length === 0 ? (
             <div className="state-card" data-testid="p06-memory-empty">
               <p>还没有记忆</p>
               <p className="state-card__hint">聊得多了，重要的事会被记下来，之后每轮自动带上（上限见上）。</p>
             </div>
+          ) : (
+            ([0, 1, 2] as const).map((layer) => {
+              const rows = memEntries.filter((e) => e.layer === layer);
+              const layerName = ["核心锚点", "活跃上下文", "临时状态"][layer];
+              const est = rows.reduce((sum, e) => sum + roughTokens(e.content), 0);
+              return (
+                <div className="memory-layer" key={layer} data-testid={`p06-memory-layer-${layer}`}>
+                  <div className="memory-layer__head">
+                    <span>{layerName} · {rows.length} 条</span>
+                    <span className="memory-layer__est">条目估算约 {est} Token</span>
+                  </div>
+                  {rows.length === 0 ? (
+                    <p className="hint-line">这一层暂无条目。</p>
+                  ) : (
+                    rows.map((e) => (
+                      <div className="memory-entry" key={e.id}>
+                        <span className="memory-entry__text">{e.content}</span>
+                        <span className="memory-entry__w">
+                          权重{e.importance >= 0.75 ? "高" : e.importance >= 0.4 ? "中" : "低"} · {e.importance.toFixed(2)}
+                        </span>
+                        {layer === 0 ? (
+                          <button
+                            type="button"
+                            className="ghost-button ghost-button--sm"
+                            data-testid={`p06-anchor-delete-${e.id}`}
+                            disabled={memBusy}
+                            onClick={async () => {
+                              setMemBusy(true);
+                              try {
+                                await m9Api.memoryAnchorDelete(friendId, e.id);
+                                await refreshMemory();
+                                setToast("已删除这条锚点，不再注入");
+                              } catch {
+                                setToast("删除没成功，再试一次");
+                              } finally {
+                                setMemBusy(false);
+                              }
+                            }}
+                          >
+                            删除
+                          </button>
+                        ) : null}
+                      </div>
+                    ))
+                  )}
+                </div>
+              );
+            })
+          )}
+          <div className="memory-add-row">
+            <input
+              className="text-input"
+              value={anchorDraft}
+              maxLength={120}
+              placeholder="手动添加一条锚点（最长 120 字）"
+              aria-label="手动添加锚点"
+              data-testid="p06-anchor-input"
+              onChange={(e) => setAnchorDraft(e.target.value)}
+            />
+            <button
+              type="button"
+              className="ghost-button"
+              data-testid="p06-anchor-add"
+              disabled={memBusy || !anchorDraft.trim()}
+              onClick={async () => {
+                setMemBusy(true);
+                try {
+                  await m9Api.memoryAnchorAdd(friendId, anchorDraft.trim());
+                  setAnchorDraft("");
+                  await refreshMemory();
+                  setToast("锚点已添加");
+                } catch (err) {
+                  setToast(`添加没成功：${String(err)}`);
+                } finally {
+                  setMemBusy(false);
+                }
+              }}
+            >
+              添加
+            </button>
+          </div>
+          <p className="hint-line">常被提及的记忆会强化、久未提及的逐步淡出；每 10 轮在本地做一次巩固整理（去重、合并、清理），全程不调用模型。</p>
+          {/* 后端暂无「重新生成摘要 / 清空三层」接口：如实标注，不做假按钮 */}
+          <button type="button" className="ghost-button memory-action" disabled data-testid="p06-memory-regen-summary">
+            重新生成摘要
+            <small className="menu-item__hint">后端暂无此接口，摘要随对话自动更新</small>
+          </button>
+          {memClearConfirm ? (
+            <div className="form-actions">
+              <button type="button" className="ghost-button" onClick={() => setMemClearConfirm(false)}>
+                取消
+              </button>
+              <button
+                type="button"
+                className="danger-button"
+                data-testid="p06-memory-clear-anchors-confirm"
+                disabled={memBusy}
+                onClick={async () => {
+                  setMemBusy(true);
+                  try {
+                    const n = await m9Api.memoryAnchorClear(friendId);
+                    setMemClearConfirm(false);
+                    await refreshMemory();
+                    setToast(`已清空 ${n} 条核心锚点`);
+                  } catch {
+                    setToast("清空没成功，再试一次");
+                  } finally {
+                    setMemBusy(false);
+                  }
+                }}
+              >
+                确认清空锚点
+              </button>
+            </div>
+          ) : (
+            <button
+              type="button"
+              className="danger-button memory-action"
+              data-testid="p06-memory-clear-anchors"
+              disabled={memBusy || (memStats?.anchorCount ?? 0) === 0}
+              onClick={() => setMemClearConfirm(true)}
+            >
+              清空核心锚点
+              <small className="menu-item__hint">活跃上下文与临时状态后端暂无清空接口，人设不受影响</small>
+            </button>
           )}
           <div className="form-actions">
             <button type="button" className="ghost-button" onClick={() => setMemoryOpen(false)}>
@@ -1041,6 +1306,51 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
               </p>
             ) : (
               <>
+                {/* 列表点选（定版 sheet-bind）：点一行即选该服务商+模型，再保存绑定 */}
+                <div className="bind-list" data-testid="p06-bind-list" role="listbox" aria-label="选择模型">
+                  {providers.flatMap((p) => {
+                    const models = Array.from(
+                      new Set(
+                        [
+                          p.model ?? "",
+                          ...(presetById(p.presetId ?? "")?.models ?? []),
+                          ...(pick.providerId === p.id ? pick.models : []),
+                        ].filter(Boolean),
+                      ),
+                    );
+                    return models.map((model) => {
+                      const using = binding?.providerId === p.id && binding?.model === model;
+                      const selected = pick.providerId === p.id && pick.model === model;
+                      return (
+                        <button
+                          key={`${p.id}:${model}`}
+                          type="button"
+                          role="option"
+                          aria-selected={selected}
+                          className={`bind-opt ${selected ? "bind-opt--selected" : ""}`}
+                          data-testid={`p06-bind-opt-${model}`}
+                          onClick={() =>
+                            setPick((s) => ({
+                              ...s,
+                              providerId: p.id,
+                              model,
+                              contextWindow: s.providerId === p.id ? s.contextWindow : "",
+                              models: s.providerId === p.id ? s.models : [],
+                            }))
+                          }
+                        >
+                          <span className="bind-opt__ava" aria-hidden="true">{p.name.slice(0, 1)}</span>
+                          <span className="bind-opt__text">
+                            {model}
+                            <small>{p.name}</small>
+                          </span>
+                          {using ? <span className="tag-chip">使用中</span> : null}
+                        </button>
+                      );
+                    });
+                  })}
+                </div>
+                <p className="hint-line">每位朋友单独绑定，没有全局默认模型。未绑定的朋友会在聊天前提示绑定。列表里没有的模型可在下方手动输入。</p>
                 <label className="field">
                   <span className="field__label">服务商</span>
                   <select

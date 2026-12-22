@@ -178,8 +178,8 @@ describe("P11 插件中心（M3 验收3）", () => {
 describe("P14 设置（M3 验收4）", () => {
   it("清空全部数据需二次确认勾选后才可执行", async () => {
     render(<SettingsPage parentTab="me" />);
-    // UI 重做轮 M6U-B：危险区分组折叠（FoldSection），先展开再交互（断言不弱化）
-    fireEvent.click(screen.getByTestId("p14-fold-danger").querySelector(".fold-header")!);
+    // 定版 P14 去折叠默认展开：危险区直接可见
+    expect(screen.getByTestId("p14-clear-cache")).toBeTruthy();
     fireEvent.click(screen.getByTestId("p14-wipe"));
     const confirm = screen.getByTestId("p14-wipe-confirm") as HTMLButtonElement;
     expect(confirm.disabled).toBe(true);
@@ -191,8 +191,9 @@ describe("P14 设置（M3 验收4）", () => {
 
   it("固定开关与 P05 同源写 settings 表", () => {
     render(<SettingsPage parentTab="me" />);
-    // UI 重做轮 M6U-B：聊天细节分组折叠，先展开再交互（断言不弱化）
-    fireEvent.click(screen.getByTestId("p14-fold-chat").querySelector(".fold-header")!);
+    // 定版 P14 去折叠默认展开
+    expect(screen.getByTestId("p14-summary-mode")).toBeTruthy();
+    expect(screen.getByTestId("p14-language")).toBeTruthy();
     // M9：气泡 Token 显示已接真（聊天页 init.showTokenUsage 消费）
     const usage = screen.getByTestId("p14-show-usage").querySelector("input") as HTMLInputElement;
     expect(usage.disabled).toBe(false);
