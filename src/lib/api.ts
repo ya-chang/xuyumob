@@ -800,14 +800,29 @@ export interface MemoryEntryView {
   createdAt: number;
 }
 
-/** M9⑤：上下文分层用量（人设/记忆/历史/thinkingTokens 四项相加 = totalTokens） */
+/** M9⑤：上下文分层用量。totalTokens = 人设 + 记忆 + 历史（与发送真实输入对账）；
+ * thinkingTokens 为历史思考、发送不进 prompt，单列仅供参考不计 total；
+ * promptPackTokens 为提示词包自动注入块，是 personaTokens 的子集（已含在内）。 */
 export interface ContextUsageView {
   personaTokens: number;
   memoryTokens: number;
   historyTokens: number;
+  promptPackTokens: number;
   thinkingTokens: number;
   totalTokens: number;
   contextWindow: number | null;
+}
+
+export interface RegenerateSummaryResult {
+  /** 本次新生成的摘要条数（0 = 无可摘要对话，旧摘要保留） */
+  summaryCount: number;
+  messageCount: number;
+}
+
+export interface ClearMemoryLayersResult {
+  memoryCount: number;
+  summaryCount: number;
+  rawCount: number;
 }
 
 export interface PromptPackView {
@@ -899,6 +914,12 @@ export const m9Api = {
   memoryAnchorDelete: (friendId: string, id: string) =>
     invoke<boolean>("memory_anchor_delete", { friendId, id }),
   memoryAnchorClear: (friendId: string) => invoke<number>("memory_anchor_clear", { friendId }),
+  /** 重新生成摘要（本地抽取，零 Token） */
+  memoryRegenerateSummary: (friendId: string) =>
+    invoke<RegenerateSummaryResult>("memory_regenerate_summary", { friendId }),
+  /** 清空记忆三层 + 摘要 + raw（保留人设） */
+  memoryClearLayers: (friendId: string) =>
+    invoke<ClearMemoryLayersResult>("memory_clear_layers", { friendId }),
   // ⑤ 上下文分层用量
   contextUsage: (friendId: string) => invoke<ContextUsageView>("context_usage", { friendId }),
   // ⑥ 提示词包 CRUD/排序/启停（enabled=自动注入按 scope；芯片临时注入走 chatApi.send）

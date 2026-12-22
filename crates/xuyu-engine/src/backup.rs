@@ -711,6 +711,121 @@ fn sql_value(v: Option<&Value>) -> Box<dyn rusqlite::ToSql> {
     }
 }
 
+/// 快照统一目录：手动快照（auto_backup）与导入前自动快照（take_snapshot）
+/// 同存 snapshots/，snapshot_list 全列出、均可回滚。
+/// 旧版手动/自动备份存 backups/auto/auto-<ts>.xuyu-backup.zip，
+/// list 时迁移进统一目录（改名 snapshot-auto-<ts>…），迁移失败则原地列出。
+pub fn snapshot_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("snapshots")
+}
+
+fn legacy_auto_dir(data_dir: &Path) -> PathBuf {
+    data_dir.join("backups").join("auto")
+}
+
+/// 快照列表项（统一目录 + 未能迁移的旧目录文件）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SnapshotInfo {
+    pub name: String,
+    pub at_ms: i64,
+    pub size_bytes: u64,
+}
+
+fn snapshot_at_ms(name: &str) -> i64 {
+    name.trim_end_matches(".xuyu-backup.zip")
+        .rsplit('-')
+        .next()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
+}
+
+/// 把旧目录 backups/auto 的快照迁入统一目录（best-effort，失败留原地由
+/// list/resolve 兜底）。同名冲突时加序号后缀，绝不覆盖已有快照。
+pub fn migrate_legacy_snapshots(data_dir: &Path) {
+    let legacy = legacy_auto_dir(data_dir);
+    let Ok(rd) = std::fs::read_dir(&legacy) else { return };
+    let dir = snapshot_dir(data_dir);
+    if std::fs::create_dir_all(&dir).is_err() {
+        return;
+    }
+    for entry in rd.filter_map(|e| e.ok()) {
+        let path = entry.path();
+        let Some(name) = path.file_name().map(|n| n.to_string_lossy().to_string()) else {
+            continue;
+        };
+        if !name.ends_with(".xuyu-backup.zip") {
+            continue;
+        }
+        let stem = name.trim_end_matches(".xuyu-backup.zip");
+        let base = match stem.strip_prefix("auto-") {
+            Some(ts) => format!("snapshot-auto-{ts}"),
+            None if stem.starts_with("snapshot-") => stem.to_string(),
+            None => format!("snapshot-{stem}"),
+        };
+        let mut dest = dir.join(format!("{base}.xuyu-backup.zip"));
+        let mut n = 1;
+        while dest.exists() {
+            dest = dir.join(format!("{base}-{n}.xuyu-backup.zip"));
+            n += 1;
+        }
+        // 跨目录 rename 失败（跨文件系统等）时退回 copy+删源。
+        if std::fs::rename(&path, &dest).is_err()
+            && std::fs::copy(&path, &dest).is_ok()
+        {
+            let _ = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// 全列出可回滚快照（统一目录 + 迁移失败残留的旧目录文件），新→旧。
+pub fn list_snapshots(data_dir: &Path) -> Vec<SnapshotInfo> {
+    migrate_legacy_snapshots(data_dir);
+    let mut out: Vec<SnapshotInfo> = Vec::new();
+    for dir in [snapshot_dir(data_dir), legacy_auto_dir(data_dir)] {
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for entry in rd.filter_map(|e| e.ok()) {
+                let path = entry.path();
+                let Some(name) = path.file_name().map(|n| n.to_string_lossy().to_string())
+                else {
+                    continue;
+                };
+                if !name.ends_with(".xuyu-backup.zip") || out.iter().any(|i| i.name == name) {
+                    continue;
+                }
+                out.push(SnapshotInfo {
+                    at_ms: snapshot_at_ms(&name),
+                    size_bytes: entry.metadata().map(|m| m.len()).unwrap_or(0),
+                    name,
+                });
+            }
+        }
+    }
+    out.sort_by(|a, b| b.at_ms.cmp(&a.at_ms).then_with(|| b.name.cmp(&a.name)));
+    out
+}
+
+/// 按名解析快照路径（统一目录优先，旧目录兜底）；名白名单防路径穿越。
+pub fn resolve_snapshot_path(data_dir: &Path, name: &str) -> Option<PathBuf> {
+    if name.contains("..")
+        || name.contains('/')
+        || name.contains('\\')
+        || !name.ends_with(".xuyu-backup.zip")
+        || !(name.starts_with("snapshot-") || name.starts_with("auto-"))
+    {
+        return None;
+    }
+    let unified = snapshot_dir(data_dir).join(name);
+    if unified.exists() {
+        return Some(unified);
+    }
+    let legacy = legacy_auto_dir(data_dir).join(name);
+    if legacy.exists() {
+        return Some(legacy);
+    }
+    None
+}
+
 /// 快照（导入前自动）：复用导出格式全量存 snapshots/<ts>.xuyu-backup.zip，可回滚。
 pub fn take_snapshot(
     conn: &rusqlite::Connection,
@@ -718,7 +833,7 @@ pub fn take_snapshot(
     app_version: &str,
 ) -> Result<PathBuf, EngineError> {
     let bytes = export_backup(conn, data_dir, &BackupSections::default(), app_version)?;
-    let dir = data_dir.join("snapshots");
+    let dir = snapshot_dir(data_dir);
     std::fs::create_dir_all(&dir).map_err(|e| err(format!("快照目录创建失败: {e}")))?;
     let path = dir.join(format!("snapshot-{}.xuyu-backup.zip", crate::time::now_ms()));
     std::fs::write(&path, bytes).map_err(|e| err(format!("快照写入失败: {e}")))?;
@@ -864,7 +979,11 @@ pub fn auto_backup(
     interval_days: i64,
     app_version: &str,
 ) -> Result<Option<String>, EngineError> {
-    let dir = data_dir.join("backups").join("auto");
+    // 与导入前快照统一目录 snapshots/（旧 backups/auto 先迁移进来）；
+    // 文件名 snapshot-auto-<ts> 与导入前 snapshot-<ts> 区分，保留份数
+    // 只裁自动/手动快照，不误删导入前快照。
+    migrate_legacy_snapshots(data_dir);
+    let dir = snapshot_dir(data_dir);
     std::fs::create_dir_all(&dir).map_err(|e| err(e.to_string()))?;
     let last_at: i64 = conn
         .query_row(
@@ -881,7 +1000,7 @@ pub fn auto_backup(
         return Ok(None);
     }
     let bytes = export_backup(conn, data_dir, &BackupSections::default(), app_version)?;
-    let path = dir.join(format!("auto-{}.xuyu-backup.zip", now));
+    let path = dir.join(format!("snapshot-auto-{}.xuyu-backup.zip", now));
     std::fs::write(&path, bytes).map_err(|e| err(format!("自动备份写入失败: {e}")))?;
     conn.execute(
         "INSERT INTO settings (key, value, updated_at) VALUES ('backup.auto_last_at', ?1, ?2)
@@ -895,7 +1014,11 @@ pub fn auto_backup(
         .map_err(|e| err(e.to_string()))?
         .filter_map(|e| e.ok())
         .map(|e| e.path())
-        .filter(|p| p.extension().map(|x| x == "zip").unwrap_or(false))
+        .filter(|p| {
+            p.file_name()
+                .map(|n| n.to_string_lossy().starts_with("snapshot-auto-"))
+                .unwrap_or(false)
+        })
         .collect();
     files.sort();
     while files.len() > max_copies.max(1) {

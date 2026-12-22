@@ -292,6 +292,10 @@ fn prompt_pack_block(
 /// 后由 start_generation 落库；真实 0 也是有效值，不得回落估算冒充）。
 /// 从未发送过（无落库值）才按当前条目估算兜底预览。
 fn memory_usage_tokens(conn: &rusqlite::Connection, friend_id: &str) -> i64 {
+    // 注入记忆关：用量同步为 0（不显示上轮/条目估算冒充本轮占用）。
+    if !xuyu_engine::db::m9_ops::memory_inject_enabled(conn, friend_id).unwrap_or(true) {
+        return 0;
+    }
     if let Ok(Some(v)) = get_setting(conn, &format!("memory.last_inject_tokens.{friend_id}")) {
         if let Ok(n) = v.trim().parse::<i64>() {
             if n >= 0 {
@@ -314,8 +318,10 @@ fn memory_usage_tokens(conn: &rusqlite::Connection, friend_id: &str) -> i64 {
     total.min(600)
 }
 
-/// M9⑤：上下文分层用量——人设/记忆/历史/thinkingTokens 四项分层统计，
-/// total_tokens = 四项之和（与总量对齐口径）。
+/// M9⑤：上下文分层用量——人设/记忆/历史三项计入 total（与发送真实输入对账）；
+/// thinkingTokens 是历史 meta 思考、发送时不进 prompt，单列仅供参考、不计 total；
+/// promptPackTokens 单列提示词包自动注入块占用，是 personaTokens 的子集（已含在内，
+/// 不重复加进 total）。
 #[derive(Debug, Clone, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ContextUsageView {
@@ -325,9 +331,11 @@ pub struct ContextUsageView {
     pub memory_tokens: i64,
     /// 历史消息（与发送同窗口，净化 data URL 后估算）
     pub history_tokens: i64,
-    /// 思考过程（历史消息 meta.thinking 合计）
+    /// 提示词包自动注入块（persona_tokens 的子集，单列明示，不重复计入 total）
+    pub prompt_pack_tokens: i64,
+    /// 思考过程（历史消息 meta.thinking 合计；发送不进 prompt，仅供参考）
     pub thinking_tokens: i64,
-    /// 四项之和（分层与总量对齐）
+    /// 人设 + 记忆 + 历史（thinking 不计，与真实输入对账）
     pub total_tokens: i64,
     /// 上下文窗口（绑定/服务商 context_window，未知为 None）
     pub context_window: Option<i64>,
@@ -361,10 +369,9 @@ pub fn context_usage_view(
     if let Some(o) = &persona.system_prompt_override {
         persona_tokens += est_tokens(o);
     }
-    if let Some((block, t)) = &pack_block {
-        let _ = block;
-        persona_tokens += t;
-    }
+    // 提示词包块计入人设层（与发送组装一致），同时单列 prompt_pack_tokens 明示子集。
+    let prompt_pack_tokens = pack_block.as_ref().map(|(_, t)| *t).unwrap_or(0);
+    persona_tokens += prompt_pack_tokens;
     // 作息/名字头（与 prepare 的 persona_base 头同估算口径）。
     persona_tokens += est_tokens(&friend.name) + 32;
 
@@ -403,8 +410,10 @@ pub fn context_usage_view(
         persona_tokens,
         memory_tokens,
         history_tokens,
+        prompt_pack_tokens,
         thinking_tokens,
-        total_tokens: persona_tokens + memory_tokens + history_tokens + thinking_tokens,
+        // thinking 发送时不进 prompt，不计 total（单列仅供参考）。
+        total_tokens: persona_tokens + memory_tokens + history_tokens,
         context_window,
     })
 }
@@ -681,6 +690,9 @@ fn prepare(
             .and_then(|v| v.trim().parse::<u64>().ok())
             .filter(|n| *n > 0)
     });
+    // 注入记忆开关（per-friend，默认开）：关则引擎组装不注入三层+摘要，注入量记 0。
+    let memory_inject =
+        xuyu_engine::db::m9_ops::memory_inject_enabled(conn, friend_id).unwrap_or(true);
     let summary_mode = get_setting(conn, "chat.summary_mode")
         .ok()
         .flatten()
@@ -759,6 +771,7 @@ fn prepare(
         max_tokens,
         summary_mode,
         humanize,
+        memory_inject,
         // M9⑪：六条采样参数按朋友保存后真生效（旧实现恒 None，保存即摆设）。
         sampling_overrides: persona.sampling.as_ref().map(|s| {
             let f = |k: &str| s.get(k).and_then(Value::as_f64);
@@ -1531,6 +1544,12 @@ mod tests {
         assert_eq!(super::memory_usage_tokens(conn, "f1"), 37, "新一轮真实值必须覆盖旧值");
         xuyu_engine::db::m9_ops::record_inject_tokens(conn, "f1", 0).unwrap();
         assert_eq!(super::memory_usage_tokens(conn, "f1"), 0, "真实 0 不得回落条目估算");
+        // 注入记忆关：即使有上轮落库值，用量同步为 0；再开恢复落库值。
+        xuyu_engine::db::m9_ops::record_inject_tokens(conn, "f1", 420).unwrap();
+        xuyu_engine::db::ops::set_setting(conn, "memory.inject.f1", "0", 1).unwrap();
+        assert_eq!(super::memory_usage_tokens(conn, "f1"), 0, "关注入用量必须为 0");
+        xuyu_engine::db::ops::set_setting(conn, "memory.inject.f1", "1", 1).unwrap();
+        assert_eq!(super::memory_usage_tokens(conn, "f1"), 420);
     }
 
     // ---- M2 审计②：聊天发送路径复检 base_url（回归）----
@@ -1701,6 +1720,7 @@ mod tests {
                     max_tokens: Some(256),
                     summary_mode: "local".to_string(),
                     humanize: false,
+                    memory_inject: true,
                     sampling_overrides: None,
                 }
             };

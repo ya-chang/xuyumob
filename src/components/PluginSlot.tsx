@@ -8,8 +8,9 @@
 // - mine.entries 点按进已安装插件详情（启用范围可切换）；底栏/顶栏点按打开插件页面容器。
 // 安全界限：纯数据条目（文字/图标/白名单动作），无脚本、不联网、永不接触 API Key；
 // 未签名/被篡改（verified=false）隔离：UI 条目不注入；条目渲染异常→自动停用回滚。
-// 启用范围：后端暂无改 scope 的接口，用户切换保存在本机（localStorage 覆盖 manifest.scope），
-// 立即影响各 slot 出现位置；提示词包的自动注入仍按 manifest.scope（后端），不在此伪造。
+// 启用范围：用户切换存 settings 表（key plugin.scope.<id>，随备份），覆盖 manifest.scope，
+// 立即影响各 slot 出现位置并广播刷新；旧 localStorage 覆盖首次读取时迁移进 settings。
+// 提示词包的自动注入仍按包内范围，不在此伪造。
 import { Component, useCallback, useEffect, useState } from "react";
 import type { ReactElement, ReactNode } from "react";
 import { Icon } from "./Icon";
@@ -34,6 +35,48 @@ const OPEN_ROUTES = [
 
 const SCOPE_KEY_PREFIX = "xuyu.plugin.scope.";
 const TABBAR_KEY_PREFIX = "xuyu.plugin.tabbar.";
+/** settings 表口径（随备份）：启用范围 / 底栏显示的唯一数据源。 */
+export const pluginScopeSettingKey = (pluginId: string): string => `plugin.scope.${pluginId}`;
+export const pluginTabbarSettingKey = (pluginId: string): string => `plugin.tabbar.${pluginId}`;
+/** settings 读回的内存缓存：同步渲染（effectivePluginScope/tabbarShown）读缓存，
+ *  loadPluginPrefs 异步回填；写入先更缓存+广播，再落 settings。 */
+const scopeCache = new Map<string, string>();
+const tabbarCache = new Map<string, boolean>();
+
+function legacyLocal(key: string): string | null {
+  try { return localStorage.getItem(key); } catch { return null; }
+}
+function mirrorLocal(key: string, value: string): void {
+  try { localStorage.setItem(key, value); } catch { /* 镜像失败不影响 settings 口径 */ }
+}
+
+/** 从 settings 回填全部插件的启用范围/底栏显示（旧 localStorage 值顺带迁移落库）。
+ *  所有挂点 consumer 与插件中心详情共用此口径；settingGet 不可用时回退旧镜像。 */
+export async function loadPluginPrefs(plugins: Array<Pick<InstalledPluginInfo, "id">>): Promise<void> {
+  await Promise.all(plugins.map(async (plugin) => {
+    const legacyScope = legacyLocal(SCOPE_KEY_PREFIX + plugin.id);
+    const legacyTab = legacyLocal(TABBAR_KEY_PREFIX + plugin.id);
+    try {
+      const [scope, tab] = await Promise.all([
+        api.settingGet?.(pluginScopeSettingKey(plugin.id)) ?? Promise.resolve(null),
+        api.settingGet?.(pluginTabbarSettingKey(plugin.id)) ?? Promise.resolve(null),
+      ]);
+      if (scope) { scopeCache.set(plugin.id, scope); mirrorLocal(SCOPE_KEY_PREFIX + plugin.id, scope); }
+      else if (legacyScope) {
+        scopeCache.set(plugin.id, legacyScope);
+        void api.settingSet?.(pluginScopeSettingKey(plugin.id), legacyScope).catch(() => undefined);
+      } else scopeCache.delete(plugin.id); // settings 无覆盖 → 回落 manifest，不留旧缓存
+      if (tab != null && tab !== "") { tabbarCache.set(plugin.id, tab !== "0"); mirrorLocal(TABBAR_KEY_PREFIX + plugin.id, tab); }
+      else if (legacyTab != null) {
+        tabbarCache.set(plugin.id, legacyTab !== "0");
+        void api.settingSet?.(pluginTabbarSettingKey(plugin.id), legacyTab).catch(() => undefined);
+      } else tabbarCache.delete(plugin.id);
+    } catch {
+      if (legacyScope) scopeCache.set(plugin.id, legacyScope);
+      if (legacyTab != null) tabbarCache.set(plugin.id, legacyTab !== "0");
+    }
+  }));
+}
 
 /** 定版上限：底栏/顶栏各 1，附件面板 4（超出折叠），其余不限。 */
 export function pluginSlotLimit(id: PluginSlotId): number {
@@ -44,12 +87,10 @@ export function pluginSlotLimit(id: PluginSlotId): number {
 
 /** 本机启用范围覆盖（详情里切换）；无覆盖时用 manifest.scope，空 scope 视为全局。 */
 export function effectivePluginScope(plugin: Pick<InstalledPluginInfo, "id" | "scope" | "manifest">): string {
-  try {
-    const override = localStorage.getItem(SCOPE_KEY_PREFIX + plugin.id);
-    if (override) return override;
-  } catch {
-    // 存储不可用时按 manifest
-  }
+  const cached = scopeCache.get(plugin.id);
+  if (cached) return cached;
+  const legacy = legacyLocal(SCOPE_KEY_PREFIX + plugin.id);
+  if (legacy) return legacy;
   return plugin.manifest?.scope || plugin.scope || "global";
 }
 
@@ -64,23 +105,28 @@ export function pluginScopeAllows(id: PluginSlotId, scope: string, friendId?: st
   return false;
 }
 
-/** 写入本机启用范围覆盖并广播刷新各挂点（插件中心详情与本详情共用同一口径）。 */
+/** 写入启用范围（settings 表 plugin.scope.<id>）并广播刷新各挂点；
+ *  插件中心详情与本详情共用同一口径。落库失败时缓存仍生效并在下次读取时以 settings 为准。 */
 export function setPluginScopeOverride(pluginId: string, scope: string): void {
-  try {
-    localStorage.setItem(SCOPE_KEY_PREFIX + pluginId, scope);
-  } catch {
-    // 存储失败仅本次广播
-  }
+  scopeCache.set(pluginId, scope);
+  mirrorLocal(SCOPE_KEY_PREFIX + pluginId, scope);
   broadcastPluginsChanged();
+  void api.settingSet?.(pluginScopeSettingKey(pluginId), scope).catch(() => undefined);
+}
+
+/** 写入底栏显示开关（settings 表 plugin.tabbar.<id>）并广播。 */
+export function setPluginTabbarShown(pluginId: string, on: boolean): void {
+  tabbarCache.set(pluginId, on);
+  mirrorLocal(TABBAR_KEY_PREFIX + pluginId, on ? "1" : "0");
+  broadcastPluginsChanged();
+  void api.settingSet?.(pluginTabbarSettingKey(pluginId), on ? "1" : "0").catch(() => undefined);
 }
 
 /** 底栏显示开关（插件详情「显示在底栏」，本机保存，默认开；关掉底栏恒为四项）。 */
 function tabbarShown(pluginId: string): boolean {
-  try {
-    return localStorage.getItem(TABBAR_KEY_PREFIX + pluginId) !== "0";
-  } catch {
-    return true;
-  }
+  const cached = tabbarCache.get(pluginId);
+  if (cached != null) return cached;
+  return legacyLocal(TABBAR_KEY_PREFIX + pluginId) !== "0";
 }
 
 interface SlotItem {
@@ -133,6 +179,12 @@ function broadcastPluginsChanged(): void {
   window.dispatchEvent(new CustomEvent("xuyu-plugins-changed"));
 }
 
+const SLOT_LABEL: Record<string, string> = {
+  "chat.attach": "聊天附件面板", "chat.emoji": "表情面板", "message.actions": "消息菜单",
+  "chat.settings": "聊天设置", "friend.detail": "朋友详情", "moments.compose": "发动态",
+  "mine.entries": "我的页入口", "settings.plugins": "设置页", "tabbar.slot": "底栏",
+  "topbar.slot": "顶栏", "market.theme-packs": "主题市场", "market.prompt-packs": "提示词市场",
+};
 const KIND_LABEL: Record<string, string> = {
   theme: "主题包",
   prompt: "提示词包",
@@ -162,16 +214,16 @@ function PluginDetailSheet({
 
   useEffect(() => {
     void api.friendList().then(setFriends).catch(() => undefined);
-  }, []);
+    void loadPluginPrefs([plugin]).then(() => {
+      setScope(effectivePluginScope(plugin));
+      setShowTabbar(tabbarShown(plugin.id));
+    });
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [plugin.id]);
 
   const applyScope = (next: string) => {
     setScope(next);
-    try {
-      localStorage.setItem(SCOPE_KEY_PREFIX + plugin.id, next);
-    } catch {
-      // 存储失败仅本次生效
-    }
-    broadcastPluginsChanged();
+    setPluginScopeOverride(plugin.id, next);
     setNote(
       next === "global"
         ? "启用范围：全局，各入口立即出现"
@@ -188,7 +240,7 @@ function PluginDetailSheet({
         <li>版本：v{plugin.version}</li>
         <li>分类：{KIND_LABEL[plugin.kind] ?? plugin.kind}</li>
         <li>权限：{plugin.permissions?.length ? plugin.permissions.join("、") : "仅本地数据"}</li>
-        <li>扩展位：{slots.length ? slots.join(" · ") : "无（仅插件中心内）"}</li>
+        <li>出现位置：{slots.length ? slots.map((x) => SLOT_LABEL[x] ?? "其他入口").join(" · ") : "无（仅插件中心内）"}</li>
         <li>入口出现条件：已安装且启用时</li>
         <li>网络访问：无 · 声明式包禁止联网</li>
         <li>数据边界：仅声明权限内 · 永不读 API Key</li>
@@ -234,7 +286,7 @@ function PluginDetailSheet({
             {friends.length === 0 ? <span className="sheet__hint">还没有朋友可选</span> : null}
           </div>
         ) : null}
-        <p className="sheet__hint">启用范围保存在本机，立即影响各入口出现位置。</p>
+        <p className="sheet__hint">启用范围随数据一起保存，立即影响各入口出现位置。</p>
       </div>
 
       {slots.includes("tabbar.slot") ? (
@@ -247,12 +299,7 @@ function PluginDetailSheet({
             onChange={(e) => {
               const on = e.target.checked;
               setShowTabbar(on);
-              try {
-                localStorage.setItem(TABBAR_KEY_PREFIX + plugin.id, on ? "1" : "0");
-              } catch {
-                // 忽略
-              }
-              broadcastPluginsChanged();
+              setPluginTabbarShown(plugin.id, on);
             }}
           />
         </label>
@@ -328,7 +375,7 @@ function PluginDetailSheet({
   );
 }
 
-/** 插件页面容器（定版 sheet-pluginpage）：底栏/顶栏入口点按打开，统一承载。 */
+/** 插件页面容器：底栏/顶栏入口点按打开，标题/关闭/内容区统一承载。 */
 function PluginPageSheet({
   item,
   onClose,
@@ -342,12 +389,20 @@ function PluginPageSheet({
   const hasAction = entry.action.startsWith("open:") || entry.action.startsWith("prompt:");
   return (
     <Sheet onClose={onClose} testId="plugin-page" title={<>{plugin.name}</>}>
-      <div className="state-card" style={{ margin: 0 }}>
-        <p className="state-card__title">插件页面容器</p>
-        <p className="state-card__hint">
-          {plugin.description || "真实插件在此渲染自己的页面（声明式包，权限安装前明示）。"}
-        </p>
-        <p className="state-card__hint">入口：{entry.label} · v{plugin.version}</p>
+      <div className="plugin-page__head">
+        <span className="plugin-page__meta">插件页面容器 · v{plugin.version}</span>
+        <button type="button" className="ghost-button ghost-button--sm" data-testid="plugin-page-close" onClick={onClose}>
+          关闭
+        </button>
+      </div>
+      <div className="plugin-page__body" data-testid="plugin-page-body">
+        <p className="plugin-page__desc">{plugin.description || "这个插件没有填写介绍。"}</p>
+        <ul className="usage-list">
+          <li>入口：{entry.label}</li>
+          <li>分类：{KIND_LABEL[plugin.kind] ?? plugin.kind}</li>
+          <li>权限：{plugin.permissions?.length ? plugin.permissions.join("、") : "仅本地数据"}</li>
+          <li>来源与签名：{plugin.verified ? "市场审核 · sha256 校验" : "本地导入 · 未签名"}</li>
+        </ul>
       </div>
       <div className="leave-actions">
         {hasAction ? (
@@ -404,7 +459,8 @@ export function PluginSlot({
     const reload = () => {
       void Promise.resolve()
         .then(() => pluginApi.list())
-        .then((list) => {
+        .then(async (list) => {
+          await loadPluginPrefs(list);
           if (!alive) return;
           const out: SlotItem[] = [];
           for (const p of list) {

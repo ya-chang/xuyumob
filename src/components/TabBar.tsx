@@ -2,10 +2,12 @@ import { useEffect, useState } from "react";
 import { Icon, type IconName } from "./Icon";
 import { PluginSlot } from "./PluginSlot";
 import { socialApi } from "../lib/api";
+import { useLang, type I18nKey } from "../lib/i18n";
 import { navigate, TABS, type TabKey } from "../lib/router";
 
 /** 底部四 Tab：只在一级页渲染；键盘弹起时由 [data-keyboard="open"] 规则隐藏。 */
 export function TabBar({ active }: { active: TabKey }) {
+  const { t } = useLang();
   const [unread, setUnread] = useState(0);
   const [momentsDot, setMomentsDot] = useState(false);
 
@@ -56,13 +58,14 @@ export function TabBar({ active }: { active: TabKey }) {
   }, [active]);
 
   return (
-    <nav className="tabbar" aria-label="主导航" data-testid="tabbar">
+    <nav className="tabbar" aria-label={t("tab.nav")} data-testid="tabbar">
       {TABS.flatMap((tab) => {
         // 定版 tabbar.slot：底栏「我的」之前，最多 1 个 Tab 形入口（限数/形状见 PluginSlot）；
         // 未装/停用/详情里关「显示在底栏」时不渲染，底栏恒为四项。
         const pluginTab =
           tab.key === "me" ? <PluginSlot key="tabbar.slot" id="tabbar.slot" /> : null;
         const isActive = tab.key === active;
+        const label = t(`tab.${tab.key}` as I18nKey);
         return [
           pluginTab,
           <a
@@ -72,10 +75,10 @@ export function TabBar({ active }: { active: TabKey }) {
             aria-current={isActive ? "page" : undefined}
             aria-label={
               tab.key === "messages" && unread > 0
-                ? `${tab.label}，${unread} 条未读`
+                ? t("tab.unread", { label, n: unread })
                 : tab.key === "moments" && momentsDot
-                  ? `${tab.label}，有新动态`
-                  : tab.label
+                  ? t("tab.newMoments", { label })
+                  : label
             }
             data-testid={`tab-${tab.key}`}
             onClick={(event) => {
@@ -93,7 +96,7 @@ export function TabBar({ active }: { active: TabKey }) {
             {tab.key === "moments" && momentsDot ? (
               <span className="tab-item__dot" data-testid="tab-moments-dot" aria-hidden="true" />
             ) : null}
-            <span className="tab-item__label">{tab.label}</span>
+            <span className="tab-item__label">{label}</span>
           </a>,
         ];
       })}

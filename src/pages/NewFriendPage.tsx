@@ -86,10 +86,87 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
   const [templatePreview, setTemplatePreview] = useState<(typeof FRIEND_TEMPLATES)[number] | null>(null);
   const [blank, setBlank] = useState({ name: "", remark: "", signature: "", groupName: "" });
   const [scanMsg, setScanMsg] = useState<string | null>(null);
+  const [scanning, setScanning] = useState(false);
+  const scanStreamRef = useRef<MediaStream | null>(null);
+  const scanCancelRef = useRef(false);
+  const scanVideoRef = useRef<HTMLVideoElement>(null);
+
+  const stopScan = () => {
+    scanCancelRef.current = true;
+    scanStreamRef.current?.getTracks().forEach((t) => t.stop());
+    scanStreamRef.current = null;
+    setScanning(false);
+  };
+  // 离开页面停相机，不留后台占用
+  useEffect(() => () => {
+    scanCancelRef.current = true;
+    scanStreamRef.current?.getTracks().forEach((t) => t.stop());
+  }, []);
+
+  const startScan = async () => {
+    const BD = (window as unknown as { BarcodeDetector?: unknown }).BarcodeDetector;
+    if (!BD || !navigator.mediaDevices?.getUserMedia) {
+      setScanMsg("当前设备不支持扫码（无条码识别或相机），请改用上方「选择角色卡文件」导入分享包。");
+      return;
+    }
+    scanCancelRef.current = false;
+    setScanMsg(null);
+    setScanning(true);
+    try {
+      const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
+      if (scanCancelRef.current) { stream.getTracks().forEach((t) => t.stop()); return; }
+      scanStreamRef.current = stream;
+      // 取景 overlay 可能还没挂载，等一帧再取 video
+      for (let i = 0; i < 20 && !scanVideoRef.current && !scanCancelRef.current; i += 1) {
+        await new Promise((r) => setTimeout(r, 50));
+      }
+      const video = scanVideoRef.current;
+      if (!video) { stopScan(); return; }
+      video.srcObject = stream;
+      await video.play();
+      const detector = new (BD as new (o: object) => { detect: (v: HTMLVideoElement) => Promise<Array<{ rawValue: string }>> })({ formats: ["qr_code"] });
+      const deadline = Date.now() + 30000;
+      let raw = "";
+      while (Date.now() < deadline && !raw && !scanCancelRef.current) {
+        const codes = await detector.detect(video).catch(() => []);
+        raw = codes[0]?.rawValue ?? "";
+        if (!raw) await new Promise((r) => setTimeout(r, 300));
+      }
+      const cancelled = scanCancelRef.current;
+      stopScan();
+      if (cancelled) { setScanMsg("已取消扫码。"); return; }
+      if (!raw) { setScanMsg("30 秒内未扫到二维码，已停止。可重试或改用选文件导入。"); return; }
+      const b64 = btoa(unescape(encodeURIComponent(raw)));
+      const card = await api.charaParse(b64);
+      const { draft, lorebook } = draftFromChara(card);
+      setScanMsg(null);
+      setPreview({ card, draft, lorebook });
+    } catch (e) {
+      stopScan();
+      const name = (e as { name?: string })?.name ?? "";
+      if (name === "NotAllowedError" || name === "SecurityError") {
+        setScanMsg("相机权限被拒绝，无法扫码。请到系统设置里为絮语开启相机权限后重试，或改用选文件导入。");
+      } else if (name === "NotFoundError" || name === "OverconstrainedError") {
+        setScanMsg("没找到可用的相机，无法扫码。可改用选文件导入。");
+      } else if (name === "NotReadableError") {
+        setScanMsg("相机正被其他应用占用，关掉后重试，或改用选文件导入。");
+      } else {
+        setScanMsg(`扫码失败：${String(e)}。可改用选文件导入。`);
+      }
+    }
+  };
 
   // 审计⑨：「导入角色卡」入口直达导入面板（与「新建朋友」路由区分）。
   useEffect(() => {
-    if (takeFriendPageTab() === "import") fileInput.current?.click();
+    if (takeFriendPageTab() === "import") { setSeg("import"); fileInput.current?.click(); return; }
+    try {
+      if (localStorage.getItem("xuyu.friendPage.scan") === "1") {
+        localStorage.removeItem("xuyu.friendPage.scan");
+        setSeg("import");
+        void startScan();
+      }
+    } catch { /* 忽略 */ }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const pickFile = async (file: File) => {
@@ -220,38 +297,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
               </span>
               <Icon name="chevron-right" size={18} className="entry-row__chevron" />
             </button>
-            <button type="button" className="provider-row" data-testid="p08-scan"
-              onClick={async () => {
-                // 扫一扫导入分享包：有 BarcodeDetector+相机则真扫；否则明确说明并回退选文件（不假装已扫）
-                const BD = (window as unknown as { BarcodeDetector?: unknown }).BarcodeDetector;
-                if (!BD || !navigator.mediaDevices?.getUserMedia) {
-                  setScanMsg("当前设备不支持扫码（无条码识别或相机权限），请改用上方「选择角色卡文件」导入分享包。");
-                  return;
-                }
-                setScanMsg("正在打开相机扫码…请对准分享包二维码。");
-                try {
-                  const stream = await navigator.mediaDevices.getUserMedia({ video: { facingMode: "environment" } });
-                  const video = document.createElement("video");
-                  video.srcObject = stream; await video.play();
-                  const detector = new (BD as new (o: object) => { detect: (v: HTMLVideoElement) => Promise<Array<{ rawValue: string }>> })({ formats: ["qr_code"] });
-                  const deadline = Date.now() + 30000;
-                  let raw = "";
-                  while (Date.now() < deadline && !raw) {
-                    const codes = await detector.detect(video).catch(() => []);
-                    raw = codes[0]?.rawValue ?? "";
-                    if (!raw) await new Promise((r) => setTimeout(r, 300));
-                  }
-                  stream.getTracks().forEach((t) => t.stop());
-                  if (!raw) { setScanMsg("30 秒内未扫到二维码，已停止。可重试或改用选文件导入。"); return; }
-                  const b64 = btoa(unescape(encodeURIComponent(raw)));
-                  const card = await api.charaParse(b64);
-                  const { draft, lorebook } = draftFromChara(card);
-                  setScanMsg(null);
-                  setPreview({ card, draft, lorebook });
-                } catch (e) {
-                  setScanMsg(`扫码失败：${String(e)}。可改用选文件导入。`);
-                }
-              }}>
+            <button type="button" className="provider-row" data-testid="p08-scan" onClick={() => void startScan()}>
               <Icon name="camera" size={20} />
               <span className="provider-row__text">
                 <span className="provider-row__name">扫一扫导入分享包</span>
@@ -260,6 +306,21 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
               <Icon name="chevron-right" size={18} className="entry-row__chevron" />
             </button>
             {scanMsg ? <p className="hint-line" role="status" data-testid="p08-scan-msg">{scanMsg}</p> : null}
+            {scanning ? (
+              <div className="scan-overlay" data-testid="p08-scan-overlay" role="dialog" aria-label="扫码取景">
+                <video ref={scanVideoRef} className="scan-overlay__video" playsInline muted data-testid="p08-scan-video" />
+                <div className="scan-overlay__frame" aria-hidden="true">
+                  <span className="scan-overlay__corner scan-overlay__corner--tl" />
+                  <span className="scan-overlay__corner scan-overlay__corner--tr" />
+                  <span className="scan-overlay__corner scan-overlay__corner--bl" />
+                  <span className="scan-overlay__corner scan-overlay__corner--br" />
+                  <span className="scan-overlay__line" />
+                </div>
+                <p className="scan-overlay__hint">把分享包二维码放进框内</p>
+                <button type="button" className="ghost-button scan-overlay__cancel" data-testid="p08-scan-cancel"
+                  onClick={() => { stopScan(); setScanMsg("已取消扫码。"); }}>取消扫码</button>
+              </div>
+            ) : null}
           </div>
         ) : null}
         <input ref={fileInput} type="file" accept=".json,.png,application/json,image/png"

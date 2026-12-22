@@ -259,6 +259,36 @@ function SwipeRow({
 // P01 消息页
 // ---------------------------------------------------------------------------
 
+/** 顶栏＋新建抽屉（消息/通讯录共用）：新建朋友 / 新建群聊（占位）/ 扫一扫 / 导入。 */
+function PlusSheet({ testPrefix, onClose }: { testPrefix: string; onClose: () => void }): ReactElement {
+  const [groupNote, setGroupNote] = useState(false);
+  const go = (fn: () => void) => () => { onClose(); fn(); };
+  return (
+    <Sheet onClose={onClose} testId={`${testPrefix}-plus-sheet`} title={<>新建</>}>
+      <div className="leave-actions">
+        <button type="button" className="primary-button" data-testid={`${testPrefix}-plus-new-friend`}
+          onClick={go(() => navigate("/friend-new"))}>新建朋友</button>
+        <button type="button" className="ghost-button" data-testid={`${testPrefix}-plus-group`}
+          aria-describedby={groupNote ? `${testPrefix}-plus-group-note` : undefined}
+          onClick={() => setGroupNote(true)}>新建群聊</button>
+        {groupNote ? (
+          <p className="hint-line" role="status" id={`${testPrefix}-plus-group-note`} data-testid={`${testPrefix}-plus-group-note`}>
+            群聊还在路上，先和朋友一对一聊吧。
+          </p>
+        ) : null}
+        <button type="button" className="ghost-button" data-testid={`${testPrefix}-plus-scan`}
+          onClick={go(() => {
+            try { localStorage.setItem("xuyu.friendPage.scan", "1"); } catch { /* 忽略 */ }
+            navigate("/friend-new");
+          })}>扫一扫</button>
+        <button type="button" className="ghost-button" data-testid={`${testPrefix}-plus-import-card`}
+          onClick={go(() => { navHint.friendPageTab = "import"; navigate("/friend-new"); })}>导入角色卡</button>
+        <button type="button" className="ghost-button" onClick={onClose}>取消</button>
+      </div>
+    </Sheet>
+  );
+}
+
 function MessagesTab() {
   const { route } = useNav();
   const active = route.kind === "tab" && route.tab === "messages";
@@ -684,39 +714,7 @@ function MessagesTab() {
         )}
       </div>
 
-      {plusOpen ? (
-        <Sheet onClose={() => setPlusOpen(false)} testId="messages-plus-sheet" title={<>新建</>}>
-            <div className="leave-actions">
-              <button
-                type="button"
-                className="primary-button"
-                data-testid="messages-plus-new-friend"
-                onClick={() => {
-                  setPlusOpen(false);
-                  navigate("/friend-new");
-                }}
-              >
-                新建朋友
-              </button>
-              <button
-                type="button"
-                className="ghost-button"
-                data-testid="messages-plus-import-card"
-                onClick={() => {
-                  setPlusOpen(false);
-                  // 审计⑨：导入与新建路由区分——导入直达角色卡导入面板
-                  navHint.friendPageTab = "import";
-                  navigate("/friend-new");
-                }}
-              >
-                导入角色卡
-              </button>
-              <button type="button" className="ghost-button" onClick={() => setPlusOpen(false)}>
-                取消
-              </button>
-            </div>
-        </Sheet>
-      ) : null}
+      {plusOpen ? <PlusSheet testPrefix="messages" onClose={() => setPlusOpen(false)} /> : null}
 
       {actionFor ? (
         <Sheet onClose={() => setActionFor(null)} testId="conversation-action-sheet" title={<>{displayName(actionFor)}</>}>
@@ -898,6 +896,7 @@ function ContactsTab() {
   const [loaded, setLoaded] = useState(false);
   const [filterGroup, setFilterGroup] = useState<string | null>(null);
   const [knownGroups, setKnownGroups] = useState<string[]>(loadKnownGroups);
+  const [plusOpen, setPlusOpen] = useState(false);
   const [pinnedIds, setPinnedIds] = useState<Set<string>>(new Set());
   const [toast, setToast] = useToast();
   const pinBusy = useRef(false);
@@ -969,8 +968,8 @@ function ContactsTab() {
     if (filterGroup != null && !groupCounts.some(([g]) => g === filterGroup)) setFilterGroup(null);
   }, [filterGroup, groupCounts]);
 
-  // 定版 Demo 字母索引全表（无 I/O/U/V 常用拼音首字母位）
-  const letters = useMemo(() => "ABCDEFGHJKLMNPQRSTWXYZ".split(""), []);
+  // 字母索引全表：含 O（欧/区姓）与 #（数字/无拼音归 #）；无 I/U/V 拼音首字母位
+  const letters = useMemo(() => [..."ABCDEFGHJKLMNOPQRSTWXYZ".split(""), "#"], []);
 
   // 字母索引跳首个（批次C）：按当前展示顺序，每字母只锚定第一位朋友
   // （旧实现 ref 回调逐个覆盖，跳到的是同字母最后一位）。
@@ -992,7 +991,7 @@ function ContactsTab() {
       return;
     }
     // 本字母无人时跳到其后第一个有人的字母（无则不跳，不误滚到底）
-    const order = [...letters, "#"];
+    const order = letters;
     const from = order.indexOf(letter);
     for (let i = from; i < order.length; i += 1) {
       const el = anchors.current.get(order[i]);
@@ -1082,9 +1081,9 @@ function ContactsTab() {
               <button
               type="button"
               className="icon-button"
-              aria-label="新建朋友"
+              aria-label="更多入口"
               data-testid="contacts-plus"
-              onClick={() => navigate("/friend-new")}
+              onClick={() => setPlusOpen(true)}
             >
               <Icon name="plus" size={24} />
               </button>
@@ -1284,11 +1283,13 @@ function ContactsTab() {
         ) : null}
       </div>
 
+      {plusOpen ? <PlusSheet testPrefix="contacts" onClose={() => setPlusOpen(false)} /> : null}
+
       {/* 字母索引条（02 P02-C） */}
       {friends.length > 0 ? (
         <div className="alpha-index" data-testid="contacts-alpha-index">
           {letters.map((l) => (
-            <button type="button" key={l} className="alpha-index__item" aria-label={l === "↑" ? "回到顶部" : `跳到 ${l} 开头`} onClick={() => jumpTo(l)}>
+            <button type="button" key={l} className="alpha-index__item" aria-label={l === "#" ? "跳到其他开头" : `跳到 ${l} 开头`} onClick={() => jumpTo(l)}>
               {l}
             </button>
           ))}

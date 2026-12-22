@@ -85,7 +85,7 @@ vi.mock("./lib/api", () => {
       providerTest: ok({ ok: true, models: [] }),
       friendBindModel: ok(undefined),
       settingSet: ok(undefined),
-      settingGet: ok(null),
+      settingGet: vi.fn(async (k: string) => (k === "app.language" ? "zh-CN" : null)),
     },
     socialApi: {
       conversationList: ok([]),

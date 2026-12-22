@@ -9,13 +9,15 @@ import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
 import {
   api,
+  m9Api,
   pluginApi,
   type InstalledPluginInfo,
+  type PromptPackView,
 } from "../lib/api";
 import { goBack, type TabKey } from "../lib/router";
 import { applyTheme, loadTheme, saveTheme } from "../lib/theme";
 import { hideBrokenImg } from "../lib/img-fallback";
-import { PluginSlot, effectivePluginScope, setPluginScopeOverride } from "../components/PluginSlot";
+import { PluginSlot, effectivePluginScope, loadPluginPrefs, setPluginScopeOverride } from "../components/PluginSlot";
 import { displayName } from "../lib/display";
 import type { FriendListItem } from "../lib/api";
 
@@ -59,6 +61,22 @@ const KIND_LABEL: Record<string, string> = {
   theme: "主题",
   prompt: "提示词",
   emoji: "表情",
+};
+
+/** 扩展位用户文案（不把内部 slot id 摆上屏）。 */
+const SLOT_LABEL: Record<string, string> = {
+  "chat.attach": "聊天附件面板",
+  "chat.emoji": "表情面板",
+  "message.actions": "消息菜单",
+  "chat.settings": "聊天设置",
+  "friend.detail": "朋友详情",
+  "moments.compose": "发动态",
+  "mine.entries": "我的页入口",
+  "settings.plugins": "设置页",
+  "tabbar.slot": "底栏",
+  "topbar.slot": "顶栏",
+  "market.theme-packs": "主题市场",
+  "market.prompt-packs": "提示词市场",
 };
 
 function fmtSize(bytes: number): string {
@@ -165,11 +183,20 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
   const [marketBusy, setMarketBusy] = useState(false);
   const [toggling, setToggling] = useState<string | null>(null);
   const [removing, setRemoving] = useState(false);
+  /** 自建提示词包（落库 prompt_packs；与插件包同计入启用数）。 */
+  const [ownPacks, setOwnPacks] = useState<PromptPackView[]>([]);
+  const [packEdit, setPackEdit] = useState<{ id: string | null; name: string; content: string; scope: "global" | "friend"; friendId: string; enabled: boolean } | null>(null);
+  const [packBusy, setPackBusy] = useState(false);
+  const refreshOwnPacks = async () => {
+    try { setOwnPacks((await m9Api?.promptPackList?.()) ?? []); } catch { setOwnPacks([]); }
+  };
   const fileRef = useRef<HTMLInputElement>(null);
 
   const refreshInstalled = async () => {
     try {
-      setInstalled(await pluginApi.list());
+      const list = await pluginApi.list();
+      await loadPluginPrefs(list);
+      setInstalled(list);
     } catch {
       setInstalled([]);
     }
@@ -214,6 +241,8 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
   useEffect(() => {
     void refreshInstalled();
     void loadMarket();
+    void refreshOwnPacks();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
   const installedIds = useMemo(() => new Set(installed.map((p) => p.id)), [installed]);
@@ -406,8 +435,8 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
         <div className="notice-card" data-testid="p11-safety-note">
           <Icon name="shield" size={16} />
           <span>
-            插件为声明式包：禁止脚本与联网，永不读取 API Key 与未授权的聊天数据。安装前先看权限与扩展位；
-            异常自动停用并回滚原版，卸载不留数据与空位。本地导入的未签名包会明确标注并隔离运行。
+            插件为声明式包：禁止脚本与联网，永不读取 API Key 与未授权的聊天数据。安装前先看权限与出现位置；
+            异常会自动停用并恢复原样，卸载不留数据与空位。本地导入的未签名包会明确标注并隔离运行。
             未装/停用时各处入口不占位。
           </span>
         </div>
@@ -415,6 +444,57 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
         {/* 插件宿主：主题市场 / 提示词包市场槽（按当前分类呈现，全部页两者都放） */}
         {tab === "theme" || tab === "all" ? <PluginSlot id="market.theme-packs" /> : null}
         {tab === "prompt" || tab === "all" ? <PluginSlot id="market.prompt-packs" /> : null}
+
+        {tab === "prompt" || tab === "all" ? (
+          <>
+            <h3 className="section-title section-title--row">
+              <span>我的提示词包</span>
+              <span className="hint-line" data-testid="p11-pack-count">
+                已启用 {ownPacks.filter((x) => x.enabled).length + installed.filter((x) => x.kind === "prompt" && x.enabled).length} 个
+                （自建 {ownPacks.filter((x) => x.enabled).length} · 插件包 {installed.filter((x) => x.kind === "prompt" && x.enabled).length}）
+              </span>
+            </h3>
+            <div className="entry-list" data-testid="p11-own-packs">
+              {ownPacks.map((pack) => (
+                <div className="provider-row" key={pack.id} data-testid={`p11-own-pack-${pack.id}`}>
+                  <Icon name="message-square" size={20} />
+                  <button type="button" className="provider-row__text" data-testid={`p11-own-pack-edit-${pack.id}`}
+                    onClick={() => {
+                      setPackEdit({ id: pack.id, name: pack.name, content: pack.content, scope: pack.scope, friendId: pack.friendId ?? "", enabled: pack.enabled });
+                      void api.friendList().then(setScopeFriends).catch(() => undefined);
+                    }}>
+                    <span className="provider-row__name">{pack.name}<span className="entry-grid__badge">自建</span></span>
+                    <span className="provider-row__meta">
+                      {pack.scope === "global" ? "全局" : "单朋友"} · {pack.enabled ? "已启用，每轮自动带上" : "已停用"}
+                    </span>
+                  </button>
+                  <button type="button" role="switch" aria-checked={pack.enabled}
+                    aria-label={`${pack.enabled ? "停用" : "启用"}提示词包 ${pack.name}`}
+                    className={`plugin-switch ${pack.enabled ? "is-on" : ""}`}
+                    data-testid={`p11-own-pack-toggle-${pack.id}`}
+                    onClick={async () => {
+                      try { await m9Api.promptPackSetEnabled(pack.id, !pack.enabled); await refreshOwnPacks(); }
+                      catch { setToast("切换没成功，再试一次"); }
+                    }}>
+                    <span className="sr-only">{pack.enabled ? "停用" : "启用"}</span>
+                  </button>
+                </div>
+              ))}
+              <button type="button" className="provider-row" data-testid="p11-own-pack-new"
+                onClick={() => {
+                  setPackEdit({ id: null, name: "", content: "", scope: "global", friendId: "", enabled: true });
+                  void api.friendList().then(setScopeFriends).catch(() => undefined);
+                }}>
+                <Icon name="plus" size={20} />
+                <span className="provider-row__text">
+                  <span className="provider-row__name">新建提示词包</span>
+                  <span className="provider-row__meta">写一段固定要求，启用后每轮自动带上</span>
+                </span>
+                <Icon name="chevron-right" size={18} className="entry-row__chevron" />
+              </button>
+            </div>
+          </>
+        ) : null}
 
         {marketError ? (
           <div className="notice-card notice-card--warn" data-testid="p11-market-error">
@@ -463,9 +543,13 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                           setDetailInstalled(p);
                           setDetail({ id: p.id, name: p.name, version: p.version, kind: p.kind, author: p.author, description: p.description, permissions: p.permissions ?? [], scope: p.scope, size: 0, downloadUrl: "", sha256: "" });
                           setDetailKind("installed");
-                          const eff = effectivePluginScope(p);
-                          setScopeChoice(eff.startsWith("friend:") ? "friend" : "global");
-                          setScopeFriendId(eff.startsWith("friend:") ? eff.slice("friend:".length) : "");
+                          const applyEff = () => {
+                            const eff = effectivePluginScope(p);
+                            setScopeChoice(eff.startsWith("friend:") ? "friend" : "global");
+                            setScopeFriendId(eff.startsWith("friend:") ? eff.slice("friend:".length) : "");
+                          };
+                          applyEff();
+                          void loadPluginPrefs([p]).then(applyEff);
                           void api.friendList().then(setScopeFriends).catch(() => undefined);
                         }}>
                         <span className="provider-row__name">
@@ -481,7 +565,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                           v{p.version} · {p.enabled ? "已启用" : "已停用"}
                           {/* M9⑫：未签名包明确标注并隔离运行（UI 扩展位不注入） */}
                           {p.verified ? null : <em className="entry-grid__badge">未签名 · 隔离运行</em>}
-                          {p.kind === "prompt" ? ` · 范围：${p.scope === "global" ? "全局" : "单朋友"}` : ""}
+                          {p.kind === "prompt" ? ` · 范围：${effectivePluginScope(p) === "global" ? "全局" : "单朋友"}` : ""}
                         </span>
                       </button>
                       <button
@@ -558,7 +642,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
             </h3>
             {visibleMarket.length === 0 && !marketError ? (
               <div className="empty-block" data-testid="p11-market-empty">
-                <p>{market.length === 0 ? "市场暂时没有可展示的插件（服务端清单为空或不可达）。" : "没有匹配的插件。"}</p>
+                <p>{market.length === 0 ? "市场暂时没有可展示的插件，稍后再来看看。" : "没有匹配的插件。"}</p>
                 <button type="button" className="ghost-button" disabled={marketBusy} onClick={() => void loadMarket()}>
                   刷新市场（手动，零 Token）
                 </button>
@@ -627,21 +711,21 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
             <ul className="perm-list" data-testid="p11-detail-fields">
               <li>版本：v{detail.version}</li>
               <li>分类：{KIND_LABEL[detail.kind]}</li>
-              <li>扩展位：{detailInstalled?.manifest.ui?.length ? detailInstalled.manifest.ui.map((u) => u.slot).join("、") : "—"}</li>
+              <li>出现位置：{detailInstalled?.manifest.ui?.length ? [...new Set(detailInstalled.manifest.ui.map((u) => SLOT_LABEL[u.slot] ?? "其他入口"))].join("、") : "—"}</li>
               <li>入口出现条件：已安装且启用时{detailInstalled && !detailInstalled.verified ? "（未签名包隔离运行，扩展位不注入）" : ""}</li>
               <li>网络访问：无 · 声明式包禁止联网</li>
               <li>数据边界：仅声明权限内 · 永不读 API Key</li>
             </ul>
             {detailKind === "installed" ? (
             <div className="form-field">
-              <span className="form-label">启用范围<small>保存在本机，立即影响各入口出现位置；提示词包自动注入仍按包内范围。</small></span>
+              <span className="form-label">启用范围<small>随数据一起保存，立即影响各入口出现位置；提示词包自动注入仍按包内范围。</small></span>
               <div className="segmented" data-testid="p11-detail-scope-switch">
                 {([["global", "全局"], ["friend", "按朋友"]] as const).map(([v, label]) => (
                   <button key={v} type="button" className={`segmented__item ${scopeChoice === v ? "is-active" : ""}`}
                     aria-pressed={scopeChoice === v}
                     onClick={() => {
                       setScopeChoice(v);
-                      // 与 PluginSlot 详情同一口径：localStorage 覆盖 + 广播（此前写 settings 无人读）
+                      // 与 PluginSlot 详情同一口径：settings 表 plugin.scope.<id> + 广播刷新各挂点
                       setPluginScopeOverride(detail.id, v === "global" ? "global" : `friend:${scopeFriendId}`);
                     }}>{label}</button>
                 ))}
@@ -714,6 +798,71 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                 </button>
               )}
             </div>
+        </Sheet>
+      ) : null}
+
+      {packEdit ? (
+        <Sheet onClose={() => setPackEdit(null)} testId="p11-pack-edit" tall closeOnMask={false}
+          title={<>{packEdit.id ? "编辑提示词包" : "新建提示词包"}</>}>
+          <label className="field"><span className="field__label">名称</span>
+            <input className="field__input" value={packEdit.name} data-testid="p11-pack-name" placeholder="比如：说话简短些"
+              onChange={(e) => setPackEdit({ ...packEdit, name: e.target.value })} /></label>
+          <label className="field"><span className="field__label">内容</span>
+            <textarea className="text-input" rows={5} value={packEdit.content} data-testid="p11-pack-content"
+              placeholder="启用后每轮都会带上这段要求"
+              onChange={(e) => setPackEdit({ ...packEdit, content: e.target.value })} /></label>
+          <div className="form-field"><span className="form-label">生效范围</span>
+            <div className="segmented" data-testid="p11-pack-scope">
+              {([["global", "全局"], ["friend", "按朋友"]] as const).map(([v, label]) => (
+                <button key={v} type="button" className={`segmented__item ${packEdit.scope === v ? "is-active" : ""}`}
+                  aria-pressed={packEdit.scope === v} data-testid={`p11-pack-scope-${v}`}
+                  onClick={() => setPackEdit({ ...packEdit, scope: v })}>{label}</button>
+              ))}
+            </div>
+            {packEdit.scope === "friend" ? (
+              <div className="identity-switch" role="group" aria-label="选择朋友" data-testid="p11-pack-friends">
+                {scopeFriends.map((f) => (
+                  <button type="button" key={f.id}
+                    className={`identity-chip ${packEdit.friendId === f.id ? "identity-chip--active" : ""}`}
+                    aria-pressed={packEdit.friendId === f.id} data-testid={`p11-pack-friend-${f.id}`}
+                    onClick={() => setPackEdit({ ...packEdit, friendId: f.id })}>{displayName(f)}</button>
+                ))}
+                {scopeFriends.length === 0 ? <span className="sheet__hint">还没有朋友可选</span> : null}
+              </div>
+            ) : null}
+          </div>
+          <label className="switch-row" data-testid="p11-pack-enabled-row">
+            <span>{packEdit.enabled ? "已启用" : "已停用"}</span>
+            <input type="checkbox" data-testid="p11-pack-enabled" checked={packEdit.enabled}
+              onChange={(e) => setPackEdit({ ...packEdit, enabled: e.target.checked })} />
+          </label>
+          <div className="form-actions">
+            {packEdit.id ? (
+              <button type="button" className="danger-button" data-testid="p11-pack-delete" disabled={packBusy}
+                onClick={async () => {
+                  setPackBusy(true);
+                  try { await m9Api.promptPackDelete(packEdit.id!); setPackEdit(null); await refreshOwnPacks(); setToast("已删除"); }
+                  catch { setToast("删除没成功，再试一次"); } finally { setPackBusy(false); }
+                }}>删除</button>
+            ) : null}
+            <button type="button" className="ghost-button" onClick={() => setPackEdit(null)}>取消</button>
+            <button type="button" className="primary-button" data-testid="p11-pack-save" disabled={packBusy}
+              onClick={async () => {
+                if (!packEdit.name.trim() || !packEdit.content.trim()) { setToast("名称和内容都要填"); return; }
+                if (packEdit.scope === "friend" && !packEdit.friendId) { setToast("按朋友生效时请先选一位朋友"); return; }
+                setPackBusy(true);
+                try {
+                  await m9Api.promptPackSave({
+                    id: packEdit.id, name: packEdit.name.trim(), content: packEdit.content.trim(),
+                    scope: packEdit.scope, friendId: packEdit.scope === "friend" ? packEdit.friendId : null,
+                    enabled: packEdit.enabled,
+                  });
+                  setPackEdit(null);
+                  await refreshOwnPacks();
+                  setToast("已保存");
+                } catch (e) { setToast(String(e)); } finally { setPackBusy(false); }
+              }}>{packBusy ? "保存中…" : "保存"}</button>
+          </div>
         </Sheet>
       ) : null}
 

@@ -140,6 +140,18 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
   const [deleteOpen, setDeleteOpen] = useState(false);
   const [deleting, setDeleting] = useState(false);
   const [editToast, setEditToast] = useState<string | null>(null);
+  // 注入记忆开关（per-friend settings memory.inject.<friendId>，默认开）：
+  // 切换即落库（不走草稿保存），失败回滚开关态。
+  const [memoryInject, setMemoryInject] = useState(true);
+  const [memoryInjectBusy, setMemoryInjectBusy] = useState(false);
+  useEffect(() => {
+    if (isNew) return;
+    let alive = true;
+    api.settingGet(`memory.inject.${friendId}`)
+      .then((v) => { if (alive) setMemoryInject(v !== "0" && v !== "false"); })
+      .catch(() => undefined);
+    return () => { alive = false; };
+  }, [friendId, isNew]);
   const avatarInput = useRef<HTMLInputElement>(null);
   const coverInput = useRef<HTMLInputElement>(null);
   // 头像（方形）/封面背景（宽幅）裁剪：选图先进裁剪组件，确认后写入草稿
@@ -1159,9 +1171,31 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
               <label className="switch-row" data-testid="p07-memory-inject-row">
                 <span>
                   注入记忆
-                  <small>NMAFC 三层衰减；每轮上限 600 Token，只算记忆。后端暂无关闭开关，记忆始终注入</small>
+                  <small>{isNew
+                    ? "NMAFC 三层衰减；每轮上限 600 Token，只算记忆。保存这位朋友后可关闭"
+                    : "NMAFC 三层衰减；每轮上限 600 Token，只算记忆。关闭后聊天不再注入记忆与摘要（记录不停）"}</small>
                 </span>
-                <input type="checkbox" aria-label="注入记忆（后端暂无开关，始终开启）" checked disabled />
+                <input
+                  type="checkbox"
+                  aria-label="注入记忆"
+                  data-testid="p07-memory-inject-switch"
+                  checked={memoryInject}
+                  disabled={isNew || memoryInjectBusy}
+                  onChange={async (e) => {
+                    const next = e.target.checked;
+                    setMemoryInject(next);
+                    setMemoryInjectBusy(true);
+                    try {
+                      await api.settingSet(`memory.inject.${friendId}`, next ? "1" : "0");
+                      setEditToast(next ? "已开启注入记忆" : "已关闭注入记忆");
+                    } catch {
+                      setMemoryInject(!next);
+                      setEditToast("设置保存失败，已还原");
+                    } finally {
+                      setMemoryInjectBusy(false);
+                    }
+                  }}
+                />
               </label>
               {!isNew ? (
                 <button

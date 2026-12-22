@@ -125,6 +125,8 @@ pub fn run() {
             m9_bridge::memory_anchor_delete,
             m9_bridge::memory_anchor_clear,
             m9_bridge::memory_entries,
+            m9_bridge::memory_regenerate_summary,
+            m9_bridge::memory_clear_layers,
             m9_bridge::context_usage,
             m9_bridge::prompt_pack_list,
             m9_bridge::prompt_pack_save,

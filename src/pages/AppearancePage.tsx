@@ -80,7 +80,7 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
     void Promise.all(keys.map(async (k) => [k, (await api.settingGet(k).catch(() => null)) ?? ""] as const))
       .then((rows) => setBeautify(Object.fromEntries(rows)));
   }, []);
-  /** 美化/气泡设置：真实落 settings；可走 token 变量的即时注入 cssVars，其余标注待接线范围。 */
+  /** 美化/气泡设置：落 settings 并即时注入外观变量，聊天页与预览同源生效。 */
   const setBeautifyKey = (key: string, value: string, vars?: Record<string, string>) => {
     setBeautify((b) => ({ ...b, [key]: value }));
     void api.settingSet(key, value).catch(() => undefined);
@@ -248,7 +248,7 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
           />
           <span className="slider-row__value">{cfg.fontScale}%</span>
         </label>
-        <p className="hint-line">在系统字号之上叠加缩放。</p>
+        <p className="hint-line">应用内字号在系统字号之上按比例缩放，两处一起生效。</p>
 
           </>
         ) : null}
@@ -261,12 +261,12 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
             <button key={v} type="button" className={`segmented__item ${(beautify["theme.bubbleStyle"] || "gray") === v ? "is-active" : ""}`}
               aria-pressed={(beautify["theme.bubbleStyle"] || "gray") === v} data-testid={`p10-bubble-${v}`}
               onClick={() => setBeautifyKey("theme.bubbleStyle", v,
-                v === "gray" ? { "--bubble-self": "#e6edf6", "--bubble-other": "#f4f5f7", "--bubble-me": "#e6edf6", "--bubble-them": "#f4f5f7" }
-                : v === "outline" ? { "--bubble-self": "transparent", "--bubble-other": "transparent", "--bubble-me": "transparent", "--bubble-them": "transparent" }
-                : { "--bubble-self": cfg.accent, "--bubble-other": "#f4f5f7", "--bubble-me": cfg.accent, "--bubble-them": "#f4f5f7" })}>{label}</button>
+                v === "gray" ? { "--bubble-self": "#e6edf6", "--bubble-other": "#f4f5f7", "--bubble-me": "#e6edf6", "--bubble-them": "#f4f5f7", "--bubble-border-width": "0px", "--bubble-border-color": "transparent", "--bubble-self-text": "var(--ink)" }
+                : v === "outline" ? { "--bubble-self": "transparent", "--bubble-other": "transparent", "--bubble-me": "transparent", "--bubble-them": "transparent", "--bubble-border-width": "1px", "--bubble-border-color": "var(--accent)", "--bubble-self-text": "var(--ink)" }
+                : { "--bubble-self": cfg.accent, "--bubble-other": "#f4f5f7", "--bubble-me": cfg.accent, "--bubble-them": "#f4f5f7", "--bubble-border-width": "0px", "--bubble-border-color": "transparent", "--bubble-self-text": "#ffffff" })}>{label}</button>
           ))}
         </div>
-        <p className="hint-line">即时注入气泡 token 变量并存入 settings；描边为透明填充（边框描边待聊天样式接线）。可全局生效，也可在聊天设置里只给某位朋友换背景。</p>
+        <p className="hint-line">描边为透明填充加真实边框，聊天与上方预览立即生效。</p>
         <h3 className="section-title">聊天背景</h3>
         <div className="notice-card" data-testid="p10-chatbg-global">
           <Icon name="image" size={16} />
@@ -411,16 +411,16 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
           <Icon name="puzzle" size={20} />
           <span className="provider-row__text">
             <span className="provider-row__name">去插件中心获取更多主题包</span>
-            <span className="provider-row__meta">market.theme-packs · 已安装的主题包插件直接出现上方列表；此入口常驻，是发现入口、不是插件功能</span>
+            <span className="provider-row__meta">已安装的主题包会直接出现在上方列表</span>
           </span>
           <Icon name="chevron-right" size={18} className="entry-row__chevron" />
         </button>
 
-        <h3 className="section-title">美化扩展点演示</h3>
-        <p className="hint-line">data-* / --token：与插件作者同一套接口——变体选值存入 settings，token 类即时注入；恢复原版外观即整表回滚。头像形状/图标线宽已接线即时生效；气泡「小尾巴」目前只保存选择，待气泡样式接线后生效。</p>
+        <h3 className="section-title">更多美化</h3>
+        <p className="hint-line">选了立即生效，恢复原版外观会一并还原。</p>
         {([
           ["theme.beautify.bubbleShape", "气泡形状", [["orig", "原版"], ["round", "全圆"], ["square", "方正"], ["tail", "小尾巴"]],
-            (v: string) => ({ "--bubble-radius": v === "round" ? "24px" : v === "square" ? "6px" : "18px", "--bubble-radius-me": v === "round" ? "24px" : v === "square" ? "6px" : "18px" })],
+            (v: string) => ({ "--bubble-radius": v === "round" ? "24px" : v === "square" ? "6px" : "18px", "--bubble-radius-me": v === "round" ? "24px" : v === "square" ? "6px" : "18px", "--bubble-tail-size": v === "tail" ? "6px" : "0px" })],
           ["theme.beautify.avatarShape", "头像形状", [["rounded", "圆角方"], ["circle", "正圆"], ["square", "方正"], ["ring", "描边环"]],
             (v: string) => ({
               "--avatar-radius-override": v === "circle" || v === "ring" ? "50%" : v === "square" ? "2px" : "",
@@ -445,7 +445,7 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
           </div>
         ))}
         <label className="switch-row" data-testid="p10-beautify-css-demo">
-          <span>自定义 CSS 注入演示<small>作用域隔离：只作用于本页预览气泡，关掉即移除回滚；选择存入 settings。</small></span>
+          <span>预览描边<small>给上方预览气泡加一圈虚线描边看看效果，关掉即移除。</small></span>
           <input type="checkbox" checked={beautify["theme.beautify.cssDemo"] === "1"}
             onChange={(e) => {
               const on = e.target.checked;
@@ -459,10 +459,10 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
               }
             }} />
         </label>
-        <p className="hint-line">v1 只有原版主题；主题包为原版的克制变体，不做花哨玻璃。</p>
+        <p className="hint-line">主题包是原版外观的克制变体，装上即可在上方启用。</p>
 
         {/* M8 双层扩展：自定义 CSS（最高优先级层，06 Demo 外观页规格） */}
-        <h3 className="section-title">自定义 CSS（最高层，覆盖以上全部）</h3>
+        <h3 className="section-title">自定义 CSS（覆盖以上全部）</h3>
         <div className="card" data-testid="p10-custom-css">
           <textarea
             className="text-input"
@@ -523,7 +523,7 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
               {customCssError}
             </p>
           ) : null}
-          <p className="token-card__hint">只作用于展示层，保存前净化校验：禁止 :root/html/body/裸 *、@import、url() 外链与 data: 内嵌、position:fixed 全屏覆盖与 z-index 抢占；上限 32768 字符。校验不过整段不保存、不注入；「一键恢复」即移除回滚（安全界限见「我的 · 设计规格」页）。</p>
+          <p className="token-card__hint">只改变外观，不影响数据。保存前会做安全校验，外链与全屏覆盖类写法会被拒绝；上限 32768 字符。「一键恢复」即移除。</p>
         </div>
           </>
         ) : null}

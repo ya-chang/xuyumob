@@ -10,7 +10,6 @@ import {
   chatApi,
   inQuietHours,
   onChatEvent,
-  playNotifySound,
   pluginApi,
   socialApi,
   SETTING_KEYS,
@@ -21,6 +20,15 @@ import {
   type CompressResult,
 } from "../lib/api";
 import { goBack, navigate, useNav } from "../lib/router";
+import {
+  normalizeSoundChoice,
+  normalizeTtsVoice,
+  playChoiceSound,
+  speakWithVoice,
+  vibrateIfEnabled,
+  type SoundChoice,
+  type TtsVoice,
+} from "../lib/notify";
 import { takeChatAnchor } from "../lib/nav-hint";
 import { chatBgCssAsync, onChatBgChanged } from "../lib/theme";
 import { displayName } from "../lib/display";
@@ -45,19 +53,9 @@ import { compressImage } from "../lib/image";
 // 小工具
 // ---------------------------------------------------------------------------
 
-function speak(text: string, rate = 1): boolean {
-  try {
-    const synth = (globalThis as unknown as { speechSynthesis?: SpeechSynthesis }).speechSynthesis;
-    if (!synth) return false;
-    synth.cancel();
-    const u = new SpeechSynthesisUtterance(text);
-    u.lang = "zh-CN";
-    u.rate = Math.min(2, Math.max(0.5, rate));
-    synth.speak(u);
-    return true;
-  } catch {
-    return false;
-  }
+/** 气泡朗读：与设置页试听同一口径（notify.speakWithVoice 按 tts.voice 调音调并尽量选匹配系统声音）。 */
+function speak(text: string, rate = 1, voice: TtsVoice = "default"): boolean {
+  return speakWithVoice(text, { rate, voice, lang: "zh-CN" });
 }
 
 /** 定版：单条消息上限 2000 字（前端硬上限，超限截断并提示，不静默丢字）。 */
@@ -144,8 +142,11 @@ export interface ChatPrefs {
   enterSend: boolean;
   splitPace: "fast" | "normal" | "slow";
   ttsRate: number;
+  ttsVoice: TtsVoice;
   notifyEnabled: boolean;
   notifySound: boolean;
+  soundChoice: SoundChoice;
+  vibrate: boolean;
   quietStart: string;
   quietEnd: string;
 }
@@ -154,8 +155,11 @@ export const DEFAULT_CHAT_PREFS: ChatPrefs = {
   enterSend: true,
   splitPace: "normal",
   ttsRate: 1,
+  ttsVoice: "default",
   notifyEnabled: true,
   notifySound: true,
+  soundChoice: "dingdong",
+  vibrate: true,
   quietStart: "22:00",
   quietEnd: "08:00",
 };
@@ -933,13 +937,16 @@ export function ChatPage({
     void (async () => {
       try {
         const g = async (key: string, def: string) => (await api.settingGet(key).catch(() => null)) ?? def;
-        const [enterSend, splitPace, ttsRate, notifyEnabled, notifySound, quietStart, quietEnd] =
+        const [enterSend, splitPace, ttsRate, ttsVoice, notifyEnabled, notifySound, soundChoice, vibrate, quietStart, quietEnd] =
           await Promise.all([
             g(SETTING_KEYS.enterSend, "1"),
             g(SETTING_KEYS.splitPace, "normal"),
             g(SETTING_KEYS.ttsRate, "1"),
+            g("tts.voice", "default"),
             g(SETTING_KEYS.notifyEnabled, "1"),
             g(SETTING_KEYS.notifySound, "1"),
+            g("notify.sound_choice", "dingdong"),
+            g("notify.vibrate", "1"),
             g(SETTING_KEYS.notifyQuietStart, "22:00"),
             g(SETTING_KEYS.notifyQuietEnd, "08:00"),
           ]);
@@ -947,8 +954,11 @@ export function ChatPage({
           enterSend: enterSend === "1" || enterSend === "true",
           splitPace: splitPace === "fast" || splitPace === "slow" ? splitPace : "normal",
           ttsRate: Number(ttsRate) || 1,
+          ttsVoice: normalizeTtsVoice(ttsVoice),
           notifyEnabled: notifyEnabled === "1" || notifyEnabled === "true",
           notifySound: notifySound === "1" || notifySound === "true",
+          soundChoice: normalizeSoundChoice(soundChoice),
+          vibrate: vibrate === "1" || vibrate === "true",
           quietStart,
           quietEnd,
         });
@@ -1091,7 +1101,10 @@ export function ChatPage({
       if (e.status === "done" && p.notifyEnabled && !inQuietHours(new Date(), p.quietStart, p.quietEnd)) {
         const last = [...e.rows].reverse().find((r) => r.role === "assistant");
         const preview = (last?.content ?? "回复完成").slice(0, 40);
-        if (p.notifySound) void playNotifySound();
+        // 提示音按 notify.sound_choice 合成所选音色（与设置页试听同一函数）；
+        // silent 只振动；振动按 notify.vibrate。免打扰时段内整块不触发（上层已判）。
+        if (p.notifySound && p.soundChoice !== "silent") void playChoiceSound(p.soundChoice);
+        vibrateIfEnabled(p.vibrate);
         void appApi
           .notifyPost(
             `${displayName({
@@ -2163,7 +2176,7 @@ export function ChatPage({
                 className="ghost-button"
                 data-testid="msg-action-speak"
                 onClick={() => {
-                  if (!speak(menuFor.content, prefs.ttsRate)) showToast("当前设备不支持朗读");
+                  if (!speak(menuFor.content, prefs.ttsRate, prefs.ttsVoice)) showToast("当前设备不支持朗读");
                   setMenuFor(null);
                 }}
               >
@@ -2367,12 +2380,21 @@ export function ChatPage({
                   : "（窗口未知，服务商未标注，不做推测）"}
                 。超过 70% 变黄、90% 变红并提示压缩。
               </li>
-              <li>人设与世界设定（估算）：{ctxUsage ? `${formatTokens(ctxUsage.personaTokens)} Token` : "加载中…"}</li>
+              {/* 对账口径：后端 personaTokens 含提示词包块，故人设行拆净人设（persona−pack），
+                  提示词包单列但已计入三项合计的人设项、不重复加；思考不发送、不计入合计；
+                  三项合计=人设（含包）+记忆+历史，与后端 total 同口径。 */}
+              <li>人设与世界设定（估算）：{ctxUsage ? `${formatTokens(Math.max(0, ctxUsage.personaTokens - init.promptPackTokens))} Token` : "加载中…"}{ctxUsage && init.promptPackTokens > 0 ? `（净人设，已扣除下方提示词包；人设项合计 ${formatTokens(ctxUsage.personaTokens)} Token）` : ""}</li>
               <li>记忆注入（估算，上限 {formatTokens(MEMORY_INJECT_CAP)}，仅记忆三层）：{ctxUsage ? `${formatTokens(ctxUsage.memoryTokens)} Token` : "加载中…"}{memStats ? `（本轮注入约 ${formatTokens(memStats.lastInjectTokens)}）` : ""}</li>
-              <li>提示词包（已启用 {packList.length} 个）：约 {formatTokens(init.promptPackTokens)} Token（后端估算，计入人设层，不占记忆的 {formatTokens(MEMORY_INJECT_CAP)}）</li>
-              <li>对话历史与摘要（估算，与发送同窗口，含 carryTurns 换算）：{ctxUsage ? `${formatTokens(ctxUsage.historyTokens)} Token` : "加载中…"}</li>
-              <li>思考过程（估算，历史消息内）：{ctxUsage ? `${formatTokens(ctxUsage.thinkingTokens)} Token` : "加载中…"}</li>
-              <li>四项合计（估算）：{ctxUsage ? `${formatTokens(ctxUsage.totalTokens)} Token` : "—"}{ctxUsage?.contextWindow ? ` / 模型窗口 ${formatTokens(ctxUsage.contextWindow)}` : "（窗口未知）"}</li>
+              <li>提示词包（已启用 {packList.length} 个）：约 {formatTokens(init.promptPackTokens)} Token（已计入上方人设项与三项合计，不重复加；不占记忆的 {formatTokens(MEMORY_INJECT_CAP)}）</li>
+              <li>对话历史与摘要（估算，与发送同窗口）：{ctxUsage ? `${formatTokens(ctxUsage.historyTokens)} Token` : "加载中…"}</li>
+              <li>思考过程（估算，历史消息内）：{ctxUsage ? `${formatTokens(ctxUsage.thinkingTokens)} Token` : "加载中…"}（不随请求发送，不计入下方合计）</li>
+              <li>三项合计（估算，人设含提示词包＋记忆＋历史）：{ctxUsage ? `${formatTokens(ctxUsage.personaTokens + ctxUsage.memoryTokens + ctxUsage.historyTokens)} Token` : "—"}{ctxUsage?.contextWindow ? ` / 模型窗口 ${formatTokens(ctxUsage.contextWindow)}` : "（窗口未知）"}</li>
+              {ctxUsage && contextEstimate.used != null ? (
+                <li>
+                  与上一轮真实输入的差额：估算{ctxUsage.personaTokens + ctxUsage.memoryTokens + ctxUsage.historyTokens >= contextEstimate.used ? "多" : "少"}约 {formatTokens(Math.abs(ctxUsage.personaTokens + ctxUsage.memoryTokens + ctxUsage.historyTokens - contextEstimate.used))} Token
+                  （分层是本地粗估、真实输入以服务商计数为准，两者口径不同，差额只作参考）
+                </li>
+              ) : null}
               <li>
                 本对话累计（真实用量）：入 {formatTokens(init.usage.session.inputTokens)} / 出 {formatTokens(init.usage.session.outputTokens)} /
                 合计 {formatTokens(init.usage.session.totalTokens)}（{init.usage.session.turns} 次回复）；
@@ -2391,7 +2413,7 @@ export function ChatPage({
             <p className="sheet__hint">
               {formatTokens(MEMORY_INJECT_CAP)} 只管记忆注入：人设与世界设定、已启用提示词包、对话历史与摘要另行计入。
               压缩把旧对话压成摘要，记忆锚点不受影响。累计/今日/上一轮输入只来自接口真实用量；
-              上面四项分层是后端估算，只作占比参考，不计量。
+              上面三项分层是估算，只作占比参考，不计量；思考过程不发送、不在合计内。
             </p>
             <div className="leave-actions">
               <button type="button" className="primary-button" disabled={compressing}

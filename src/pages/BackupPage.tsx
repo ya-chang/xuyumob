@@ -470,7 +470,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
             </div>
             <div className="detail-actions detail-actions--switches">
               <label className="switch-row" data-testid="p13-auto-on-exit">
-                <span>每次退出自动备份<small>存入 settings（backup.auto_on_exit）；开启时立即判定备份一次，退出时触发待宿主生命周期接线。在本机留最近 5 份快照。</small></span>
+                <span>每次退出自动备份<small>开启后切到后台或退出时自动备份，本机留最近 5 份快照。</small></span>
                 <input type="checkbox" checked={autoOnExit}
                   onChange={(e) => {
                     setAutoOnExit(e.target.checked);
@@ -522,13 +522,13 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
                   setSnapBusy(true);
                   try {
                     const path = await backupApi.autoRun(5, 0);
-                    setToast(path ? "已创建快照（本机自动备份目录，保留最近 5 份）" : "快照创建未执行，请稍后重试");
+                    setToast(path ? "已创建快照（本机快照目录，自动快照保留最近 5 份）" : "快照创建未执行，请稍后重试");
                     refresh();
                   } catch (e) { setToast(`创建快照失败：${String(e)}`); } finally { setSnapBusy(false); }
                 }}>{snapBusy ? "创建中…" : "立即创建快照"}</button>
             </div>
-            <p className="hint-line">手动快照存本机自动备份目录；下方回滚列表为导入前自动快照。</p>
-            {/* 本机快照（导入前自动快照） */}
+            <p className="hint-line">手动快照与导入前自动快照统一存本机快照目录，下方列表全部可回滚。</p>
+            {/* 本机快照（手动 + 导入前自动，统一目录） */}
             <h3 className="section-title">本机快照</h3>
             {snapshots.length === 0 ? (
               <p className="placeholder-note" data-testid="p13-snapshots-empty">暂无快照（导入备份前会自动留一份，也可立即创建）。</p>

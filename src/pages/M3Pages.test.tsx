@@ -36,7 +36,7 @@ vi.mock("../lib/api", () => {
     summaryMode: "t.sum",
   },
   api: {
-    settingGet: ok(null),
+    settingGet: vi.fn(async (k: string) => (k === "app.language" ? "zh-CN" : null)),
     settingSet: ok(undefined),
     dataWipeAll: ok(undefined),
     friendList: ok([]),
@@ -97,7 +97,7 @@ vi.mock("../lib/api", () => {
 import { api, pluginApi } from "../lib/api";
 
 beforeEach(() => {
-  localStorage.clear();
+  localStorage.clear(); localStorage.setItem("xuyu.app.language", "zh-CN");
   resetRouterForTests();
   initRouter();
   vi.restoreAllMocks();
@@ -178,7 +178,7 @@ describe("P11 插件中心（M3 验收3）", () => {
 describe("P14 设置（M3 验收4）", () => {
   it("清空全部数据需二次确认勾选后才可执行", async () => {
     render(<SettingsPage parentTab="me" />);
-    // 定版 P14 去折叠默认展开：危险区直接可见
+    fireEvent.click(screen.getByTestId("p14-fold-danger").querySelector("button")!);
     expect(screen.getByTestId("p14-clear-cache")).toBeTruthy();
     fireEvent.click(screen.getByTestId("p14-wipe"));
     const confirm = screen.getByTestId("p14-wipe-confirm") as HTMLButtonElement;
@@ -191,8 +191,9 @@ describe("P14 设置（M3 验收4）", () => {
 
   it("固定开关与 P05 同源写 settings 表", () => {
     render(<SettingsPage parentTab="me" />);
-    // 定版 P14 去折叠默认展开
+    fireEvent.click(screen.getByTestId("p14-fold-chat").querySelector("button")!);
     expect(screen.getByTestId("p14-summary-mode")).toBeTruthy();
+    fireEvent.click(screen.getByTestId("p14-fold-language").querySelector("button")!);
     expect(screen.getByTestId("p14-language")).toBeTruthy();
     // M9：气泡 Token 显示已接真（聊天页 init.showTokenUsage 消费）
     const usage = screen.getByTestId("p14-show-usage").querySelector("input") as HTMLInputElement;

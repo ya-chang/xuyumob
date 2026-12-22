@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { TabBar } from "./components/TabBar";
 import { useKeyboardWatcher } from "./hooks/useKeyboardWatcher";
 import { api, backupApi } from "./lib/api";
@@ -79,6 +79,42 @@ void api
         // 启动静默失败：不打扰用户，下次启动再判
       }
     })();
+  }, []);
+
+  // 退出自动备份（补齐轮 B）：backup.auto_on_exit 开时，切后台/关页面触发一次
+  // autoRun(5, 0)（留最近 5 份、不按间隔判定）。hidden→pagehide→beforeunload
+  // 常连发，靠节流+在途标记防重复；visibilitychange 最早触发，给异步落盘留时间。
+  const exitBackupRef = useRef<{ lastAt: number; inFlight: boolean }>({ lastAt: 0, inFlight: false });
+  useEffect(() => {
+    const maybeBackupOnExit = () => {
+      const st = exitBackupRef.current;
+      const now = Date.now();
+      if (st.inFlight || now - st.lastAt < 60_000) return;
+      st.inFlight = true;
+      void (async () => {
+        try {
+          const on = await api.settingGet("backup.auto_on_exit").catch(() => null);
+          if (on !== "1") return;
+          st.lastAt = Date.now();
+          await backupApi.autoRun(5, 0);
+        } catch {
+          // 退出静默失败：不打扰用户，下次退出/启动再判
+        } finally {
+          st.inFlight = false;
+        }
+      })();
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === "hidden") maybeBackupOnExit();
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+    window.addEventListener("pagehide", maybeBackupOnExit);
+    window.addEventListener("beforeunload", maybeBackupOnExit);
+    return () => {
+      document.removeEventListener("visibilitychange", onVisibility);
+      window.removeEventListener("pagehide", maybeBackupOnExit);
+      window.removeEventListener("beforeunload", maybeBackupOnExit);
+    };
   }, []);
 
   return (

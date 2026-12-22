@@ -243,9 +243,10 @@
 
 /* 气泡（Demo .bub）：padding 10/14、圆角 18 靠头像侧上角 6、无边框、字 15/1.6 */
 .chat-page .msg-bubble {
+  position: relative;
   padding: 10px 14px;
-  border-radius: 18px;
-  border: none;
+  border-radius: var(--bubble-radius, 18px);
+  border: var(--bubble-border-width, 0px) solid var(--bubble-border-color, transparent);
   box-shadow: none;
   font-size: var(--fs-body);
   line-height: var(--lh-bubble);
@@ -261,8 +262,8 @@
 .chat-page .msg-row--mine .msg-bubble,
 .chat-page .msg-bubble--mine {
   background: var(--bubble-self);
-  color: var(--ink);
-  border-radius: 18px;
+  color: var(--bubble-self-text, var(--ink));
+  border-radius: var(--bubble-radius-me, 18px);
   border-top-left-radius: 18px;
   border-top-right-radius: 6px;
 }
@@ -270,7 +271,27 @@
 .chat-page .msg-bubble--friend {
   background: var(--bubble-other);
   color: var(--ink);
-  border: none;
+}
+/* 气泡小尾巴（外观页开关，--bubble-tail-size 0=关）：靠头像侧三角，色随气泡填充；
+   描边模式下尾巴色随边框色。 */
+.chat-page .msg-bubble--friend::before,
+.chat-page .msg-bubble--mine::before {
+  content: "";
+  position: absolute;
+  top: 10px;
+  width: 0;
+  height: 0;
+  border-top: calc(var(--bubble-tail-size, 0px) * 0.7) solid transparent;
+  border-bottom: calc(var(--bubble-tail-size, 0px) * 0.7) solid transparent;
+  pointer-events: none;
+}
+.chat-page .msg-bubble--friend::before {
+  left: calc(var(--bubble-tail-size, 0px) * -1);
+  border-right: var(--bubble-tail-size, 0px) solid var(--bubble-other);
+}
+.chat-page .msg-bubble--mine::before {
+  right: calc(var(--bubble-tail-size, 0px) * -1);
+  border-left: var(--bubble-tail-size, 0px) solid var(--bubble-self);
 }
 
 .chat-page .msg-bubble--emoji {
@@ -609,7 +630,7 @@
 .chat-page .chat-to-bottom {
   position: absolute;
   right: var(--page-x);
-  bottom: calc(132px + env(safe-area-inset-bottom, 0px));
+  bottom: calc(132px + var(--safe-bottom));
   border: 1px solid var(--line);
   background: var(--surface);
   border-radius: var(--r-pill);
@@ -797,6 +818,71 @@
   flex-shrink: 0;
 }
 
+/* 语音消息气泡：播放钮 + 波形条 + 时长；播放态波形律动、钮变暂停形。
+   结构约定（ChatPage 渲染语音消息时套用）：.msg-bubble--voice > .voice-bubble__play
+   + .voice-bubble__wave > i*n + .voice-bubble__duration，播放中加 .is-playing。 */
+.chat-page .msg-bubble--voice {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 132px;
+  cursor: pointer;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.chat-page .voice-bubble__play {
+  flex: none;
+  width: 28px;
+  height: 28px;
+  border-radius: 50%;
+  display: grid;
+  place-items: center;
+  background: var(--accent);
+  color: #fff;
+  font-size: 12px;
+  line-height: 1;
+}
+.chat-page .voice-bubble__wave {
+  flex: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 2.5px;
+  min-width: 0;
+  overflow: hidden;
+}
+.chat-page .voice-bubble__wave i {
+  flex: none;
+  width: 3px;
+  border-radius: 2px;
+  background: currentColor;
+  opacity: 0.55;
+}
+.chat-page .msg-bubble--voice.is-playing .voice-bubble__wave i {
+  opacity: 1;
+  animation: voice-wave 0.9s var(--ease) infinite alternate;
+}
+.chat-page .msg-bubble--voice.is-playing .voice-bubble__wave i:nth-child(2n) { animation-delay: 0.15s; }
+.chat-page .msg-bubble--voice.is-playing .voice-bubble__wave i:nth-child(3n) { animation-delay: 0.3s; }
+@keyframes voice-wave {
+  from { transform: scaleY(0.55); }
+  to { transform: scaleY(1.15); }
+}
+.chat-page .voice-bubble__duration {
+  flex: none;
+  font-size: var(--fs-cap);
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+}
+.chat-page .msg-row--mine .voice-bubble__duration { color: inherit; opacity: 0.75; }
+/* 语音输入条波形律动（录制态） */
+.chat-page .chat-voice-bar__wave i { animation: voice-wave 0.8s var(--ease) infinite alternate; }
+.chat-page .chat-voice-bar__wave i:nth-child(2n) { animation-delay: 0.12s; }
+.chat-page .chat-voice-bar__wave i:nth-child(3n) { animation-delay: 0.24s; }
+@media (prefers-reduced-motion: reduce) {
+  .chat-page .msg-bubble--voice.is-playing .voice-bubble__wave i,
+  .chat-page .chat-voice-bar__wave i { animation: none; }
+}
+
 .chat-page .chat-char-count {
   flex: none;
   align-self: flex-end;
@@ -818,7 +904,7 @@
   align-items: flex-end;
   gap: var(--sp-2);
   margin: 0;
-  padding: var(--sp-1) var(--sp-3) calc(var(--sp-2) + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
+  padding: var(--sp-1) var(--sp-3) calc(var(--sp-2) + max(var(--safe-bottom), var(--bottom-padding, 0px)));
   background: var(--bg);
   border: none;
   border-radius: 0;
@@ -945,7 +1031,7 @@
   border-top: 1px solid var(--line);
   border-radius: 0;
   box-shadow: none;
-  padding: var(--sp-3) var(--page-x) calc(var(--sp-3) + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
+  padding: var(--sp-3) var(--page-x) calc(var(--sp-3) + max(var(--safe-bottom), var(--bottom-padding, 0px)));
   display: flex;
   flex-direction: column;
   gap: 0;

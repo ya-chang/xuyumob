@@ -891,7 +891,7 @@
   display: flex;
   align-items: flex-end;
   gap: var(--space-2);
-  padding: var(--space-2) var(--space-3) calc(var(--space-2) + var(--keyboard-inset, 0px) + env(safe-area-inset-bottom, 0px));
+  padding: var(--space-2) var(--space-3) calc(var(--space-2) + var(--keyboard-inset, 0px) + var(--safe-bottom));
   background: var(--color-tabbar-bg);
   border-top: 1px solid var(--color-border);
 }
@@ -1402,7 +1402,7 @@
 
 /* ---- 二级页骨架：统一 20 边距，子元素不再自带横向 margin ---- */
 .secondary-page .page-scroll {
-  padding: 0 var(--page-x) calc(var(--sp-6) + env(safe-area-inset-bottom, 0px));
+  padding: 0 var(--page-x) calc(var(--sp-6) + var(--safe-bottom));
   overflow-x: hidden;
 }
 .secondary-page .page-scroll > .section-title:first-child { padding-top: var(--sp-3); }
@@ -2170,7 +2170,8 @@
 [data-testid="secondary-P10"] .theme-preview__bubble {
   max-width: 72%;
   padding: 10px 14px;
-  border-radius: 18px;
+  border-radius: var(--bubble-radius, 18px);
+  border: var(--bubble-border-width, 0px) solid var(--bubble-border-color, transparent);
   font-size: var(--fs-body);
   line-height: 1.6;
 }
@@ -2183,7 +2184,7 @@
 [data-testid="secondary-P10"] .theme-preview__bubble--mine {
   align-self: flex-end;
   background: var(--bubble-self);
-  color: var(--ink);
+  color: var(--bubble-self-text, var(--ink));
   border-top-right-radius: 6px;
 }
 [data-testid="secondary-P10"] .theme-preview__tabbar {
@@ -2514,7 +2515,7 @@
   flex: 1;
   display: flex;
   flex-direction: column;
-  padding: var(--sp-5) var(--page-x) calc(var(--sp-6) + env(safe-area-inset-bottom, 0px));
+  padding: var(--sp-5) var(--page-x) calc(var(--sp-6) + var(--safe-bottom));
   background: var(--bg);
 }
 .onboarding__body--steps {
@@ -2859,7 +2860,7 @@ img.avatar { display: block; }
 }
 .chat-page .chat-ctxbar { padding: 6px var(--page-x) 0; }
 .chat-page .chat-inputbar {
-  padding: 2px var(--sp-3) calc(6px + max(env(safe-area-inset-bottom, 0px), var(--bottom-padding, 0px)));
+  padding: 2px var(--sp-3) calc(6px + max(var(--safe-bottom), var(--bottom-padding, 0px)));
 }
 .chat-page .chat-pill {
   min-height: 56px;
@@ -3561,3 +3562,72 @@ img, video { max-width: 100%; }
 /* 集成轮：美化扩展点接线——头像形状/描边环/图标线宽（变量未设时回退原版） */
 .avatar { box-shadow: var(--avatar-ring, none); }
 .icon svg { stroke-width: var(--icon-stroke, 2); }
+
+/* —— 扫码取景 overlay（新建朋友扫一扫）—— */
+.scan-overlay {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: var(--sp-4);
+  padding: calc(var(--sp-5) + var(--safe-top)) var(--page-x) calc(var(--sp-5) + var(--safe-bottom));
+  background: rgba(10, 14, 18, 0.92);
+}
+.scan-overlay__video {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+}
+.scan-overlay__frame {
+  position: relative;
+  width: min(68vw, 300px);
+  aspect-ratio: 1;
+  border-radius: var(--r-md);
+  box-shadow: 0 0 0 999px rgba(10, 14, 18, 0.55);
+}
+.scan-overlay__corner {
+  position: absolute;
+  width: 28px;
+  height: 28px;
+  border: 3px solid #fff;
+}
+.scan-overlay__corner--tl { top: -2px; left: -2px; border-right: none; border-bottom: none; border-top-left-radius: var(--r-md); }
+.scan-overlay__corner--tr { top: -2px; right: -2px; border-left: none; border-bottom: none; border-top-right-radius: var(--r-md); }
+.scan-overlay__corner--bl { bottom: -2px; left: -2px; border-right: none; border-top: none; border-bottom-left-radius: var(--r-md); }
+.scan-overlay__corner--br { bottom: -2px; right: -2px; border-left: none; border-top: none; border-bottom-right-radius: var(--r-md); }
+.scan-overlay__line {
+  position: absolute;
+  left: 8%;
+  right: 8%;
+  top: 12%;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--accent);
+  animation: scan-line 2.2s var(--ease) infinite alternate;
+}
+@keyframes scan-line { from { top: 12%; } to { top: 86%; } }
+@media (prefers-reduced-motion: reduce) { .scan-overlay__line { animation: none; top: 50%; } }
+.scan-overlay__hint { position: relative; margin: 0; color: #fff; font-size: var(--fs-sub); }
+.scan-overlay__cancel { position: relative; min-width: 132px; }
+
+/* —— 插件页面容器 —— */
+.plugin-page__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--sp-3);
+  margin-bottom: var(--sp-3);
+}
+.plugin-page__meta { color: var(--ink-3); font-size: var(--fs-cap); }
+.plugin-page__body { margin-bottom: var(--sp-3); }
+.plugin-page__desc { margin: 0 0 var(--sp-3); color: var(--ink-2); line-height: 1.65; }
+
+/* 字母索引含 O/# 共 24 项：小屏收紧行高不溢出 */
+@media (max-height: 640px) {
+  .alpha-index__item { height: 16px; min-height: 16px; }
+}

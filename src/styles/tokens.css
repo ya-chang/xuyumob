@@ -44,13 +44,13 @@
   --tab-h: 56px; /* 底栏 */
   --top-h: 52px; /* 顶栏 */
 
-  /* 字号阶梯 17/15/13/11（390 基准，clamp 随宽缩放、封顶防大屏虚胖；
-     系统字号缩放由 WebView textZoom 叠加，不在此锁死） */
-  --fs-title: clamp(16px, 4.36vw, 18px);
-  --fs-body: clamp(14px, 3.85vw, 16px);
-  --fs-sub: clamp(12.5px, 3.33vw, 14px);
-  --fs-cap: clamp(10.5px, 2.82vw, 12px);
-  --fs-num: clamp(12.5px, 3.33vw, 14px);
+  /* 字号单一口径：阶梯基准（clamp 随宽）× --font-scale（应用字号，theme.ts 唯一写入）；
+     系统字号由 WebView textZoom 在其外叠加。--font-* 别名全部映射 --fs-*，不再第二轨。 */
+  --fs-title: calc(clamp(16px, 4.36vw, 18px) * var(--font-scale, 1));
+  --fs-body: calc(clamp(14px, 3.85vw, 16px) * var(--font-scale, 1));
+  --fs-sub: calc(clamp(12.5px, 3.33vw, 14px) * var(--font-scale, 1));
+  --fs-cap: calc(clamp(10.5px, 2.82vw, 12px) * var(--font-scale, 1));
+  --fs-num: calc(clamp(12.5px, 3.33vw, 14px) * var(--font-scale, 1));
 
   /* 圆角 8/12/16/24/999 */
   --r-sm: 8px;
@@ -135,6 +135,9 @@
   --radius-bubble-out: 18px;
   --bubble-radius: 18px;
   --bubble-radius-me: 18px;
+  --bubble-border-width: 0px;
+  --bubble-border-color: transparent;
+  --bubble-tail-size: 0px;
 
   /* 字号别名（映射到 17/15/13/11；--font-title 为展示字号 20） */
   --font-2xs: var(--fs-cap);
@@ -144,7 +147,7 @@
   --font-md: var(--fs-body);
   --font-lg: var(--fs-title);
   --font-xl: var(--fs-title);
-  --font-title: 20px;
+  --font-title: calc(20px * var(--font-scale, 1));
 
   /* 动效别名 */
   --dur: var(--dur-base);

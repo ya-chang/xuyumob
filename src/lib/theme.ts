@@ -9,7 +9,7 @@ export interface ThemeConfig {
   dark: "system" | "light" | "dark";
   accent: string; // 预设色板 hex
   smooth: number; // 0-100 圆滑程度（全局含导航栏/弹窗/输入栏）
-  fontScale: number; // 85-130 字号（%）：与系统字号叠加——在系统缩放之上按百分比缩放应用字体
+  fontScale: number; // 85-130 应用字号（%）：唯一倍率 --font-scale，tokens --fs-* 阶梯同源乘算；系统字号（textZoom）在其外叠加
   chatBg: string | null; // 全局聊天背景（压缩后 data URL）
   /** P11 主题包叠加变量（五段白名单，已在 Rust 侧校验）；空对象=未启用主题包 */
   cssVars?: Record<string, string>;
@@ -72,15 +72,6 @@ function hexToRgba(hex: string, alpha: number): string {
   const n = parseInt(m[1], 16);
   return `rgba(${(n >> 16) & 255}, ${(n >> 8) & 255}, ${n & 255}, ${alpha})`;
 }
-
-// 与 tokens.css 字号阶梯同源：11/13/15/17（--font-title 为展示字号 20）
-const BASE_FONTS: Record<string, number> = {
-  "--font-xs": 11,
-  "--font-sm": 13,
-  "--font-md": 15,
-  "--font-lg": 17,
-  "--font-title": 20,
-};
 
 /** M4 审计④：记录主题包实际写入过的变量，停用/更换时先 removeProperty 旧值，防叠加残留。 */
 let appliedPackVars: string[] = [];
@@ -175,15 +166,14 @@ export function applyTheme(cfg: ThemeConfig): void {
   root.style.setProperty("--radius-smooth", `${Math.round(16 * f)}px`);
   root.style.setProperty("--radius-tabbar", `${Math.round(Math.min(24, 14 * f))}px`);
 
-  // 字号：在系统字体缩放之上按百分比叠加（应用内相对缩放）。
-  // UI 重做轮 M6U-B：字号缩放口径统一——--font-scale 是唯一缩放倍率，
-  // tokens 变量与样式表裸 px 字号（calc(Npx * var(--font-scale))）同源缩放；
-  // 系统放大（WebView textZoom）在此之上再叠加，互不冲突。
+  // 字号单一口径：--font-scale 是唯一应用字号倍率，tokens.css 的 --fs-* 阶梯
+  // 与 --font-* 别名全部由它乘算；系统字号（WebView textZoom）在其外叠加。
+  // 旧版在此逐个写死 --font-xs/sm/md/lg/title 固定 px，与 --fs-* 双轨不一致，已移除并清残留。
   const s = Math.min(130, Math.max(85, cfg.fontScale)) / 100;
   root.style.setProperty("--font-scale", String(s));
-  for (const [k, base] of Object.entries(BASE_FONTS)) {
-    root.style.setProperty("--font-size-" + k.slice(2), `${Math.round(base * s)}px`);
-    root.style.setProperty(k, `${Math.round(base * s)}px`);
+  for (const k of ["--font-xs", "--font-sm", "--font-md", "--font-lg", "--font-title",
+    "--font-size-font-xs", "--font-size-font-sm", "--font-size-font-md", "--font-size-font-lg", "--font-size-font-title"]) {
+    root.style.removeProperty(k);
   }
 
   // 聊天背景（全局）：由 ChatPage 按 friends 覆盖优先级取用。

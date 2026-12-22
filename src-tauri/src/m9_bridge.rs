@@ -55,6 +55,29 @@ pub fn memory_anchor_clear(state: State<'_, AppState>, friend_id: String) -> Res
     Ok(cleared)
 }
 
+/// 重新生成摘要（本地抽取，零 Token）：整批替换旧摘要；
+/// 直写库后失效引擎缓存，防旧摘要被缓存会话保存复活。
+#[tauri::command]
+pub fn memory_regenerate_summary(
+    state: State<'_, AppState>,
+    friend_id: String,
+) -> Result<m9_ops::RegenerateSummaryResult, String> {
+    let result = with_db(&state, |conn| m9_ops::regenerate_summary(conn, &friend_id))?;
+    state.engine.memory.invalidate_session(&friend_id);
+    Ok(result)
+}
+
+/// 清空记忆三层 + 摘要 + raw（保留人设）；失效缓存防复活。
+#[tauri::command]
+pub fn memory_clear_layers(
+    state: State<'_, AppState>,
+    friend_id: String,
+) -> Result<m9_ops::ClearMemoryLayersResult, String> {
+    let result = with_db(&state, |conn| m9_ops::clear_memory_layers(conn, &friend_id))?;
+    state.engine.memory.invalidate_session(&friend_id);
+    Ok(result)
+}
+
 #[tauri::command]
 pub fn memory_entries(
     state: State<'_, AppState>,

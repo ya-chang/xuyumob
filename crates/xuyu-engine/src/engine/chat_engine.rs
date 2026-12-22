@@ -79,6 +79,9 @@ pub struct SendParams {
     pub summary_mode: String,
     /// M5 修复轮 P1-34：人味改写（错别字/删句/换 emoji）显式开关，默认 false=不改写正文。
     pub humanize: bool,
+    /// 注入记忆开关（per-friend settings memory.inject.<friendId>，默认开）：
+    /// 关时组装不注入记忆三层与滚动摘要，本轮注入量记 0；记忆记录本身不停。
+    pub memory_inject: bool,
     /// 朋友高级页的采样参数覆盖（P07），最后参与融合。
     pub sampling_overrides: Option<sampling::SamplingOverrides>,
 }
@@ -155,6 +158,10 @@ impl SendParams {
             max_tokens,
             summary_mode,
             humanize: false,
+            memory_inject: params
+                .get("memoryInject")
+                .and_then(Value::as_bool)
+                .unwrap_or(true),
             sampling_overrides,
         })
     }
@@ -461,7 +468,13 @@ impl ChatEngine {
         // 相关命中单条 120 字、摘要单条 100 字，命中条目永不裁）。
         // M5 修复轮 P1-10：记忆是「先记后取」，检索可能命中刚写入的本条消息，
         // 与消息本体注入形成同句双注入——去重（与本条正文完全相同的记忆不注入）。
-        let context = self.memory.get_context(&params.content);
+        // 注入记忆关：不取记忆上下文（连检索计数副作用一并跳过），
+        // 相关记忆与滚动摘要都不进 prompt，本轮注入量为真实 0。
+        let context = if params.memory_inject {
+            self.memory.get_context(&params.content)
+        } else {
+            Default::default()
+        };
         let relevant = Self::dedupe_relevant(&context.relevant_memories, params.content.trim());
         // 本轮真实注入量：实际进 prompt 的相关记忆（去重后）+ 摘要逐条估算，
         // 与 fit_budget 的 600 上限同口径；recent_messages 不经记忆块注入
@@ -959,6 +972,7 @@ mod tests {
             max_tokens: None,
             summary_mode: "local".to_string(),
         humanize: false,
+            memory_inject: true,
             sampling_overrides: None,
         }
     }
@@ -1017,6 +1031,24 @@ mod tests {
             .expect("组 prompt 后应记录本轮注入量");
         assert!(injected > 0, "有记忆注入时注入量应 >0，实际 {injected}");
         assert!(injected <= 600, "注入量不得突破 600 口径，实际 {injected}");
+    }
+
+    #[test]
+    fn memory_inject_off_skips_memory_layers_and_records_zero() {
+        let engine = engine();
+        engine.memory.set_character("f1");
+        engine.memory.add_message("user", "我们约定去海边看日出，还要带上相机和野餐垫");
+        let mut params = base_params();
+        params.content = "还记得去海边的约定吗".to_string();
+        params.memory_inject = false;
+        let prompt = engine.build_system_prompt(&params, "", "neutral");
+        assert!(!prompt.contains("相关记忆"), "关注入不得出现相关记忆段: {prompt}");
+        assert!(!prompt.contains("最近话题"), "关注入不得出现摘要段: {prompt}");
+        assert_eq!(engine.take_last_inject_tokens("f1"), Some(0), "关注入本轮注入量为 0");
+        // 开着时同一记忆应能注入（对照，防测试本身无命中假绿）
+        params.memory_inject = true;
+        let prompt = engine.build_system_prompt(&params, "", "neutral");
+        assert!(prompt.contains("相关记忆") || prompt.contains("最近话题"));
     }
 
     #[test]

@@ -1127,10 +1127,28 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
             </button>
           </div>
           <p className="hint-line">常被提及的记忆会强化、久未提及的逐步淡出；每 10 轮在本地做一次巩固整理（去重、合并、清理），全程不调用模型。</p>
-          {/* 后端暂无「重新生成摘要 / 清空三层」接口：如实标注，不做假按钮 */}
-          <button type="button" className="ghost-button memory-action" disabled data-testid="p06-memory-regen-summary">
+          <button
+            type="button"
+            className="ghost-button memory-action"
+            disabled={memBusy}
+            data-testid="p06-memory-regen-summary"
+            onClick={async () => {
+              setMemBusy(true);
+              try {
+                const r = await m9Api.memoryRegenerateSummary(friendId);
+                await refreshMemory();
+                setToast(r.summaryCount > 0
+                  ? `已用本地抽取重新生成 ${r.summaryCount} 条摘要（零 Token）`
+                  : "暂无可摘要的对话，旧摘要保留");
+              } catch (err) {
+                setToast(`重新生成摘要失败：${String(err)}`);
+              } finally {
+                setMemBusy(false);
+              }
+            }}
+          >
             重新生成摘要
-            <small className="menu-item__hint">后端暂无此接口，摘要随对话自动更新</small>
+            <small className="menu-item__hint">本地抽取最近对话重生成，零 Token，不联网</small>
           </button>
           {memClearConfirm ? (
             <div className="form-actions">
@@ -1145,10 +1163,10 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                 onClick={async () => {
                   setMemBusy(true);
                   try {
-                    const n = await m9Api.memoryAnchorClear(friendId);
+                    const r = await m9Api.memoryClearLayers(friendId);
                     setMemClearConfirm(false);
                     await refreshMemory();
-                    setToast(`已清空 ${n} 条核心锚点`);
+                    setToast(`已清空记忆 ${r.memoryCount} 条、摘要 ${r.summaryCount} 条（人设保留）`);
                   } catch {
                     setToast("清空没成功，再试一次");
                   } finally {
@@ -1156,7 +1174,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                   }
                 }}
               >
-                确认清空锚点
+                确认清空记忆
               </button>
             </div>
           ) : (
@@ -1164,11 +1182,11 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
               type="button"
               className="danger-button memory-action"
               data-testid="p06-memory-clear-anchors"
-              disabled={memBusy || (memStats?.anchorCount ?? 0) === 0}
+              disabled={memBusy || ((memStats?.anchorCount ?? 0) + (memStats?.activeCount ?? 0) + (memStats?.ephemeralCount ?? 0) + (memStats?.summaryCount ?? 0)) === 0}
               onClick={() => setMemClearConfirm(true)}
             >
-              清空核心锚点
-              <small className="menu-item__hint">活跃上下文与临时状态后端暂无清空接口，人设不受影响</small>
+              清空记忆三层
+              <small className="menu-item__hint">核心锚点、活跃上下文、临时状态与摘要一并清空，人设不受影响</small>
             </button>
           )}
           <div className="form-actions">
@@ -1191,8 +1209,8 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
             [
               ["profile", "资料与人设（网名/备注/分组/作息/人设）"],
               ["lorebook", "世界书"],
-              ["chat", "聊天记录（最近 1000 条）"],
-              ["moments", "她的动态（最近 200 条）"],
+              ["chat", "聊天记录（全部）"],
+              ["moments", "她的动态（全部）"],
               ["stats", "长期记忆（给她的记忆条目）"],
             ] as const
           ).map(([key, label]) => (

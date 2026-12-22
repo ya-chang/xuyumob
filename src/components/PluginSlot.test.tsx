@@ -67,7 +67,7 @@ function plugin(over: Record<string, unknown> = {}) {
 
 describe("PluginSlot 定版接线", () => {
   beforeEach(() => {
-    localStorage.clear();
+    localStorage.clear(); localStorage.setItem("xuyu.app.language", "zh-CN");
     pluginApiMock.list.mockResolvedValue([]);
   });
   afterEach(() => {

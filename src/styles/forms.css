@@ -371,12 +371,14 @@ button.switch-row--link {
 }
 .sheet {
   width: 100%;
+  max-width: min(560px, 100vw);
+  margin-inline: auto;
   max-height: 62vh;
   overflow-y: auto;
   /* web-design-guidelines：modals/drawers/sheets 内滚动不外链 */
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
-  padding: var(--space-4) var(--space-4) calc(var(--space-4) + env(safe-area-inset-bottom, 0px));
+  padding: var(--space-4) var(--space-4) calc(var(--space-4) + var(--safe-bottom));
   border-radius: var(--radius-lg) var(--radius-lg) 0 0;
   background: var(--color-bg-elevated);
 }
@@ -467,6 +469,9 @@ button.switch-row--link {
 .segmented__item {
   flex: 1 1 0;
   min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   min-height: var(--touch-min);
   border: 1px solid transparent;
   border-radius: var(--radius-sm);
@@ -682,7 +687,7 @@ button.switch-row--link {
 .saving-tip {
   position: fixed;
   left: 50%;
-  bottom: calc(var(--space-6) + env(safe-area-inset-bottom, 0px));
+  bottom: calc(var(--space-6) + var(--safe-bottom));
   transform: translateX(-50%);
   z-index: 50;
   padding: var(--space-2) var(--space-4);
@@ -983,7 +988,7 @@ button.switch-row--link {
 .segmented--sub { background: var(--surface-2); }
 .segmented--scroll { overflow-x: auto; scrollbar-width: none; }
 .segmented--scroll::-webkit-scrollbar { display: none; }
-.segmented--scroll .segmented__item { flex: 1 0 auto; padding: 0 16px; }
+.segmented--scroll .segmented__item { flex: 1 0 auto; max-width: 45%; padding: 0 16px; }
 
 /* ---- 字段（Demo .field：label13、input48 圆角12 surface-2、focus 白底 accent 边） ---- */
 .field,
@@ -1431,7 +1436,8 @@ input[type="range"].field__input {
   display: flex;
   flex-direction: column;
   width: 100%;
-  max-width: none;
+  max-width: min(560px, 100vw);
+  margin-inline: auto;
   max-height: 86dvh;
   padding: 0;
   overflow: hidden;
@@ -1466,7 +1472,7 @@ input[type="range"].field__input {
   overscroll-behavior: contain;
   -webkit-overflow-scrolling: touch;
   scrollbar-width: none;
-  padding: 0 var(--page-x) calc(var(--sp-4) + env(safe-area-inset-bottom, 0px));
+  padding: 0 var(--page-x) calc(var(--sp-4) + var(--safe-bottom));
   font-size: var(--fs-body);
   color: var(--ink);
 }
@@ -1544,7 +1550,7 @@ input[type="range"].field__input {
 .saving-tip {
   position: fixed;
   left: 50%;
-  bottom: calc(var(--tab-h) + 16px + env(safe-area-inset-bottom, 0px));
+  bottom: calc(var(--tab-h) + 16px + var(--safe-bottom));
   transform: translateX(-50%);
   z-index: 60;
   width: max-content;

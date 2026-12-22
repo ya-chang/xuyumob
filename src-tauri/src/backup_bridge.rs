@@ -186,54 +186,21 @@ pub fn backup_auto_run(
     .map_err(|e| e.to_string())
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-pub struct SnapshotItem {
-    pub name: String,
-    pub at_ms: i64,
-    pub size_bytes: u64,
-}
+pub use xuyu_engine::backup::SnapshotInfo as SnapshotItem;
 
-/// 快照列表（导入前自动快照 + 手动快照），供回滚选择。
+/// 快照列表：手动/自动快照与导入前自动快照统一目录全列出
+/// （旧 backups/auto 文件由引擎迁移进来），供回滚选择。
 #[tauri::command]
 pub fn backup_snapshot_list(state: State<'_, AppState>) -> Result<Vec<SnapshotItem>, String> {
-    let dir = state.data_dir.join("snapshots");
-    let mut out = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(&dir) {
-        for entry in rd.filter_map(|e| e.ok()) {
-            let p = entry.path();
-            if p.extension().map(|x| x == "zip").unwrap_or(false) {
-                let name = p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                let at: i64 = name
-                    .trim_start_matches("snapshot-")
-                    .trim_end_matches(".xuyu-backup.zip")
-                    .parse()
-                    .unwrap_or(0);
-                let size = entry.metadata().map(|m| m.len()).unwrap_or(0);
-                out.push(SnapshotItem {
-                    name,
-                    at_ms: at,
-                    size_bytes: size,
-                });
-            }
-        }
-    }
-    out.sort_by(|a, b| b.at_ms.cmp(&a.at_ms));
-    Ok(out)
+    Ok(backup::list_snapshots(&state.data_dir))
 }
 
 /// 回滚到指定快照（覆盖式导入快照包；快照名白名单校验防路径穿越）。
 #[tauri::command]
 pub fn backup_rollback(state: State<'_, AppState>, snapshot_name: String) -> Result<ImportReport, String> {
-    if snapshot_name.contains("..")
-        || snapshot_name.contains('/')
-        || snapshot_name.contains('\\')
-        || !snapshot_name.starts_with("snapshot-")
-        || !snapshot_name.ends_with(".xuyu-backup.zip")
-    {
-        return Err("快照名非法".to_string());
-    }
-    let path = state.data_dir.join("snapshots").join(&snapshot_name);
+    // 统一目录优先、旧目录兜底；名白名单（snapshot-/auto- 前缀）防路径穿越。
+    let path = backup::resolve_snapshot_path(&state.data_dir, &snapshot_name)
+        .ok_or_else(|| "快照名非法或快照不存在".to_string())?;
     let bytes = std::fs::read(&path).map_err(|e| format!("快照读取失败: {e}"))?;
     let db = crate::state::lock_recover(&state.db);
     let report = backup::import_backup(

@@ -638,12 +638,17 @@ pub fn memory_stats(conn: &Connection, friend_id: &str) -> Result<MemoryLayerSta
         params![friend_id],
         |r| r.get(0),
     )?;
-    let last_inject_tokens: i64 = crate::db::ops::get_setting(
-        conn,
-        &format!("memory.last_inject_tokens.{friend_id}"),
-    )?
-    .and_then(|v| v.parse().ok())
-    .unwrap_or(0);
+    // 注入记忆关时本轮注入量恒 0（不显示关闭前的旧落库值）。
+    let last_inject_tokens: i64 = if memory_inject_enabled(conn, friend_id)? {
+        crate::db::ops::get_setting(
+            conn,
+            &format!("memory.last_inject_tokens.{friend_id}"),
+        )?
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(0)
+    } else {
+        0
+    };
     Ok(MemoryLayerStats {
         anchor_count: count_layer(0)?,
         active_count: count_layer(1)?,
@@ -734,6 +739,127 @@ pub fn record_inject_tokens(conn: &Connection, friend_id: &str, tokens: i64) -> 
         &tokens.to_string(),
         now_ms(),
     )
+}
+
+/// 注入记忆开关（per-friend，settings key `memory.inject.<friendId>`，默认开）。
+/// 只有显式存 "0"/"false" 才关；未设置/其他值一律开（旧数据无此键行为不变）。
+pub fn memory_inject_enabled(conn: &Connection, friend_id: &str) -> Result<bool> {
+    let v = crate::db::ops::get_setting(conn, &format!("memory.inject.{friend_id}"))?;
+    Ok(!matches!(v.as_deref().map(str::trim), Some("0") | Some("false")))
+}
+
+/// 重新生成摘要结果（本地抽取，零 Token）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct RegenerateSummaryResult {
+    /// 本次新生成的摘要条数（0 = 无可摘要对话，旧摘要保留不动）
+    pub summary_count: usize,
+    /// 参与抽取的消息条数
+    pub message_count: usize,
+}
+
+/// 本地抽取重生成该朋友摘要：取最近 400 条未删消息（user/assistant），
+/// 按 50 条一段用引擎 local_summary 抽取，整批替换旧摘要（软删旧行）。
+/// 零 Token、不联网；无可抽取内容时不清空旧摘要。
+pub fn regenerate_summary(conn: &Connection, friend_id: &str) -> Result<RegenerateSummaryResult> {
+    let conversation_id: Option<String> = conn
+        .query_row(
+            "SELECT id FROM conversations WHERE friend_id = ?1 ORDER BY updated_at DESC LIMIT 1",
+            params![friend_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(conversation_id) = conversation_id else {
+        return Ok(RegenerateSummaryResult::default());
+    };
+    let mut stmt = conn.prepare(
+        "SELECT role, content FROM messages
+         WHERE friend_id = ?1 AND deleted_at IS NULL AND role IN ('user','assistant')
+           AND (role = 'user' OR status = 'done')
+         ORDER BY created_at DESC, rowid DESC LIMIT 400",
+    )?;
+    let mut rows: Vec<(String, String)> = stmt
+        .query_map(params![friend_id], |r| Ok((r.get(0)?, r.get(1)?)))?
+        .collect::<std::result::Result<Vec<_>, _>>()?;
+    rows.reverse();
+    // 表情/图片 data URL 不进抽取（base64 整串无语义且污染摘要）。
+    let texts: Vec<String> = rows
+        .into_iter()
+        .map(|(_, c)| crate::engine::chat_engine::sanitize_prompt_text(&c))
+        .filter(|c| !c.trim().is_empty() && c.trim() != "[表情/图片]")
+        .collect();
+    let message_count = texts.len();
+    let mut summaries: Vec<String> = Vec::new();
+    for chunk in texts.chunks(50) {
+        let s = crate::engine::memory::local_summary(chunk);
+        if !s.trim().is_empty() {
+            summaries.push(s);
+        }
+    }
+    if summaries.is_empty() {
+        return Ok(RegenerateSummaryResult { summary_count: 0, message_count });
+    }
+    let now = now_ms();
+    conn.execute(
+        "UPDATE summaries SET deleted_at = ?2, updated_at = ?2
+         WHERE friend_id = ?1 AND deleted_at IS NULL",
+        params![friend_id, now],
+    )?;
+    for (i, content) in summaries.iter().enumerate() {
+        conn.execute(
+            "INSERT INTO summaries (id, friend_id, conversation_id, content, method,
+                                    range_start_turn, range_end_turn, token_count,
+                                    created_at, updated_at, seq, src_ids, weight,
+                                    use_count, layer, last_turn, last_used, importance, state)
+             VALUES (?1, ?2, ?3, ?4, 'local', ?5, ?6, NULL, ?7, ?7, ?8, '[]', 1.0,
+                     0, 1, 0, ?7, 0.5, 'done')",
+            params![
+                uuid_v4(),
+                friend_id,
+                conversation_id,
+                content,
+                (i * 50) as i64,
+                ((i + 1) * 50).min(message_count) as i64,
+                now,
+                i as i64,
+            ],
+        )?;
+    }
+    Ok(RegenerateSummaryResult { summary_count: summaries.len(), message_count })
+}
+
+/// 清空记忆结果（各表实际清掉的条数）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct ClearMemoryLayersResult {
+    /// 三层条目（memories layer 0/1/2 合计，软删）
+    pub memory_count: usize,
+    /// 滚动摘要（summaries，软删；不清则清空后仍会注入摘要）
+    pub summary_count: usize,
+    /// raw 环形缓冲行（memory_raw，物理删）
+    pub raw_count: usize,
+}
+
+/// 清空该朋友记忆三层 + 摘要 + raw，保留人设（friends 行不动）。
+/// 本轮注入量同步归零，避免用量条继续显示旧值。
+pub fn clear_memory_layers(conn: &Connection, friend_id: &str) -> Result<ClearMemoryLayersResult> {
+    let now = now_ms();
+    let memory_count = conn.execute(
+        "UPDATE memories SET deleted_at = ?2, updated_at = ?2
+         WHERE friend_id = ?1 AND deleted_at IS NULL",
+        params![friend_id, now],
+    )?;
+    let summary_count = conn.execute(
+        "UPDATE summaries SET deleted_at = ?2, updated_at = ?2
+         WHERE friend_id = ?1 AND deleted_at IS NULL",
+        params![friend_id, now],
+    )?;
+    let raw_count = conn.execute(
+        "DELETE FROM memory_raw WHERE friend_id = ?1",
+        params![friend_id],
+    )?;
+    record_inject_tokens(conn, friend_id, 0)?;
+    Ok(ClearMemoryLayersResult { memory_count, summary_count, raw_count })
 }
 
 // ---------------------------------------------------------------------------
@@ -980,5 +1106,75 @@ mod tests {
         // 1500 预算 → 未到 80%
         crate::db::ops::set_setting(&conn, "token.budget.monthly_budget", "1500", now_ms()).unwrap();
         assert!(!token_budget_status(&conn, 0).unwrap().warn_80);
+    }
+
+    #[test]
+    fn memory_inject_switch_defaults_on_and_regen_clear_layers() {
+        let (_d, conn) = test_db();
+        seed_friend(&conn, "f1", "小雨", None);
+        let now = now_ms();
+        conn.execute(
+            "INSERT INTO conversations (id, friend_id, created_at, updated_at) VALUES ('c1','f1',?1,?1)",
+            params![now],
+        ).unwrap();
+        // 默认开；显式 0 关；1 再开
+        assert!(memory_inject_enabled(&conn, "f1").unwrap());
+        crate::db::ops::set_setting(&conn, "memory.inject.f1", "0", now).unwrap();
+        assert!(!memory_inject_enabled(&conn, "f1").unwrap());
+        record_inject_tokens(&conn, "f1", 420).unwrap();
+        crate::db::ops::set_setting(&conn, "memory.inject.f1", "0", now).unwrap();
+        assert_eq!(memory_stats(&conn, "f1").unwrap().last_inject_tokens, 0, "关注入统计归零");
+        crate::db::ops::set_setting(&conn, "memory.inject.f1", "1", now).unwrap();
+        assert!(memory_inject_enabled(&conn, "f1").unwrap());
+        assert_eq!(memory_stats(&conn, "f1").unwrap().last_inject_tokens, 420);
+
+        for (i, (role, text)) in [
+            ("user", "我们约定周末去海边看日出，还要带上相机。"),
+            ("assistant", "好呀，海边日出之后我们去吃海鲜面。"),
+            ("user", "我最近在学游泳，下周想去游泳馆练习。"),
+        ].iter().enumerate() {
+            conn.execute(
+                "INSERT INTO messages (id, friend_id, conversation_id, role, content, status, created_at, updated_at)
+                 VALUES (?1,'f1','c1',?2,?3,'done',?4,?4)",
+                params![format!("m{i}"), role, text, now + i as i64],
+            ).unwrap();
+        }
+        // 旧摘要应被整批替换
+        conn.execute(
+            "INSERT INTO summaries (id, friend_id, conversation_id, content, created_at, updated_at)
+             VALUES ('s-old','f1','c1','旧摘要',?1,?1)", params![now],
+        ).unwrap();
+        let r = regenerate_summary(&conn, "f1").unwrap();
+        assert_eq!(r.message_count, 3);
+        assert_eq!(r.summary_count, 1);
+        let stats = memory_stats(&conn, "f1").unwrap();
+        assert_eq!(stats.summary_count, 1, "旧摘要软删后只剩新摘要");
+        let content: String = conn.query_row(
+            "SELECT content FROM summaries WHERE friend_id='f1' AND deleted_at IS NULL",
+            [], |row| row.get(0)).unwrap();
+        assert!(content.contains("海边") || content.contains("游泳"), "本地抽取应含对话主题: {content}");
+
+        // 三层 + raw + 摘要全清，人设（friends 行）保留，注入量归零
+        add_anchor(&conn, "f1", "喜欢海边").unwrap();
+        conn.execute(
+            "INSERT INTO memories (id, friend_id, layer, content, created_at, updated_at)
+             VALUES ('mem1','f1',1,'活跃条目',?1,?1), ('mem2','f1',2,'临时条目',?1,?1)",
+            params![now],
+        ).unwrap();
+        conn.execute(
+            "INSERT INTO memory_raw (friend_id, raw_json, updated_at) VALUES ('f1','[]',?1)",
+            params![now],
+        ).unwrap();
+        record_inject_tokens(&conn, "f1", 420).unwrap();
+        let cleared = clear_memory_layers(&conn, "f1").unwrap();
+        assert_eq!(cleared.memory_count, 3);
+        assert_eq!(cleared.summary_count, 1);
+        assert_eq!(cleared.raw_count, 1);
+        let stats = memory_stats(&conn, "f1").unwrap();
+        assert_eq!((stats.anchor_count, stats.active_count, stats.ephemeral_count, stats.summary_count), (0, 0, 0, 0));
+        assert_eq!(stats.last_inject_tokens, 0);
+        let friend_left: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM friends WHERE id='f1' AND deleted_at IS NULL", [], |row| row.get(0)).unwrap();
+        assert_eq!(friend_left, 1, "人设/朋友行不得被清");
     }
 }

@@ -1,13 +1,23 @@
+import { FoldSection } from "../components/FoldSection";
 import { Sheet } from "../components/Sheet";
 import { useToast } from "../hooks/useToast";
-// P14 设置（M3，R1A–R7A 全 A）：分组列表 / 聊天细节 / 通知 / 语音 / 应用锁 / 语言 / 危险区。
-// 开关与 P05 聊天页同源（settings 表），即时生效；打开页面零 Token。
-// UI 重做轮 M6U-B：分组折叠（FoldSection）+ 设置写失败回滚 + 开发文案清零。
-import { useEffect, useState } from "react";
+// P14 设置：分组折叠（通用/聊天/通知与声音/朗读/隐私/语言/危险区）一屏浏览，
+// 默认展开第一组，展开态记住（localStorage）；折叠只收起呈现，设置值都在本页状态里不丢。
+// 开关与聊天页同源（settings 表），即时生效；打开页面零 Token。
+// 核心文案走 i18n 字典（中英），语言切换广播即时生效；提示音/振动/朗读试听与聊天页共用 notify 口径。
+import { useEffect, useState, type ReactNode } from "react";
 import type { ReactElement } from "react";
 import { Icon, type IconName } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
-import { SETTING_KEYS, api, appApi, playNotifySound } from "../lib/api";
+import { SETTING_KEYS, api, appApi } from "../lib/api";
+import { broadcastLanguage, useLang, type I18nKey } from "../lib/i18n";
+import {
+  normalizeSoundChoice,
+  normalizeTtsVoice,
+  playChoiceSound,
+  speakWithVoice,
+  vibrateIfEnabled,
+} from "../lib/notify";
 import { goBack, navigate, type TabKey } from "../lib/router";
 import { PluginSlot } from "../components/PluginSlot";
 
@@ -24,7 +34,92 @@ async function loadSetting(key: string, def: string): Promise<string> {
   }
 }
 
+// ---------------------------------------------------------------------------
+// 缓存口径：只算真能清掉的——Cache Storage 全部条目 + 临时本地键 + sessionStorage。
+// 不用 storage.estimate 总占用冒充缓存（那含聊天数据库等清不掉、也不该清的数据）。
+// ---------------------------------------------------------------------------
+const TEMP_LOCAL_KEYS = ["xuyu.plugins.registryCache"] as const;
+
+function storageBytes(store: Storage, keys: readonly string[] | null): number {
+  let n = 0;
+  try {
+    const list = keys ?? Array.from({ length: store.length }, (_, i) => store.key(i) ?? "");
+    for (const k of list) {
+      const v = store.getItem(k);
+      if (v != null) n += (k.length + v.length) * 2; // UTF-16 估算
+    }
+  } catch {
+    /* 存储不可用按 0 */
+  }
+  return n;
+}
+
+async function measureClearableCache(): Promise<number> {
+  let n = storageBytes(localStorage, TEMP_LOCAL_KEYS) + storageBytes(sessionStorage, null);
+  try {
+    if ("caches" in window) {
+      for (const name of await caches.keys()) {
+        const cache = await caches.open(name);
+        for (const req of await cache.keys()) {
+          const res = await cache.match(req);
+          if (!res) continue;
+          try {
+            n += (await res.clone().blob()).size;
+          } catch {
+            n += Number(res.headers.get("content-length")) || 0;
+          }
+        }
+      }
+    }
+  } catch {
+    /* Cache Storage 不可用时只报本地临时键 */
+  }
+  return n;
+}
+
+async function clearClearableCache(): Promise<void> {
+  if ("caches" in window) {
+    const ks = await caches.keys();
+    await Promise.all(ks.map((k) => caches.delete(k)));
+  }
+  try {
+    sessionStorage.clear();
+  } catch {
+    /* ignore */
+  }
+  for (const k of TEMP_LOCAL_KEYS) {
+    try {
+      localStorage.removeItem(k);
+    } catch {
+      /* ignore */
+    }
+  }
+}
+
+function fmtSize(bytes: number): string {
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1).replace(/\.0$/, "")} KB`;
+  return `${(bytes / 1024 / 1024).toFixed(1)} MB`;
+}
+
+// ---------------------------------------------------------------------------
+// 折叠展开态记忆：FoldSection 只收 defaultOpen，展开/收起在此镜像记录，
+// 下次进设置页按上次的展开态打开；无记录时默认只展开第一组（一屏浏览）。
+// ---------------------------------------------------------------------------
+const FOLDS_KEY = "xuyu.settings.folds";
+
+function loadFolds(): Record<string, boolean> {
+  try {
+    const raw = JSON.parse(localStorage.getItem(FOLDS_KEY) ?? "null") as unknown;
+    if (raw && typeof raw === "object") return raw as Record<string, boolean>;
+  } catch {
+    /* 损坏按无记录 */
+  }
+  return {};
+}
+
 export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElement {
+  const { lang, t } = useLang();
   const [values, setValues] = useState<Record<string, string>>({});
   const [confirmWipe, setConfirmWipe] = useState(false);
   const [wipeAck, setWipeAck] = useState(false);
@@ -32,14 +127,10 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
   const [notifyGranted, setNotifyGranted] = useState<boolean | null>(null);
   const [wiping, setWiping] = useState(false);
   const [cacheBytes, setCacheBytes] = useState<number | null>(null);
+  const [folds, setFolds] = useState<Record<string, boolean>>(loadFolds);
+
   const measureCache = async () => {
-    try {
-      const est = await navigator.storage?.estimate?.();
-      if (est?.usage != null) { setCacheBytes(est.usage); return; }
-    } catch { /* 回退本地估算 */ }
-    let n = 0;
-    try { for (let i = 0; i < localStorage.length; i++) { const k = localStorage.key(i) ?? ""; n += k.length + (localStorage.getItem(k)?.length ?? 0); } } catch { /* ignore */ }
-    setCacheBytes(n * 2);
+    setCacheBytes(await measureClearableCache());
   };
 
   useEffect(() => {
@@ -47,37 +138,51 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
       const keys = [...Object.values(SETTING_KEYS), "notify.sound_choice", "notify.vibrate", "tts.voice", "app.language"];
       const entries = await Promise.all(keys.map(async (k) => [k, await loadSetting(k, "")] as const));
       setValues(Object.fromEntries(entries));
-      // M4 审计① P1：通知权限真实状态（Android 13+ 运行时权限）
+      // 通知权限真实状态（Android 13+ 运行时权限）
       appApi.notifyGranted().then((r) => setNotifyGranted(r.granted)).catch(() => setNotifyGranted(null));
       void measureCache();
     })();
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, []);
 
-  /** 设置写入：乐观更新 + 失败回滚（UI 重做轮 M6U-B：设置竞态回滚——写失败还原旧值并提示）。 */
-  const set = (key: string, value: string) => {
+  /** 设置写入：乐观更新 + 失败回滚（写失败还原旧值并提示）；返回是否落库成功。 */
+  const set = (key: string, value: string): Promise<boolean> => {
     const prev = values[key] ?? "";
     setValues((v) => ({ ...v, [key]: value }));
-    void api.settingSet(key, value).catch(() => {
-      setValues((v) => ({ ...v, [key]: prev }));
-      setToast("保存失败，已还原上一个值");
+    return api
+      .settingSet(key, value)
+      .then(() => true)
+      .catch(() => {
+        setValues((v) => ({ ...v, [key]: prev }));
+        setToast(t("settings.saveFailed"));
+        return false;
+      });
+  };
+
+  /** 语言切换：先广播即时换文案，落库失败则广播回旧语言（与值回滚同口径）。 */
+  const setLanguage = (value: string) => {
+    const prev = values["app.language"] || "system";
+    broadcastLanguage(value);
+    void set("app.language", value).then((ok) => {
+      if (!ok) broadcastLanguage(prev);
     });
   };
 
-  /** M4 审计① P1：锁配置写 settings 后镜像到 Kotlin 侧（冷启动/切后台真锁消费）。
-   *  M5 修复轮 P1-28：关闭应用锁先走生物验证（后端 60s 鉴权窗校验，防未鉴权关锁绕过）。 */
+  /** 锁配置写 settings 后镜像到 Kotlin 侧（冷启动/切后台真锁消费）。
+   *  关闭应用锁先走生物验证（后端鉴权窗校验，防未鉴权关锁绕过）。 */
   const setLock = (key: string, value: string) => {
     const enabled = key === SETTING_KEYS.lockEnabled ? value === "1" : fmtToggle(values[SETTING_KEYS.lockEnabled] ?? null, false);
     const timing = key === SETTING_KEYS.lockTiming ? value : values[SETTING_KEYS.lockTiming] || "cold";
     const apply = () => {
-      set(key, value);
+      void set(key, value);
       void appApi
         .lockSetConfig(enabled, timing === "background" ? "background" : "cold")
         .catch((e) => setToast(String(e)));
     };
     if (key === SETTING_KEYS.lockEnabled && !enabled) {
       void appApi
-        .lockAuth("关闭应用锁需验证身份")
-        .then((r) => (r.ok ? apply() : setToast("验证未完成，应用锁保持开启")))
+        .lockAuth(t("lock.disableAuth"))
+        .then((r) => (r.ok ? apply() : setToast(t("lock.disableCancelled"))))
         .catch((e) => setToast(String(e)));
     } else {
       apply();
@@ -86,327 +191,379 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
 
   const toggle = (key: string, def: boolean) => fmtToggle(values[key] ?? null, def);
 
+  /** 分组折叠：标题行可点、箭头旋转（FoldSection 样式），展开态镜像记忆。 */
+  const fold = (id: string, titleKey: I18nKey, defaultOpen: boolean, children: ReactNode) => (
+    <div
+      key={id}
+      onClickCapture={(e) => {
+        const header = (e.target as HTMLElement).closest(".fold-header");
+        if (!header || header.closest("section")?.dataset.testid !== id) return;
+        setFolds((prev) => {
+          const next = { ...prev, [id]: !(prev[id] ?? defaultOpen) };
+          try {
+            localStorage.setItem(FOLDS_KEY, JSON.stringify(next));
+          } catch {
+            /* 记忆写失败只影响下次默认展开 */
+          }
+          return next;
+        });
+      }}
+    >
+      <FoldSection title={t(titleKey)} testId={id} defaultOpen={folds[id] ?? defaultOpen}>
+        {children}
+      </FoldSection>
+    </div>
+  );
+
+  const soundChoice = normalizeSoundChoice(values["notify.sound_choice"]);
+  const ttsVoice = normalizeTtsVoice(values["tts.voice"]);
+
   return (
     <section className="secondary-page" data-testid="secondary-P14" data-page-id="P14">
-      <PageHeader title="设置" onBack={() => goBack(parentTab ?? "me")} testId="secondary-header-P14" />
+      <PageHeader title={t("settings.title")} onBack={() => goBack(parentTab ?? "me")} testId="secondary-header-P14" />
       <div className="page-scroll" data-testid="secondary-scroll-P14">
-        {/* 入口行：与 P10/P12/P13 同源跳转，不重复实现 */}
-        <h3 className="section-title">通用</h3>
-        <div className="entry-list">
-          {[
-            ["/appearance", "palette", "主题外观", "深色 / 强调色 / 圆滑 / 字号 / 聊天背景"],
-            ["/model-service", "server", "模型服务", "服务商、模型与 Token 预算"],
-            ["/backup", "database", "数据备份", "导出与恢复"],
-            ["/plugins", "puzzle", "插件中心", "安装、启用与权限管理"],
-            ["/about", "info", "关于与检查更新", "版本、隐私与手动更新"],
-          ].map(([path, icon, title, meta]) => (
-            <button key={path} type="button" className="provider-row" onClick={() => navigate(path)}>
-              <Icon name={icon as IconName} size={20} />
-              <span className="provider-row__text">
-                <span className="provider-row__name">{title}</span>
-                <span className="provider-row__meta">{meta}</span>
-              </span>
-              <Icon name="chevron-right" size={18} className="entry-row__chevron" />
-            </button>
-          ))}
-        </div>
-
-        {/* 插件宿主：设置页插件槽（仅启用插件时呈现） */}
-        <PluginSlot id="settings.plugins" />
-
-        <h3 className="section-title" data-testid="p14-fold-chat">{"聊天"}</h3>
-        <div className="detail-actions detail-actions--switches">
-          <label className="switch-row" data-testid="p14-show-thinking">
-            <span>显示模型思考<small>默认关；模型内部推理，非朋友发言，开启后折叠一行</small></span>
-            <input
-              type="checkbox"
-              checked={toggle(SETTING_KEYS.showThinking, false)}
-              onChange={(e) => set(SETTING_KEYS.showThinking, e.target.checked ? "1" : "0")}
-            />
-          </label>
-          <label className="switch-row" data-testid="p14-show-usage">
-            <span>气泡下 Token 显示<small>每轮入 / 出 / 合计；默认关，服务商未返回时不显示</small></span>
-            <input
-              type="checkbox"
-              checked={toggle(SETTING_KEYS.showTokenUsage, false)}
-              onChange={(e) => set(SETTING_KEYS.showTokenUsage, e.target.checked ? "1" : "0")}
-            />
-          </label>
-          <label className="switch-row" data-testid="p14-enter-send">
-            <span>回车发送<small>关闭则回车换行</small></span>
-            <input
-              type="checkbox"
-              checked={toggle(SETTING_KEYS.enterSend, true)}
-              onChange={(e) => set(SETTING_KEYS.enterSend, e.target.checked ? "1" : "0")}
-            />
-          </label>
-          <label className="switch-row" data-testid="p14-humanizer">
-            <span>人味改写<small>默认关闭；开启后对回复做口语化改写</small></span>
-            <input
-              type="checkbox"
-              checked={toggle(SETTING_KEYS.humanizer, false)}
-              onChange={(e) => set(SETTING_KEYS.humanizer, e.target.checked ? "1" : "0")}
-            />
-          </label>
-        </div>
-        <div className="form-field">
-          <span className="form-label">分条回复节奏（打字节奏）</span>
-          <div className="segmented" data-testid="p14-split-pace">
-            {(
-              [
-                ["fast", "快"],
-                ["normal", "中"],
-                ["slow", "慢"],
-              ] as const
-            ).map(([v, label]) => (
-              <button
-                key={v}
-                type="button"
-                className={`segmented__item ${(values[SETTING_KEYS.splitPace] || "normal") === v ? "is-active" : ""}`}
-                aria-pressed={(values[SETTING_KEYS.splitPace] || "normal") === v}
-                onClick={() => set(SETTING_KEYS.splitPace, v)}
-              >
-                {label}
-              </button>
-            ))}
-          </div>
-        </div>
-
-
-        <div className="form-field">
-          <span className="form-label">摘要方式<small>本地抽取零 Token；模型摘要更连贯但消耗用量。切换只影响之后生成的摘要，聊天引擎真实消费此设置。</small></span>
-          <div className="segmented" data-testid="p14-summary-mode">
-            {([["local", "本地抽取"], ["llm", "模型摘要"]] as const).map(([v, label]) => (
-              <button key={v} type="button" className={`segmented__item ${(values[SETTING_KEYS.summaryMode] || "local") === v ? "is-active" : ""}`}
-                aria-pressed={(values[SETTING_KEYS.summaryMode] || "local") === v}
-                onClick={() => set(SETTING_KEYS.summaryMode, v)}>{label}</button>
-            ))}
-          </div>
-        </div>
-
-        <h3 className="section-title" data-testid="p14-fold-notify">{"通知与声音"}</h3>
-        <div className="detail-actions detail-actions--switches">
-          <label className="switch-row" data-testid="p14-notify">
-            <span>新消息提示<small>App 内播放提示音；系统通知栏推送受系统权限约束</small></span>
-            <input
-              type="checkbox"
-              checked={toggle(SETTING_KEYS.notifyEnabled, true)}
-              onChange={(e) => {
-                set(SETTING_KEYS.notifyEnabled, e.target.checked ? "1" : "0");
-                if (e.target.checked) {
-                  void appApi.notifyRequest().then((r) => setNotifyGranted(r.granted)).catch(() => undefined);
-                }
-              }}
-            />
-          </label>
-          <div className="form-field">
-            <span className="form-label">通知提示音<small>选择存入 settings（notify.sound_choice）；「无声」同步关闭 App 内提示音。试听按所选音色合成；新消息实际播放仍为默认提示音文件，系统通知音由系统渠道决定。</small></span>
-            <div className="segmented" data-testid="p14-notify-sound">
-              {([["dingdong", "叮咚"], ["muyu", "木鱼"], ["fengling", "风铃"], ["silent", "无声（仅振动）"]] as const).map(([v, label]) => (
-                <button key={v} type="button" className={`segmented__item ${(values["notify.sound_choice"] || "dingdong") === v ? "is-active" : ""}`}
-                  aria-pressed={(values["notify.sound_choice"] || "dingdong") === v}
-                  onClick={() => { set("notify.sound_choice", v); set(SETTING_KEYS.notifySound, v === "silent" ? "0" : "1"); }}>{label}</button>
+        {fold(
+          "p14-fold-general",
+          "group.general",
+          true,
+          <>
+            {/* 入口行：与外观/模型/备份/插件/关于页同源跳转，不重复实现 */}
+            <div className="entry-list">
+              {(
+                [
+                  ["/appearance", "palette", "entry.appearance", "entry.appearanceMeta"],
+                  ["/model-service", "server", "entry.model", "entry.modelMeta"],
+                  ["/backup", "database", "entry.backup", "entry.backupMeta"],
+                  ["/plugins", "puzzle", "entry.plugins", "entry.pluginsMeta"],
+                  ["/about", "info", "entry.about", "entry.aboutMeta"],
+                ] as const
+              ).map(([path, icon, titleKey, metaKey]) => (
+                <button key={path} type="button" className="provider-row" onClick={() => navigate(path)}>
+                  <Icon name={icon as IconName} size={20} />
+                  <span className="provider-row__text">
+                    <span className="provider-row__name">{t(titleKey)}</span>
+                    <span className="provider-row__meta">{t(metaKey)}</span>
+                  </span>
+                  <Icon name="chevron-right" size={18} className="entry-row__chevron" />
+                </button>
               ))}
             </div>
-          </div>
-          <label className="switch-row" data-testid="p14-notify-vibrate">
-            <span>振动<small>存入 settings（notify.vibrate）；试听时立即振动验证，新消息振动待系统通知渠道接线。</small></span>
-            <input type="checkbox" checked={toggle("notify.vibrate", true)}
-              onChange={(e) => { set("notify.vibrate", e.target.checked ? "1" : "0"); if (e.target.checked) navigator.vibrate?.(60); }} />
-          </label>
-        </div>
-        <div className="detail-actions">
-          <button
-            type="button"
-            className="ghost-button"
-            data-testid="p14-notify-preview"
-            onClick={async () => {
-              if (toggle("notify.vibrate", true)) navigator.vibrate?.(60);
-              const choice = values["notify.sound_choice"] || "dingdong";
-              if (choice === "silent") { setToast("无声（仅振动）"); return; }
-              try {
-                const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext?: typeof AudioContext }).webkitAudioContext;
-                if (Ctx) {
-                  const ctx = new Ctx(); const o = ctx.createOscillator(); const g = ctx.createGain();
-                  o.frequency.value = choice === "muyu" ? 220 : choice === "fengling" ? 1560 : 880;
-                  g.gain.setValueAtTime(0.15, ctx.currentTime);
-                  g.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.5);
-                  o.connect(g).connect(ctx.destination); o.start(); o.stop(ctx.currentTime + 0.5);
-                  return;
-                }
-              } catch { /* 回退默认提示音文件 */ }
-              const ok = await playNotifySound();
-              if (!ok) setToast("提示音文件缺失或系统静音");
-            }}
-          >
-            试听提示音
-          </button>
-          <div className="switch-row" data-testid="p14-notify-permission">
-            <span>
-              系统通知权限：
-              {notifyGranted == null ? "未知" : notifyGranted ? "已授予" : "未授予（回复到达时仅 App 内提示）"}
-            </span>
-            {notifyGranted === false ? (
+            {/* 插件宿主：设置页插件槽（仅启用插件时呈现） */}
+            <PluginSlot id="settings.plugins" />
+          </>,
+        )}
+
+        {fold(
+          "p14-fold-chat",
+          "group.chat",
+          false,
+          <>
+            <div className="detail-actions detail-actions--switches">
+              <label className="switch-row" data-testid="p14-show-thinking">
+                <span>{t("chat.showThinking")}<small>{t("chat.showThinkingHint")}</small></span>
+                <input
+                  type="checkbox"
+                  checked={toggle(SETTING_KEYS.showThinking, false)}
+                  onChange={(e) => void set(SETTING_KEYS.showThinking, e.target.checked ? "1" : "0")}
+                />
+              </label>
+              <label className="switch-row" data-testid="p14-show-usage">
+                <span>{t("chat.tokenDisplay")}<small>{t("chat.tokenDisplayHint")}</small></span>
+                <input
+                  type="checkbox"
+                  checked={toggle(SETTING_KEYS.showTokenUsage, false)}
+                  onChange={(e) => void set(SETTING_KEYS.showTokenUsage, e.target.checked ? "1" : "0")}
+                />
+              </label>
+              <label className="switch-row" data-testid="p14-enter-send">
+                <span>{t("chat.enterSend")}<small>{t("chat.enterSendHint")}</small></span>
+                <input
+                  type="checkbox"
+                  checked={toggle(SETTING_KEYS.enterSend, true)}
+                  onChange={(e) => void set(SETTING_KEYS.enterSend, e.target.checked ? "1" : "0")}
+                />
+              </label>
+              <label className="switch-row" data-testid="p14-humanizer">
+                <span>{t("chat.humanizer")}<small>{t("chat.humanizerHint")}</small></span>
+                <input
+                  type="checkbox"
+                  checked={toggle(SETTING_KEYS.humanizer, false)}
+                  onChange={(e) => void set(SETTING_KEYS.humanizer, e.target.checked ? "1" : "0")}
+                />
+              </label>
+            </div>
+            <div className="form-field">
+              <span className="form-label">{t("chat.splitPace")}</span>
+              <div className="segmented" data-testid="p14-split-pace">
+                {(
+                  [
+                    ["fast", "pace.fast"],
+                    ["normal", "pace.normal"],
+                    ["slow", "pace.slow"],
+                  ] as const
+                ).map(([v, labelKey]) => (
+                  <button
+                    key={v}
+                    type="button"
+                    className={`segmented__item ${(values[SETTING_KEYS.splitPace] || "normal") === v ? "is-active" : ""}`}
+                    aria-pressed={(values[SETTING_KEYS.splitPace] || "normal") === v}
+                    onClick={() => void set(SETTING_KEYS.splitPace, v)}
+                  >
+                    {t(labelKey)}
+                  </button>
+                ))}
+              </div>
+            </div>
+            <div className="form-field">
+              <span className="form-label">{t("chat.summaryMode")}<small>{t("chat.summaryModeHint")}</small></span>
+              <div className="segmented" data-testid="p14-summary-mode">
+                {([["local", "summary.local"], ["llm", "summary.llm"]] as const).map(([v, labelKey]) => (
+                  <button key={v} type="button" className={`segmented__item ${(values[SETTING_KEYS.summaryMode] || "local") === v ? "is-active" : ""}`}
+                    aria-pressed={(values[SETTING_KEYS.summaryMode] || "local") === v}
+                    onClick={() => void set(SETTING_KEYS.summaryMode, v)}>{t(labelKey)}</button>
+                ))}
+              </div>
+            </div>
+          </>,
+        )}
+
+        {fold(
+          "p14-fold-notify",
+          "group.notify",
+          false,
+          <>
+            <div className="detail-actions detail-actions--switches">
+              <label className="switch-row" data-testid="p14-notify">
+                <span>{t("notify.enabled")}<small>{t("notify.enabledHint")}</small></span>
+                <input
+                  type="checkbox"
+                  checked={toggle(SETTING_KEYS.notifyEnabled, true)}
+                  onChange={(e) => {
+                    void set(SETTING_KEYS.notifyEnabled, e.target.checked ? "1" : "0");
+                    if (e.target.checked) {
+                      void appApi.notifyRequest().then((r) => setNotifyGranted(r.granted)).catch(() => undefined);
+                    }
+                  }}
+                />
+              </label>
+              <div className="form-field">
+                <span className="form-label">{t("notify.sound")}<small>{t("notify.soundHint")}</small></span>
+                <div className="segmented" data-testid="p14-notify-sound">
+                  {([["dingdong", "sound.dingdong"], ["muyu", "sound.muyu"], ["fengling", "sound.fengling"], ["silent", "sound.silent"]] as const).map(([v, labelKey]) => (
+                    <button key={v} type="button" className={`segmented__item ${soundChoice === v ? "is-active" : ""}`}
+                      aria-pressed={soundChoice === v}
+                      onClick={() => { void set("notify.sound_choice", v); void set(SETTING_KEYS.notifySound, v === "silent" ? "0" : "1"); }}>{t(labelKey)}</button>
+                  ))}
+                </div>
+              </div>
+              <label className="switch-row" data-testid="p14-notify-vibrate">
+                <span>{t("notify.vibrate")}<small>{t("notify.vibrateHint")}</small></span>
+                <input type="checkbox" checked={toggle("notify.vibrate", true)}
+                  onChange={(e) => { void set("notify.vibrate", e.target.checked ? "1" : "0"); vibrateIfEnabled(e.target.checked); }} />
+              </label>
+            </div>
+            <div className="detail-actions">
               <button
                 type="button"
                 className="ghost-button"
-                data-testid="p14-notify-permission-request"
-                onClick={() => {
-                  void appApi
-                    .notifyRequest()
-                    .then((r) => {
-                      setNotifyGranted(r.granted);
-                      if (!r.granted && r.requested) setToast("请在系统弹窗中允许通知");
-                    })
-                    .catch(() => setToast("申请通知权限失败，请到系统设置里开启"));
+                data-testid="p14-notify-preview"
+                onClick={async () => {
+                  // 试听与新消息同一口径：同一合成函数 + 同一振动开关。
+                  vibrateIfEnabled(toggle("notify.vibrate", true));
+                  if (soundChoice === "silent") { setToast(t("notify.previewSilent")); return; }
+                  const ok = await playChoiceSound(soundChoice);
+                  if (!ok) setToast(t("notify.previewFailed"));
                 }}
               >
-                申请通知权限
+                {t("notify.preview")}
               </button>
-            ) : null}
-          </div>
-        </div>
-        <div className="form-field">
-          <span className="form-label">免打扰时段（到点不响提示音；单朋友「免打扰」只压该朋友的未读角标）</span>
-          <div className="inline-row">
-            <input
-              className="text-input"
-              type="time"
-              value={values[SETTING_KEYS.notifyQuietStart] || "22:00"}
-              data-testid="p14-quiet-start"
-              onChange={(e) => set(SETTING_KEYS.notifyQuietStart, e.target.value)}
-            />
-            <span>至</span>
-            <input
-              className="text-input"
-              type="time"
-              value={values[SETTING_KEYS.notifyQuietEnd] || "08:00"}
-              data-testid="p14-quiet-end"
-              onChange={(e) => set(SETTING_KEYS.notifyQuietEnd, e.target.value)}
-            />
-          </div>
-        </div>
+              <div className="switch-row" data-testid="p14-notify-permission">
+                <span>
+                  {t("notify.permission")}
+                  {notifyGranted == null ? t("notify.permissionUnknown") : notifyGranted ? t("notify.permissionGranted") : t("notify.permissionDenied")}
+                </span>
+                {notifyGranted === false ? (
+                  <button
+                    type="button"
+                    className="ghost-button"
+                    data-testid="p14-notify-permission-request"
+                    onClick={() => {
+                      void appApi
+                        .notifyRequest()
+                        .then((r) => {
+                          setNotifyGranted(r.granted);
+                          if (!r.granted && r.requested) setToast(t("notify.permissionAskInDialog"));
+                        })
+                        .catch(() => setToast(t("notify.permissionFailed")));
+                    }}
+                  >
+                    {t("notify.permissionRequest")}
+                  </button>
+                ) : null}
+              </div>
+            </div>
+            <div className="form-field">
+              <span className="form-label">{t("notify.quiet")}</span>
+              <div className="inline-row">
+                <input
+                  className="text-input"
+                  type="time"
+                  value={values[SETTING_KEYS.notifyQuietStart] || "22:00"}
+                  data-testid="p14-quiet-start"
+                  onChange={(e) => void set(SETTING_KEYS.notifyQuietStart, e.target.value)}
+                />
+                <span>{t("notify.quietTo")}</span>
+                <input
+                  className="text-input"
+                  type="time"
+                  value={values[SETTING_KEYS.notifyQuietEnd] || "08:00"}
+                  data-testid="p14-quiet-end"
+                  onChange={(e) => void set(SETTING_KEYS.notifyQuietEnd, e.target.value)}
+                />
+              </div>
+            </div>
+          </>,
+        )}
 
+        {fold(
+          "p14-fold-tts",
+          "group.tts",
+          false,
+          <>
+            <div className="form-field">
+              <span className="form-label">{t("tts.voice")}<small>{t("tts.voiceHint")}</small></span>
+              <div className="segmented" data-testid="p14-tts-voice">
+                {([["default", "tts.default"], ["warm", "tts.warm"], ["bright", "tts.bright"]] as const).map(([v, labelKey]) => (
+                  <button key={v} type="button" className={`segmented__item ${ttsVoice === v ? "is-active" : ""}`}
+                    aria-pressed={ttsVoice === v}
+                    onClick={() => void set("tts.voice", v)}>{t(labelKey)}</button>
+                ))}
+              </div>
+              <button type="button" className="ghost-button ghost-button--sm" data-testid="p14-tts-preview"
+                onClick={() => {
+                  // 试听与聊天朗读同一口径：同一 speakWithVoice（音调 + 匹配系统声音）。
+                  const ok = speakWithVoice(t("tts.sample"), {
+                    rate: Number(values[SETTING_KEYS.ttsRate] || 1),
+                    voice: ttsVoice,
+                    lang: lang === "zh" ? "zh-CN" : "en-US",
+                  });
+                  if (!ok) setToast(t("tts.unsupported"));
+                }}>{t("tts.preview")}</button>
+            </div>
+            <label className="form-field">
+              <span className="form-label">{t("tts.rate")}</span>
+              <input
+                type="range"
+                min={50}
+                max={200}
+                step={10}
+                value={Number(values[SETTING_KEYS.ttsRate] || 1) * 100}
+                data-testid="p14-tts-rate"
+                onChange={(e) => void set(SETTING_KEYS.ttsRate, String(Number(e.target.value) / 100))}
+              />
+              <span className="form-label">{Number(values[SETTING_KEYS.ttsRate] || 1) * 100}%</span>
+            </label>
+            <p className="placeholder-note" data-testid="p14-tts-note">
+              {t("tts.note")}
+            </p>
+          </>,
+        )}
 
-        <h3 className="section-title" data-testid="p14-fold-tts">{"朗读语音"}</h3>
-        <div className="form-field">
-          <span className="form-label">朗读音色<small>存入 settings（tts.voice）；试听按所选音调合成，聊天朗读目前消费语速，音色待朗读接线后生效。</small></span>
-          <div className="segmented" data-testid="p14-tts-voice">
-            {([["default", "默认"], ["warm", "温和"], ["bright", "清亮"]] as const).map(([v, label]) => (
-              <button key={v} type="button" className={`segmented__item ${(values["tts.voice"] || "default") === v ? "is-active" : ""}`}
-                aria-pressed={(values["tts.voice"] || "default") === v}
-                onClick={() => set("tts.voice", v)}>{label}</button>
-            ))}
-          </div>
-          <button type="button" className="ghost-button ghost-button--sm" data-testid="p14-tts-preview"
-            onClick={() => {
-              const synth = window.speechSynthesis;
-              if (!synth) { setToast("当前设备不支持朗读试听"); return; }
-              const u = new SpeechSynthesisUtterance("絮语，朗读试听。");
-              u.rate = Number(values[SETTING_KEYS.ttsRate] || 1);
-              u.pitch = values["tts.voice"] === "warm" ? 0.8 : values["tts.voice"] === "bright" ? 1.3 : 1;
-              synth.cancel(); synth.speak(u);
-            }}>试听</button>
-        </div>
-        <label className="form-field">
-          <span className="form-label">朗读语速（长按气泡「朗读」使用系统 TTS）</span>
-          <input
-            type="range"
-            min={50}
-            max={200}
-            step={10}
-            value={Number(values[SETTING_KEYS.ttsRate] || 1) * 100}
-            data-testid="p14-tts-rate"
-            onChange={(e) => set(SETTING_KEYS.ttsRate, String(Number(e.target.value) / 100))}
-          />
-          <span className="form-label">{Number(values[SETTING_KEYS.ttsRate] || 1) * 100}%</span>
-        </label>
-        <p className="placeholder-note" data-testid="p14-tts-note">
-          基础音色来自系统 TTS；语音输入在聊天页麦克风按钮。
-        </p>
+        {fold(
+          "p14-fold-lock",
+          "group.privacy",
+          false,
+          <>
+            <div className="detail-actions detail-actions--switches">
+              <label className="switch-row" data-testid="p14-lock">
+                <span>{t("privacy.lock")}<small>{t("privacy.lockHint")}</small></span>
+                <input
+                  type="checkbox"
+                  checked={toggle(SETTING_KEYS.lockEnabled, false)}
+                  onChange={(e) => setLock(SETTING_KEYS.lockEnabled, e.target.checked ? "1" : "0")}
+                />
+              </label>
+            </div>
+            <div className="form-field">
+              <span className="form-label">{t("privacy.lockTiming")}</span>
+              <div className="segmented" data-testid="p14-lock-timing">
+                {(
+                  [
+                    ["cold", "lock.cold"],
+                    ["background", "lock.background"],
+                  ] as const
+                ).map(([v, labelKey]) => (
+                  <button
+                    key={v}
+                    type="button"
+                    className={`segmented__item ${(values[SETTING_KEYS.lockTiming] || "cold") === v ? "is-active" : ""}`}
+                    aria-pressed={(values[SETTING_KEYS.lockTiming] || "cold") === v}
+                    disabled={!toggle(SETTING_KEYS.lockEnabled, false)}
+                    onClick={() => setLock(SETTING_KEYS.lockTiming, v)}
+                  >
+                    {t(labelKey)}
+                  </button>
+                ))}
+              </div>
+            </div>
+          </>,
+        )}
 
+        {fold(
+          "p14-fold-language",
+          "group.language",
+          false,
+          <div className="form-field">
+            <span className="form-label">{t("language.label")}<small>{t("language.hint")}</small></span>
+            <div className="segmented" data-testid="p14-language">
+              {([["system", "language.system"], ["zh-CN", "language.zh"], ["en", "language.en"]] as const).map(([v, labelKey]) => (
+                <button key={v} type="button" className={`segmented__item ${(values["app.language"] || "system") === v ? "is-active" : ""}`}
+                  aria-pressed={(values["app.language"] || "system") === v}
+                  onClick={() => setLanguage(v)}>{t(labelKey)}</button>
+              ))}
+            </div>
+          </div>,
+        )}
 
-        <h3 className="section-title" data-testid="p14-fold-lock">{"隐私与数据"}</h3>
-        <div className="detail-actions detail-actions--switches">
-          <label className="switch-row" data-testid="p14-lock">
-            <span>应用锁<small>使用系统指纹 / PIN 验证，不自设密码</small></span>
-            <input
-              type="checkbox"
-              checked={toggle(SETTING_KEYS.lockEnabled, false)}
-              onChange={(e) => setLock(SETTING_KEYS.lockEnabled, e.target.checked ? "1" : "0")}
-            />
-          </label>
-        </div>
-        <div className="form-field">
-          <span className="form-label">锁定时机</span>
-          <div className="segmented" data-testid="p14-lock-timing">
-            {(
-              [
-                ["cold", "仅冷启动"],
-                ["background", "切后台即锁"],
-              ] as const
-            ).map(([v, label]) => (
+        {fold(
+          "p14-fold-danger",
+          "group.danger",
+          false,
+          <>
+            <div className="provider-row" data-testid="p14-clear-cache">
+              <span className="provider-row__text">
+                <span className="provider-row__name">{t("danger.clearCache")}</span>
+                <span className="provider-row__meta">
+                  {t("danger.clearCacheMeta")}
+                  {cacheBytes != null
+                    ? ` · ${cacheBytes > 0 ? t("danger.cacheAmount", { size: fmtSize(cacheBytes) }) : t("danger.cacheEmpty")}`
+                    : ""}
+                </span>
+              </span>
+              <button type="button" className="ghost-button ghost-button--sm" data-testid="p14-clear-cache-btn"
+                onClick={async () => {
+                  try {
+                    await clearClearableCache();
+                    setCacheBytes(0);
+                    await measureCache(); // 清后重新实测刷新（应归零）
+                    setToast(t("danger.cleared"));
+                  } catch { setToast(t("danger.clearFailed")); }
+                }}>{t("danger.clear")}</button>
+            </div>
+            <div className="notice-card notice-card--warn" data-testid="p14-danger">
+              <Icon name="circle-alert" size={16} />
+              <span>{t("danger.wipeHint")}</span>
               <button
-                key={v}
                 type="button"
-                className={`segmented__item ${(values[SETTING_KEYS.lockTiming] || "cold") === v ? "is-active" : ""}`}
-                aria-pressed={(values[SETTING_KEYS.lockTiming] || "cold") === v}
-                disabled={!toggle(SETTING_KEYS.lockEnabled, false)}
-                onClick={() => setLock(SETTING_KEYS.lockTiming, v)}
+                className="danger-button danger-button--sm"
+                data-testid="p14-wipe"
+                onClick={() => setConfirmWipe(true)}
               >
-                {label}
+                {t("danger.wipe")}
               </button>
-            ))}
-          </div>
-        </div>
-
-
-        <div className="form-field">
-          <span className="form-label">语言<small>存入 settings（app.language）；当前界面文案为简体中文，选择先保存，待多语言文案接线后生效。</small></span>
-          <div className="segmented" data-testid="p14-language">
-            {([["system", "跟随系统"], ["zh-CN", "简体中文"], ["en", "English"]] as const).map(([v, label]) => (
-              <button key={v} type="button" className={`segmented__item ${(values["app.language"] || "system") === v ? "is-active" : ""}`}
-                aria-pressed={(values["app.language"] || "system") === v}
-                onClick={() => set("app.language", v)}>{label}</button>
-            ))}
-          </div>
-        </div>
-
-        <h3 className="section-title">外观与关于</h3>
-        <p className="hint-line">主题外观、模型服务、插件中心、关于与检查更新见上方「通用」入口；数据备份见「通用 · 数据备份」。</p>
-
-        <h3 className="section-title" data-testid="p14-fold-danger">{"危险区"}</h3>
-        <div className="provider-row" data-testid="p14-clear-cache">
-          <span className="provider-row__text">
-            <span className="provider-row__name">清除缓存</span>
-            <span className="provider-row__meta">图片与临时文件，不动聊天记录{cacheBytes != null ? ` · 当前约 ${(cacheBytes / 1024 / 1024).toFixed(1)} MB` : ""}</span>
-          </span>
-          <button type="button" className="ghost-button ghost-button--sm" data-testid="p14-clear-cache-btn"
-            onClick={async () => {
-              try {
-                if ("caches" in window) { const ks = await caches.keys(); await Promise.all(ks.map((k) => caches.delete(k))); }
-                sessionStorage.clear();
-                localStorage.removeItem("xuyu.plugins.registryCache");
-                await measureCache();
-                setToast("缓存已清除，聊天记录未受影响");
-              } catch { setToast("清除缓存失败，请稍后重试"); }
-            }}>清除</button>
-        </div>
-        <div className="notice-card notice-card--warn" data-testid="p14-danger">
-          <Icon name="circle-alert" size={16} />
-          <span>
-            清空全部数据：删除朋友与人设、聊天记录、动态与图片、统计与全部设置（含模型服务配置与密钥）、
-            已装插件目录与页面本地状态；清空后内置示例朋友会重新预置。不可恢复；请先用「数据备份」导出。
-          </span>
-          <button
-            type="button"
-            className="danger-button danger-button--sm"
-            data-testid="p14-wipe"
-            onClick={() => setConfirmWipe(true)}
-          >
-            清空全部数据
-          </button>
-        </div>
+            </div>
+          </>,
+        )}
       </div>
 
       {toast ? (
@@ -416,17 +573,15 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
       ) : null}
 
       {confirmWipe ? (
-        <Sheet onClose={() => setConfirmWipe(false)} testId="p14-wipe-dialog" closeOnMask={false} title={<>清空全部数据？</>}>
-            <p className="form-error">
-              将删除全部朋友、聊天记录、动态图片、统计与设置，且不可恢复。请确认已备份重要数据。
-            </p>
+        <Sheet onClose={() => setConfirmWipe(false)} testId="p14-wipe-dialog" closeOnMask={false} title={<>{t("danger.wipeTitle")}</>}>
+            <p className="form-error">{t("danger.wipeBody")}</p>
             <label className="switch-row">
-              <span>我已了解清空范围，且此操作不可恢复</span>
+              <span>{t("danger.wipeAck")}</span>
               <input type="checkbox" checked={wipeAck} onChange={(e) => setWipeAck(e.target.checked)} />
             </label>
             <div className="form-actions">
               <button type="button" className="ghost-button" disabled={wiping} onClick={() => setConfirmWipe(false)}>
-                取消
+                {t("danger.cancel")}
               </button>
               <button
                 type="button"
@@ -445,7 +600,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
                     }
                     setConfirmWipe(false);
                     setWipeAck(false);
-                    setToast("已清空全部数据，应用回到首次使用状态");
+                    setToast(t("danger.wiped"));
                   } catch (e) {
                     setToast(String(e));
                   } finally {
@@ -453,7 +608,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
                   }
                 }}
               >
-                {wiping ? "清空中…" : "确认清空"}
+                {wiping ? t("danger.wiping") : t("danger.wipeConfirm")}
               </button>
             </div>
         </Sheet>
