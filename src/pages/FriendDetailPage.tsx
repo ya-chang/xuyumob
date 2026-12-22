@@ -29,6 +29,7 @@ import {
   type RestReplyMode,
 } from "../lib/presence";
 import { displayName } from "../lib/display";
+import { ModelSelect } from "../components/ModelSelect";
 import { PluginSlot } from "../components/PluginSlot";
 
 const REST_REPLY_OPTIONS: Array<[RestReplyMode, string, string]> = [
@@ -171,6 +172,9 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
       }
       setView(v);
       setBinding(v.modelBinding);
+      // 已绑定行要显示服务商名：进页即拉服务商列表（此前只在点「更换」时拉，
+      // 首屏 providers 为空，providerName 回退把 UUID 直接露在界面上）
+      api.providerList().then(setProviders).catch(() => undefined);
       socialApi.relationStats(friendId).then(setStats).catch(() => undefined);
       socialApi
         .conversationList()
@@ -253,7 +257,8 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
     }
   };
 
-  const providerName = (id: string) => providers.find((p) => p.id === id)?.name ?? id;
+  // 界面永不露内部 ID：服务商被删/列表未到时用中性文案，不回退 UUID
+  const providerName = (id: string) => providers.find((p) => p.id === id)?.name ?? "已绑定服务商";
 
   const openGroup = () => {
     setGroupDraft(view?.full.groupName ?? "");
@@ -402,11 +407,13 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
           <div data-testid="p06-profile">
             {/* 封面头（M2-B）：封面渐变 + 头像 + 名字 + 签名 */}
             <div className="detail-cover" data-testid="p06-cover">
-              {view.full.coverPath ? (
-                <img src={view.full.coverPath} alt="" className="detail-cover__img" onError={hideBrokenImg} />
-              ) : (
-                <div className="detail-cover__fallback" />
-              )}
+              {/* 封面定高容器 + 渐变兜底垫底 + img 绝对铺满：图片迟到/加载失败
+                  都不改变高度，滚动时封面与内容不重叠跳动，破图露渐变不塌陷 */}
+              <div className="detail-cover__media" aria-hidden="true">
+                {view.full.coverPath ? (
+                  <img src={view.full.coverPath} alt="" className="detail-cover__img" onError={hideBrokenImg} />
+                ) : null}
+              </div>
               <div className="detail-cover__body">
                 {view.full.avatarPath ? (
                   <img src={view.full.avatarPath} alt={displayName(view.full)} className="detail-cover__avatar" onError={hideBrokenImg} />
@@ -1059,29 +1066,19 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                     ))}
                   </select>
                 </label>
-                <label className="field">
-                  <span className="field__label">模型（可手动输入）</span>
-                  <input
-                    className="field__input"
-                    list="p06-model-options"
+                <div className="field">
+                  <span className="field__label">模型（可搜索选择，也可手动输入）</span>
+                  <ModelSelect
                     value={pick.model}
-                    onChange={(e) => setPick((s) => ({ ...s, model: e.target.value }))}
-                    data-testid="p06-binding-model"
+                    options={[
+                      ...pick.models,
+                      ...(presetById(providers.find((p) => p.id === pick.providerId)?.presetId ?? "")?.models ?? []),
+                      providers.find((p) => p.id === pick.providerId)?.model ?? "",
+                    ]}
+                    onChange={(model) => setPick((s) => ({ ...s, model }))}
+                    testId="p06-binding-model"
                   />
-                  <datalist id="p06-model-options">
-                    {Array.from(
-                      new Set([
-                        ...pick.models,
-                        ...(presetById(providers.find((p) => p.id === pick.providerId)?.presetId ?? "")?.models ?? []),
-                        providers.find((p) => p.id === pick.providerId)?.model ?? "",
-                      ]),
-                    )
-                      .filter(Boolean)
-                      .map((m) => (
-                        <option key={m} value={m} />
-                      ))}
-                  </datalist>
-                </label>
+                </div>
                 <button type="button" className="ghost-button" onClick={() => void fetchModels()} disabled={fetchingModels} data-testid="p06-fetch-models">
                   {fetchingModels ? "拉取中…" : "拉取模型列表"}
                 </button>

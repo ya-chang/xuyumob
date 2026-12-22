@@ -19,6 +19,7 @@ import {
 import { goBack, navigate, type TabKey } from "../lib/router";
 import { clampNumStr, formatTokens } from "../lib/num";
 import { displayName } from "../lib/display";
+import { ModelSelect } from "../components/ModelSelect";
 
 type LoadState = "loading" | "ready" | "error";
 
@@ -250,7 +251,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
       }
       setFetchedModels(ids);
       setDraft((d) => (d && !d.model ? { ...d, model: ids[0] } : d));
-      setToast(`已更新 ${ids.length} 个可用模型，点模型框下拉选择`);
+      setToast(`已更新 ${ids.length} 个可用模型，点模型框搜索选择`);
     } catch (e) {
       setToast(`更新可用模型失败：${String(e)}`);
     } finally {
@@ -670,13 +671,11 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
             ) : null}
 
             <div className="field">
-              <span className="field__label">模型（可下拉选择或手动输入）</span>
-              <input
-                className="field__input"
-                list="p12-model-options"
+              <span className="field__label">模型（可搜索选择，也可手动输入）</span>
+              <ModelSelect
                 value={draft.model}
-                onChange={(e) => {
-                  const model = e.target.value;
+                options={modelOptions}
+                onChange={(model) => {
                   setDraft((d) => {
                     if (!d) return d;
                     const chosen = probe?.models.find((m) => m.id === model);
@@ -690,13 +689,8 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
                     return { ...d, model, contextWindow: cw };
                   });
                 }}
-                data-testid="p12-input-model"
+                testId="p12-input-model"
               />
-              <datalist id="p12-model-options">
-                {modelOptions.map((m) => (
-                  <option key={m} value={m} />
-                ))}
-              </datalist>
               <button
                 type="button"
                 className="ghost-button ghost-button--sm"
@@ -708,7 +702,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
               </button>
               {fetchedModels.length > 0 ? (
                 <span className="hint-line" data-testid="p12-fetched-count">
-                  已拉取 {fetchedModels.length} 个可用模型，点上方模型框下拉选择；也可继续手动输入。
+                  已拉取 {fetchedModels.length} 个可用模型，点上方模型框搜索选择，也可继续手动输入。
                 </span>
               ) : null}
             </div>

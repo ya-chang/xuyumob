@@ -2937,3 +2937,125 @@ img.avatar { display: block; }
 .secondary-page .moment-card { padding: var(--sp-4) 0; }
 .secondary-page .moment-card__text { margin-top: 2px; line-height: 1.55; }
 .secondary-page .moment-card__location { margin-top: 4px; font-size: 12px; }
+
+/* —— 朋友详情头修复轮：真机头像被压成横条、封面塌陷/滚动重叠跳动 ——
+   p06-profile 是 flex 纵列，子项默认可收缩：内容超一屏时安卓 WebView 会
+   把详情头压扁（头像 76 高只剩约 30）。全部子项 flex:none 禁止收缩；
+   封面定高容器+渐变垫底+img 绝对铺满，图片迟到/破图不改高度不跳动；
+   头像定宽高比+最小尺寸，body 压在封面之上。 */
+[data-testid="secondary-P06"] [data-testid="p06-profile"] > * { flex: none; }
+[data-testid="secondary-P06"] .detail-cover__media {
+  position: relative;
+  height: 170px;
+  overflow: hidden;
+  background: linear-gradient(150deg, #c3d0de, #8fa3ba 55%, #647b93);
+}
+[data-testid="secondary-P06"] .detail-cover__media .detail-cover__img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+}
+[data-testid="secondary-P06"] .detail-cover__body {
+  position: relative;
+  z-index: 1;
+}
+[data-testid="secondary-P06"] .detail-cover__avatar {
+  flex: none;
+  aspect-ratio: 1;
+  min-width: 76px;
+  min-height: 76px;
+}
+/* 名字与状态点：flex gap 已是间距，去掉额外 margin-left（此前双份间距点飘远） */
+[data-testid="secondary-P06"] .detail-cover__name .status-dot {
+  flex: none;
+  margin-left: 0;
+}
+
+/* —— 动态封面接缝修复：img 铺满替代 background 平铺 —— */
+.app-shell .tab-panel .moments-cover__bg {
+  overflow: hidden;
+  background-repeat: no-repeat;
+  background-size: cover;
+  background-position: center;
+}
+.app-shell .tab-panel .moments-cover__img {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  object-fit: cover;
+}
+
+/* —— 自绘模型下拉（替代原生 datalist 全屏列表） —— */
+.model-select { position: relative; }
+.model-select__box { position: relative; display: flex; align-items: center; }
+.model-select__input { flex: 1; min-width: 0; padding-right: 40px; }
+.model-select__toggle {
+  position: absolute;
+  right: 4px;
+  top: 50%;
+  transform: translateY(-50%);
+  width: 36px;
+  height: 36px;
+  display: grid;
+  place-items: center;
+  border: none;
+  background: transparent;
+  color: var(--ink-3);
+}
+.model-select__panel {
+  position: absolute;
+  left: 0;
+  right: 0;
+  top: calc(100% + 6px);
+  z-index: 30;
+  max-height: 264px;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  -webkit-overflow-scrolling: touch;
+  padding: 6px;
+  border-radius: var(--r-lg);
+  background: var(--surface);
+  box-shadow: 0 12px 32px rgba(20, 24, 28, 0.18), 0 0 0 1px var(--line);
+}
+.model-select__meta {
+  padding: 6px 10px;
+  font-size: var(--fs-cap);
+  color: var(--ink-3);
+}
+.model-select__group-title {
+  padding: 8px 10px 4px;
+  font-size: var(--fs-cap);
+  font-weight: var(--fw-semibold);
+  color: var(--ink-3);
+}
+.model-select__item {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-2);
+  width: 100%;
+  min-height: 44px;
+  padding: 8px 10px;
+  border: none;
+  border-radius: var(--r-md);
+  background: transparent;
+  color: var(--ink);
+  font-size: var(--fs-sub);
+  text-align: left;
+}
+.model-select__item:active { background: var(--surface-2); }
+.model-select__item--active { background: var(--accent-soft); color: var(--accent); }
+.model-select__item-name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.model-select__empty {
+  padding: 12px 10px;
+  font-size: var(--fs-sub);
+  color: var(--ink-3);
+}

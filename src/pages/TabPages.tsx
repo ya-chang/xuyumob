@@ -22,6 +22,7 @@ import { formatTokens } from "../lib/num";
 import { PluginSlot } from "../components/PluginSlot";
 import { ImageCropper } from "../components/ImageCropper";
 import { SETTING_KEYS } from "../lib/api";
+import { hideBrokenImg } from "../lib/img-fallback";
 
 // ---------------------------------------------------------------------------
 // 共用小组件
@@ -1597,11 +1598,14 @@ function MomentsTab() {
       <div className="page-scroll" data-testid="scroll-moments" data-scroll-key="moments">
         {/* 定版 Demo 封面：210 渐变 + 右下名字/64 头像压边，随流滚动 */}
         <div className="moments-cover" data-testid="moments-cover">
-          <div
-            className="moments-cover__bg"
-            aria-hidden="true"
-            style={cover ? { backgroundImage: `url(${cover})` } : undefined}
-          />
+          {/* 封面用 img 绝对铺满而非 background-image：真机出现过 background
+              纵向平铺重复、顶部一道接缝横带；img + object-fit:cover 完整显示无接缝，
+              渐变垫底，破图隐藏露渐变不塌陷 */}
+          <div className="moments-cover__bg" aria-hidden="true">
+            {cover ? (
+              <img src={cover} alt="" className="moments-cover__img" onError={hideBrokenImg} />
+            ) : null}
+          </div>
           <div className="moments-cover__actions">
             <button
               type="button"

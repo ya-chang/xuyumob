@@ -151,3 +151,34 @@ describe("P06 导出数据与导出角色卡区别（定版）", () => {
     expect(await screen.findByTestId("p06-export-data-sheet")).toBeTruthy();
   });
 });
+
+describe("P06 已绑定模型显示服务商名不露 UUID", () => {
+  it("进页即拉服务商列表，已绑定行显示服务商名/模型名", async () => {
+    mocks.friendGet.mockResolvedValue({
+      full: FULL,
+      lorebook: [],
+      modelBinding: { providerId: "da25ba76-afd4-4d56-9ded-434d9fd7ae20", model: "deepseek/deepseek-v4.1-flash-1214", contextWindow: null },
+    });
+    mocks.providerList.mockResolvedValue([
+      { id: "da25ba76-afd4-4d56-9ded-434d9fd7ae20", name: "我的中转站" },
+    ]);
+    render(<FriendDetailPage parentTab="contacts" friendId="f1" />);
+    const bound = await screen.findByTestId("p06-bound");
+    await waitFor(() => expect(bound.textContent).toContain("我的中转站"));
+    expect(bound.textContent).toContain("deepseek/deepseek-v4.1-flash-1214");
+    expect(bound.textContent).not.toContain("da25ba76");
+  });
+
+  it("服务商已被删时也不露 UUID", async () => {
+    mocks.friendGet.mockResolvedValue({
+      full: FULL,
+      lorebook: [],
+      modelBinding: { providerId: "da25ba76-afd4-4d56-9ded-434d9fd7ae20", model: "m1", contextWindow: null },
+    });
+    mocks.providerList.mockResolvedValue([]);
+    render(<FriendDetailPage parentTab="contacts" friendId="f1" />);
+    const bound = await screen.findByTestId("p06-bound");
+    expect(bound.textContent).toContain("已绑定服务商");
+    expect(bound.textContent).not.toContain("da25ba76");
+  });
+});

@@ -206,8 +206,16 @@ describe("P12 更新可用模型", () => {
     expect(screen.getByTestId("p12-fetched-count").textContent).toContain("2 个可用模型");
     // 模型为空时自动选第一个拉取结果
     expect((screen.getByTestId("p12-input-model") as HTMLInputElement).value).toBe("deepseek-chat");
-    const options = Array.from(document.querySelectorAll("#p12-model-options option")).map((o) => (o as HTMLOptionElement).value);
+    // 自绘下拉（替代原生 datalist）：展开后选项可点选回填
+    await userEvent.click(screen.getByTestId("p12-input-model-toggle"));
+    const options = Array.from(document.querySelectorAll("[data-testid='p12-input-model-option']")).map(
+      (o) => (o as HTMLElement).dataset.model,
+    );
     expect(options).toContain("deepseek-reasoner");
+    await userEvent.click(
+      document.querySelector("[data-model='deepseek-reasoner']") as HTMLElement,
+    );
+    expect((screen.getByTestId("p12-input-model") as HTMLInputElement).value).toBe("deepseek-reasoner");
 
     mocks.providerFetchModels.mockRejectedValueOnce(new Error("鉴权失败"));
     await userEvent.click(screen.getByTestId("p12-fetch-models"));
