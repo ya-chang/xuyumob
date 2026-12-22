@@ -71,10 +71,28 @@ export function useKeyboardWatcher(): void {
       root.dataset.keyboard = keyboard > 60 || browserFallback ? "open" : "closed";
     };
 
-    const probe = () => {
+    // 键盘动画期间 resize/visualViewport 高频触发：探针合并，120ms 内只跑一组
+    // （立即+140+420 三段原生查询），尾随补跑一组保证最终 inset 准确，
+    // 避免每帧 3 次 invoke 风暴。
+    let lastProbeAt = 0;
+    let trailingProbe = false;
+    const runProbe = () => {
+      lastProbeAt = Date.now();
       void refreshNativeInsets().then(update);
       later(() => void refreshNativeInsets().then(update), 140);
       later(() => void refreshNativeInsets().then(update), 420);
+    };
+    const probe = () => {
+      const wait = 120 - (Date.now() - lastProbeAt);
+      if (wait <= 0) {
+        runProbe();
+      } else if (!trailingProbe) {
+        trailingProbe = true;
+        later(() => {
+          trailingProbe = false;
+          runProbe();
+        }, wait);
+      }
     };
 
     const onFocusIn = (event: FocusEvent) => {

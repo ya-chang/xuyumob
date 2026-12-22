@@ -405,11 +405,13 @@ fn backup_merge_imports_settings_and_keeps_local_key_ref() {
         .query_row("SELECT value FROM settings WHERE key='theme.mode'", [], |r| r.get(0))
         .unwrap();
     assert_eq!(theme, "dark", "同 key 以备份覆盖（merge 语义）");
-    let key: String = db2
+    // 备份把 base_url 从 local.example.com 改到 api.example.com：连接目标变化
+    // 必须清本地 key_ref（防恶意备份改地址套用本地 Key），用户重填后才可用。
+    let key: Option<String> = db2
         .conn()
         .query_row("SELECT key_ref FROM providers WHERE id='pr1'", [], |r| r.get(0))
         .unwrap();
-    assert_eq!(key, "LOCAL_KEY_KEEP", "merge 冲突保留本地 key_ref（O4B）");
+    assert_eq!(key, None, "merge 改 base_url 必须清本地 key_ref（防 Key 劫持）");
     let name: String = db2
         .conn()
         .query_row("SELECT name FROM providers WHERE id='pr1'", [], |r| r.get(0))
@@ -459,9 +461,18 @@ fn backup_nested_plugin_files_roundtrip_and_bad_paths_reported() {
     std::fs::create_dir_all(&nested).unwrap();
     std::fs::write(nested.join("deep.txt"), b"deep-content").unwrap();
     std::fs::write(dir.join("plugins").join("p1").join("top.txt"), b"top-content").unwrap();
+    let manifest = r#"{"id":"p1","name":"P1","version":"1.0.0","kind":"prompt","scope":"global"}"#;
+    std::fs::write(dir.join("plugins").join("p1").join("manifest.json"), manifest).unwrap();
     let mut db = Database::open_in_memory().unwrap();
     db.migrate(&dir).unwrap();
     seed(db.conn());
+    db.conn()
+        .execute(
+            "INSERT INTO plugins (id, plugin_id, name, version, kind, enabled, install_path, manifest, installed_at, updated_at)
+             VALUES ('p1', 'p1', 'P1', '1.0.0', 'prompt', 1, 'plugins/p1', ?1, 1, 1)",
+            [manifest],
+        )
+        .unwrap();
 
     let bytes = export_backup(db.conn(), &dir, &BackupSections::default(), "test").unwrap();
     let entries = xuyu_engine::plugin::read_zip_entries(&bytes).unwrap();
@@ -480,17 +491,17 @@ fn backup_nested_plugin_files_roundtrip_and_bad_paths_reported() {
     let restored = std::fs::read(dir2.join("plugins").join("p1").join("sub").join("deep.txt")).unwrap();
     assert_eq!(restored, b"deep-content".to_vec(), "嵌套文件导入自动建父目录并落盘");
 
-    // 变异包：非法插件路径条目 → 计入 file_errors（不静默、不越界写）
+    // 变异包：非法插件路径条目 → 整包拒绝（插件文件导入前过完整包校验，
+    // 不再落盘阶段才逐项跳过），且禁止越界写盘。
     let mut evil: Vec<(String, Vec<u8>)> = entries
         .into_iter()
         .filter(|(n, _)| n != "manifest.json")
         .collect();
     evil.push(("plugin-files/p1/../../evil.txt".into(), b"evil".to_vec()));
     let bad = rebuild_backup_zip(&evil);
-    let report2 = import_backup(db2.conn(), &dir2, &bad, ImportMode::Merge, "test").unwrap();
     assert!(
-        !report2.file_errors.is_empty(),
-        "非法路径必须计入 ImportReport.file_errors"
+        import_backup(db2.conn(), &dir2, &bad, ImportMode::Merge, "test").is_err(),
+        "非法插件路径必须整包拒绝"
     );
     assert!(!dir2.join("evil.txt").exists(), "禁止越界写盘");
 }

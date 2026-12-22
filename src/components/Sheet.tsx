@@ -12,6 +12,8 @@ import { useEffect, useId, useRef, type ReactNode } from "react";
 
 /** 抽屉栈：嵌套时只有最上层响应 Esc/Tab（Demo：Esc 先关最上层）。 */
 const sheetStack: symbol[] = [];
+/** 栈从空到首个弹层时保存的 body overflow，栈清空时还原（嵌套乱序关闭也不残留 hidden）。 */
+let savedBodyOverflow: string | null = null;
 
 export function Sheet(props: {
   title: ReactNode;
@@ -53,12 +55,15 @@ export function Sheet(props: {
       focusables.find((el) => !isDanger(el)) ??
       panel;
     target?.focus();
-    const prevOverflow = document.body.style.overflow;
+    if (sheetStack.length === 1) savedBodyOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
     return () => {
       const i = sheetStack.indexOf(id);
       if (i >= 0) sheetStack.splice(i, 1);
-      if (sheetStack.length === 0) document.body.style.overflow = prevOverflow;
+      if (sheetStack.length === 0) {
+        document.body.style.overflow = savedBodyOverflow ?? "";
+        savedBodyOverflow = null;
+      }
       const el = restoreRef.current;
       if (el && typeof el.focus === "function" && document.contains(el) && el.getClientRects().length > 0)
         el.focus();

@@ -398,7 +398,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
           <Icon name="search" size={18} />
           <input
             className="search-bar__input"
-            placeholder="搜索插件"
+            placeholder="搜索插件" aria-label="搜索插件"
             value={search}
             data-testid="p11-search"
             onChange={(e) => setSearch(e.target.value)}
@@ -434,7 +434,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
         </div>
         <div className="detail-actions detail-actions--switches">
           <label className="switch-row" data-testid="p11-slot-marks">
-            <span>显示扩展位标注<small>核对用：虚线占位 + slot 名；关掉即生产样子（空槽不占位）</small></span>
+            <span>显示插件入口位置<small>用虚线标出插件入口会出现在哪里；关掉后恢复日常样子</small></span>
             <input type="checkbox" checked={marks} aria-label="显示扩展位标注"
               onChange={(e) => { setMarks(e.target.checked); setSlotMarks(e.target.checked); }} />
           </label>

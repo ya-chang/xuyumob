@@ -88,8 +88,7 @@ export function SecondaryPage({ route }: SecondaryPageProps) {
       />
       <div className="page-scroll" data-testid={`secondary-scroll-${route.pageId}`}>
         <div className="placeholder-card">
-          <span className="page-id-badge page-id-badge--lg">{route.pageId}</span>
-          <h2 className="placeholder-card__title">{route.title}（占位）</h2>
+          <h2 className="placeholder-card__title">{route.title}</h2>
           <p className="placeholder-card__desc">{PLACEHOLDER_DESC[route.pageId] ?? "此页面尚未开放。"}</p>
         </div>
         <button

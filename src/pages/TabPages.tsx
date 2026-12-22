@@ -36,8 +36,9 @@ import {
 // ---------------------------------------------------------------------------
 
 // 定版 Demo 头像色板（muted 蓝灰/灰紫/橄榄/灰绿）：按网名 hash 稳定取色，白字。
-const AVATAR_COLORS = ["#5f7186", "#4e5f75", "#8d7b84", "#7d7461", "#6f7d6a", "#5c6a84"] as const;
-function avatarColor(name: string): string {
+const AVATAR_COLORS = ["#5f7186", "#4e5f75", "#7a6872", "#7d7461", "#64755f", "#5c6a84"] as const; // 白字均 ≥4.5:1
+/** 全 App 唯一头像取色（列表/聊天/动态同名同色，勿在各页另设色板）。 */
+export function avatarColor(name: string): string {
   const key = name.trim();
   if (key === "我") return "#4e5f75"; // Demo me-ava
   let hash = 0;
@@ -121,6 +122,7 @@ export function LongPressable({
   ariaLabel,
   onClick,
   onLongPress,
+  nested = false,
   children,
 }: {
   className: string;
@@ -128,16 +130,18 @@ export function LongPressable({
   ariaLabel?: string;
   onClick: () => void;
   onLongPress: () => void;
+  /** 内含真按钮（点赞/图片/详情）时卡本身不作 button，避免嵌套交互与重复焦点 */
+  nested?: boolean;
   children: ReactNode;
 }) {
   const lp = useLongPress(onLongPress);
   return (
     <div
       className={className}
-      role="button"
-      tabIndex={0}
+      role={nested ? undefined : "button"}
+      tabIndex={nested ? undefined : 0}
       data-testid={testId}
-      aria-label={ariaLabel}
+      aria-label={nested ? undefined : ariaLabel}
       {...lp.handlers}
       onClick={() => {
         if (!lp.shouldSuppressClick()) onClick();
@@ -1483,7 +1487,7 @@ function ContactsTab() {
                 <div className="group-manage__row" key={g}>
                   {renameFor === g ? (
                     <>
-                      <input className="text-input" data-testid="contacts-group-rename-input" value={renameText} maxLength={8}
+                      <input className="text-input" data-testid="contacts-group-rename-input" aria-label="分组名称" value={renameText} maxLength={8}
                         onChange={(e) => setRenameText(e.target.value)} />
                       <button type="button" className="ghost-button" data-testid="contacts-group-rename-ok"
                         onClick={async () => {
@@ -1587,7 +1591,7 @@ function ContactsTab() {
                 <div className="group-manage__row" key={g}>
                   {renameFor === g ? (
                     <>
-                      <input className="text-input" data-testid="contacts-group-rename-input" value={renameText} maxLength={8}
+                      <input className="text-input" data-testid="contacts-group-rename-input" aria-label="分组名称" value={renameText} maxLength={8}
                         onChange={(e) => setRenameText(e.target.value)} />
                       <button type="button" className="ghost-button" data-testid="contacts-group-rename-ok"
                         onClick={async () => {
@@ -1896,7 +1900,7 @@ function MomentsTab() {
                 key={m.id}
                 className="moment-card"
                 testId={`moment-${m.id}`}
-                ariaLabel={`${m.authorFriendId ? displayName(authorMap.get(m.authorFriendId) ?? { name: m.authorName }) : m.authorName}的动态`}
+                nested
                 onClick={() => navigate(`/moment/${m.id}`)}
                 onLongPress={() => setMenuFor(m)}
               >
@@ -2220,16 +2224,7 @@ function MeTab() {
         <div
           className="profile-card"
           data-testid="me-profile"
-          role="button"
-          tabIndex={0}
-          aria-label="编辑资料"
           onClick={() => navigate("/me-edit")}
-          onKeyDown={(e) => {
-            if (e.key === "Enter" || e.key === " ") {
-              e.preventDefault();
-              navigate("/me-edit");
-            }
-          }}
         >
           <Avatar src={profile?.avatar} name={profile?.name || "我"} size={60} />
           <div className="profile-card__text">

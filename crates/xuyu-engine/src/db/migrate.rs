@@ -72,7 +72,8 @@ pub fn prune_snapshots(snapshot_dir: &Path, keep: usize) {
     for entry in rd.flatten() {
         let p = entry.path();
         let name = p.file_name().and_then(|n| n.to_str()).unwrap_or("");
-        if p.extension().map(|e| e == "db").unwrap_or(false)
+        if entry.file_type().map(|t| t.is_file() && !t.is_symlink()).unwrap_or(false)
+            && p.extension().map(|e| e == "db").unwrap_or(false)
             && name.starts_with("pre-migrate-v")
         {
             let ts = entry
@@ -133,7 +134,9 @@ pub fn current_version(conn: &Connection) -> Result<i64> {
         None => Ok(0),
         Some(v) => v
             .parse::<i64>()
-            .map_err(|_| EngineError::Migration(format!("schema_version 非法: {v}"))),
+            .ok()
+            .filter(|n| *n >= 0)
+            .ok_or_else(|| EngineError::Migration(format!("schema_version 非法: {v}"))),
     }
 }
 
@@ -144,13 +147,19 @@ fn snapshot_database(
     from_version: i64,
     to_version: i64,
 ) -> Result<PathBuf> {
+    if std::fs::symlink_metadata(snapshot_dir)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err(EngineError::Migration("快照目录是符号链接，拒绝迁移快照".into()));
+    }
     std::fs::create_dir_all(snapshot_dir)?;
     let mut target = snapshot_dir.join(format!(
         "pre-migrate-v{from_version}-to-v{to_version}-{}.db",
         now_ms()
     ));
     let mut n = 0u32;
-    while target.exists() {
+    while std::fs::symlink_metadata(&target).is_ok() {
         n += 1;
         target = snapshot_dir.join(format!(
             "pre-migrate-v{from_version}-to-v{to_version}-{}-{n}.db",

@@ -1,4 +1,4 @@
-import { useEffect, useState } from "react";
+import { memo, useEffect, useState } from "react";
 import { Icon, type IconName } from "./Icon";
 import { PluginSlot } from "./PluginSlot";
 import { socialApi } from "../lib/api";
@@ -6,7 +6,7 @@ import { useLang, type I18nKey } from "../lib/i18n";
 import { navigate, TABS, type TabKey } from "../lib/router";
 
 /** 底部四 Tab：只在一级页渲染；键盘弹起时由 [data-keyboard="open"] 规则隐藏。 */
-export function TabBar({ active }: { active: TabKey }) {
+export const TabBar = memo(function TabBar({ active }: { active: TabKey }) {
   const { t } = useLang();
   const [unread, setUnread] = useState(0);
   const [momentsDot, setMomentsDot] = useState(false);
@@ -102,4 +102,4 @@ export function TabBar({ active }: { active: TabKey }) {
       })}
     </nav>
   );
-}
+});

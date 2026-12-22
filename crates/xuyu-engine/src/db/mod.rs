@@ -46,6 +46,8 @@ impl Database {
 
     fn configure(&self) -> Result<()> {
         self.conn.pragma_update(None, "foreign_keys", "ON")?;
+        // secure_delete：删除时覆写旧内容，清空/删朋友后 freelist 不留可恢复原文。
+        self.conn.pragma_update(None, "secure_delete", "ON")?;
         self.conn.busy_timeout(Duration::from_secs(5))?;
         if self.path.is_some() {
             let _: String = self
@@ -99,4 +101,13 @@ impl Database {
         tx.commit()?;
         Ok(value)
     }
+}
+/// COMMIT 失败时尝试 ROLLBACK：手写事务的 COMMIT 本身失败若直接返回，
+/// 事务可能仍悬空，后续无关写操作提交时会把本应回滚的数据一并带上。
+pub fn commit_or_rollback(conn: &Connection) -> Result<()> {
+    if let Err(e) = conn.execute("COMMIT", []) {
+        let _ = conn.execute("ROLLBACK", []);
+        return Err(e.into());
+    }
+    Ok(())
 }

@@ -417,7 +417,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
                   className="text-input"
                   type="time"
                   value={values[SETTING_KEYS.notifyQuietStart] || "23:00"}
-                  data-testid="p14-quiet-start"
+                  data-testid="p14-quiet-start" aria-label="免打扰开始时间"
                   onChange={(e) => void set(SETTING_KEYS.notifyQuietStart, e.target.value)}
                 />
                 <span>{t("notify.quietTo")}</span>
@@ -425,7 +425,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
                   className="text-input"
                   type="time"
                   value={values[SETTING_KEYS.notifyQuietEnd] || "08:00"}
-                  data-testid="p14-quiet-end"
+                  data-testid="p14-quiet-end" aria-label="免打扰结束时间"
                   onChange={(e) => void set(SETTING_KEYS.notifyQuietEnd, e.target.value)}
                 />
               </div>

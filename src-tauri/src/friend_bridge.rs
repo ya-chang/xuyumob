@@ -503,9 +503,28 @@ pub fn friend_name_exists(
 /// 删朋友 = 人设/记忆/摘要/世界书/记录全删（软删除）。与「删会话」不同。
 #[tauri::command]
 pub fn friend_delete(state: State<'_, AppState>, id: String) -> Result<u32, String> {
+    crate::chat_bridge::cancel_job(&state, &id);
     let db = crate::state::lock_recover(&state.db);
+    let exists: i64 = db
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM friends WHERE id = ?1 AND deleted_at IS NULL",
+            [&id],
+            |r| r.get(0),
+        )
+        .map_err(|e| e.to_string())?;
+    if exists == 0 {
+        return Err("朋友不存在".to_string());
+    }
     let n = purge_friend(db.conn(), &id, now_ms()).map_err(|e| e.to_string())?;
     drop(db);
+    // 情绪文件同步删（safe_id 映射与引擎一致）。
+    let _ = std::fs::remove_file(
+        state
+            .data_dir
+            .join("emotions")
+            .join(format!("{}.json", xuyu_engine::engine::emotion::safe_id(&id))),
+    );
     // 该朋友专属聊天背景文件同步删（id 白名单字符才拼路径）。
     if !id.is_empty()
         && id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
@@ -514,7 +533,7 @@ pub fn friend_delete(state: State<'_, AppState>, id: String) -> Result<u32, Stri
             state.data_dir.join("chat-bg").join(format!("{id}.img")),
         );
     }
-    state.engine.memory.invalidate_session(&id);
+    state.engine.invalidate_session(&id);
     Ok(n as u32)
 }
 

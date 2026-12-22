@@ -421,6 +421,9 @@ pub fn friend_pack_preview(
     b64: String,
     password: Option<String>,
 ) -> Result<xuyu_engine::backup::FriendPackPreview, String> {
+    if b64.len() > 700 * 1024 * 1024 {
+        return Err("数据包过大".to_string());
+    }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(b64.trim())
         .map_err(|e| format!("数据包解码失败: {e}"))?;
@@ -428,7 +431,7 @@ pub fn friend_pack_preview(
 }
 
 #[tauri::command]
-pub fn friend_pack_import(
+pub async fn friend_pack_import(
     state: State<'_, AppState>,
     b64: String,
     password: Option<String>,
@@ -445,6 +448,11 @@ pub fn friend_pack_import(
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(b64.trim())
         .map_err(|e| format!("数据包解码失败: {e}"))?;
+    state
+        .data_epoch
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    crate::chat_bridge::cancel_all_jobs(&state);
+    let _gen_guard = state.gen_lock.lock().await;
     let report = {
         let db = crate::state::lock_recover(&state.db);
         xuyu_engine::backup::import_friend_pack(
@@ -457,7 +465,7 @@ pub fn friend_pack_import(
         )
         .map_err(|e| e.to_string())?
     };
-    state.engine.memory.invalidate_all();
+    state.engine.invalidate_all();
     Ok(report)
 }
 

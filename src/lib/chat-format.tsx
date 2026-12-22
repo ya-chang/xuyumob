@@ -49,7 +49,36 @@ function renderTextWithStickers(text: string, keyPrefix: string): ReactNode[] {
   return out;
 }
 
+/**
+ * 解析结果 LRU 缓存：气泡 memo 的 memoKey（busy 等）变化会整列重渲染，
+ * 同文重复解析是纯浪费。节点不可变可跨父级复用；上限 128 条、单条 ≤4000 字，
+ * 流式中间文本只会轮换缓存不会无限增长。
+ */
+const RICH_CACHE_MAX = 128;
+const richCache = new Map<string, ReactNode[]>();
+
 export function renderRich(text: string): ReactNode[] {
+  const cacheable = text.length <= 4000;
+  if (cacheable) {
+    const hit = richCache.get(text);
+    if (hit) {
+      richCache.delete(text);
+      richCache.set(text, hit);
+      return hit;
+    }
+  }
+  const nodes = parseRich(text);
+  if (cacheable) {
+    richCache.set(text, nodes);
+    if (richCache.size > RICH_CACHE_MAX) {
+      const oldest = richCache.keys().next().value;
+      if (oldest != null) richCache.delete(oldest);
+    }
+  }
+  return nodes;
+}
+
+function parseRich(text: string): ReactNode[] {
   const nodes: ReactNode[] = [];
   const segments = text.split(/```/);
   segments.forEach((seg, i) => {
@@ -61,7 +90,8 @@ export function renderRich(text: string): ReactNode[] {
       );
       return;
     }
-    seg.split("\n").forEach((line, j) => {
+    const lines = seg.split("\n");
+    lines.forEach((line, j) => {
       const parts: ReactNode[] = [];
       let rest = line;
       let key = 0;
@@ -82,18 +112,23 @@ export function renderRich(text: string): ReactNode[] {
             </a>,
           );
         } else {
+          // 裸链接尾随的中英文标点不属于 URL（「看 https://x.com。」句号剥回正文）
+          const trimmed = m[5].replace(/[，。！？、；：,.!?;:'"”’）】》]+$/, "");
+          const bare = /^https?:\/\/[^/]/.test(trimmed) ? trimmed : m[5];
           parts.push(
-            <a className="msg-link" href={m[5]} target="_blank" rel="noopener noreferrer" key={key++} data-testid="msg-link">
-              {m[5]}
+            <a className="msg-link" href={bare} target="_blank" rel="noopener noreferrer" key={key++} data-testid="msg-link">
+              {bare}
             </a>,
           );
+          rest = rest.slice(m.index + bare.length);
+          continue;
         }
         rest = rest.slice(m.index + m[0].length);
       }
       nodes.push(
         <span className="msg-line" key={`t-${i}-${j}`}>
           {parts}
-          {j < seg.split("\n").length - 1 ? <br /> : null}
+          {j < lines.length - 1 ? <br /> : null}
         </span>,
       );
     });

@@ -86,7 +86,7 @@ fn parse_worldbook(root: &Value) -> Vec<WorldbookEntry> {
         .or_else(|| root.get("worldbook").and_then(Value::as_array));
     let mut out = Vec::new();
     if let Some(entries) = entries {
-        for (i, e) in entries.iter().enumerate() {
+        for (i, e) in entries.iter().take(500).enumerate() {
             // V2 规范字段是 key（数组），旧卡/自定义卡兼容 keys / keywords
             let keys: Vec<String> = e
                 .get("key")
@@ -96,6 +96,8 @@ fn parse_worldbook(root: &Value) -> Vec<WorldbookEntry> {
                 .map(|arr| {
                     arr.iter()
                         .filter_map(Value::as_str)
+                        .filter(|k| k.chars().count() <= 100)
+                        .take(50)
                         .map(str::to_string)
                         .collect()
                 })
@@ -136,6 +138,9 @@ fn parse_worldbook(root: &Value) -> Vec<WorldbookEntry> {
 /// 解析 V2 JSON 文本（白名单字段；extensions 等一律丢弃，防泄漏 API 信息）。
 /// 兼容标准 V2 包装 {spec:"chara_card_v2", data:{…}} 与平铺 JSON / PNG 内嵌卡。
 pub fn parse_chara_json(text: &str) -> Result<CharaCard, CharaError> {
+    if text.len() > 20 * 1024 * 1024 {
+        return Err(CharaError::Json("角色卡 JSON 过大".to_string()));
+    }
     let root: Value =
         serde_json::from_str(text).map_err(|e| CharaError::Json(e.to_string()))?;
     // 标准 V2：字段在 data 下；平铺卡直接用 root
@@ -148,12 +153,23 @@ pub fn parse_chara_json(text: &str) -> Result<CharaCard, CharaError> {
     if name.is_empty() {
         return Err(CharaError::MissingName);
     }
+    // 字段体量封顶：恶意卡可带 MB 级人设/世界书，导入后每轮都进上下文烧 Token。
+    if name.chars().count() > 200 {
+        return Err(CharaError::Json("角色卡名字过长".to_string()));
+    }
+    for key in ["description", "personality", "scenario", "first_mes", "mes_example", "system_prompt"] {
+        if json_str(&data, key).len() > 200_000 {
+            return Err(CharaError::Json(format!("角色卡字段 {key} 过大")));
+        }
+    }
     let tags = data
         .get("tags")
         .and_then(Value::as_array)
         .map(|arr| {
             arr.iter()
                 .filter_map(Value::as_str)
+                .filter(|t| t.chars().count() <= 50)
+                .take(50)
                 .map(str::to_string)
                 .collect()
         })
@@ -164,6 +180,8 @@ pub fn parse_chara_json(text: &str) -> Result<CharaCard, CharaError> {
         .map(|arr| {
             arr.iter()
                 .filter_map(Value::as_str)
+                .filter(|g| g.len() <= 20_000)
+                .take(20)
                 .map(str::to_string)
                 .collect()
         })
@@ -177,17 +195,33 @@ pub fn parse_chara_json(text: &str) -> Result<CharaCard, CharaError> {
         mes_example: json_str(&data, "mes_example"),
         system_prompt: json_str(&data, "system_prompt"),
         tags,
-        worldbook: parse_worldbook(&data),
+        worldbook: {
+            let mut wb = parse_worldbook(&data);
+            for e in &mut wb {
+                e.title = e.title.chars().take(200).collect();
+                if e.content.len() > 50_000 {
+                    e.content = e.content.chars().take(50_000).collect();
+                }
+                e.priority = e.priority.clamp(-10_000, 10_000);
+            }
+            wb
+        },
         source_kind: "json".to_string(),
-        // 头像白名单：只接受内嵌 data URL 图片，外部 URL/路径一律丢弃。
+        // 头像白名单：只接受内嵌 data URL 位图（拒绝可带脚本的 SVG）、
+        // 外部 URL/路径一律丢弃，体积封顶。
         avatar: data
             .get("avatar")
             .and_then(Value::as_str)
-            .filter(|s| s.starts_with("data:image/"))
+            .filter(|s| {
+                s.len() <= 8 * 1024 * 1024
+                    && ["data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,", "data:image/gif;base64,"]
+                        .iter()
+                        .any(|p| s.starts_with(p))
+            })
             .map(str::to_string),
         alternate_greetings,
-        creator: json_str(&data, "creator"),
-        character_version: json_str(&data, "character_version"),
+        creator: json_str(&data, "creator").chars().take(100).collect(),
+        character_version: json_str(&data, "character_version").chars().take(100).collect(),
     })
 }
 
@@ -246,6 +280,7 @@ fn extract_png_chara_json(bytes: &[u8]) -> Result<String, CharaError> {
         return Err(CharaError::UnsupportedFormat);
     }
     let mut pos = 8usize;
+    let mut found: Option<String> = None;
     while pos + 8 <= bytes.len() {
         let len = u32::from_be_bytes(bytes[pos..pos + 4].try_into().map_err(|_| CharaError::PngNoCharaChunk)?) as usize;
         let kind = &bytes[pos + 4..pos + 8];
@@ -255,6 +290,16 @@ fn extract_png_chara_json(bytes: &[u8]) -> Result<String, CharaError> {
             .filter(|&e| e + 4 <= bytes.len())
             .ok_or(CharaError::PngNoCharaChunk)?;
         let data = &bytes[data_start..data_end];
+        // chunk CRC 校验：篡改/损坏的卡图不继续解析。
+        let stored_crc = u32::from_be_bytes(
+            bytes[data_end..data_end + 4].try_into().map_err(|_| CharaError::PngNoCharaChunk)?,
+        );
+        let mut crc = flate2::Crc::new();
+        crc.update(kind);
+        crc.update(data);
+        if crc.sum() != stored_crc {
+            return Err(CharaError::Decompress("PNG chunk CRC 校验失败".to_string()));
+        }
         let mut payload: Option<&[u8]> = None;
         if kind == b"tEXt" {
             if let Some(zero) = data.iter().position(|&b| b == 0) {
@@ -282,22 +327,31 @@ fn extract_png_chara_json(bytes: &[u8]) -> Result<String, CharaError> {
             }
         }
         if let Some(raw) = payload {
-            return std::str::from_utf8(raw)
-                .map(str::to_string)
-                .map_err(|e| CharaError::Decompress(e.to_string()));
+            // 多个 chara chunk 时拒绝：不同解析器取首/取尾不一致是造假面。
+            if found.is_some() {
+                return Err(CharaError::Decompress("PNG 含多个 chara 数据块".to_string()));
+            }
+            found = Some(
+                std::str::from_utf8(raw)
+                    .map(str::to_string)
+                    .map_err(|e| CharaError::Decompress(e.to_string()))?,
+            );
         }
         pos = data_end + 4; // 跳过 CRC
         if kind == b"IEND" {
             break;
         }
     }
-    Err(CharaError::PngNoCharaChunk)
+    found.ok_or(CharaError::PngNoCharaChunk)
 }
 
 /// 解析角色卡文件字节：自动识别 JSON / PNG。不做任何落库。
 pub fn parse_chara_bytes(bytes: &[u8]) -> Result<CharaCard, CharaError> {
     if bytes.is_empty() {
         return Err(CharaError::Empty);
+    }
+    if bytes.len() > 32 * 1024 * 1024 {
+        return Err(CharaError::Json("角色卡文件过大".to_string()));
     }
     let trimmed_start = bytes.iter().position(|&b| !b.is_ascii_whitespace());
     if let Some(i) = trimmed_start {
@@ -319,10 +373,14 @@ pub fn parse_chara_bytes(bytes: &[u8]) -> Result<CharaCard, CharaError> {
             return Err(CharaError::Decompress("卡内嵌数据过大".to_string()));
         }
         let mut inflated = Vec::new();
+        // take(MAX+1) 区分「恰好到顶」与「超限被截断」：旧实现截断后继续当完整内容解析。
         ZlibDecoder::new(&compressed[..])
-            .take(MAX_CARD_INFLATED)
+            .take(MAX_CARD_INFLATED + 1)
             .read_to_end(&mut inflated)
             .map_err(|e| CharaError::Decompress(format!("zlib：{e}")))?;
+        if inflated.len() as u64 > MAX_CARD_INFLATED {
+            return Err(CharaError::Decompress("卡内嵌数据解压后过大".to_string()));
+        }
         let inner_b64 = std::str::from_utf8(&inflated)
             .map_err(|e| CharaError::Decompress(format!("内容不是文本：{e}")))?;
         if inner_b64.len() as u64 > MAX_CARD_INFLATED {

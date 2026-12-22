@@ -31,7 +31,7 @@ export default class ErrorBoundary extends Component<Props, State> {
   render(): ReactNode {
     if (this.state.error) {
       return (
-        <div className="error-boundary" data-testid="error-boundary">
+        <div className="error-boundary" data-testid="error-boundary" role="alert">
           <div className="error-boundary__card">
             <p className="error-boundary__title">页面出了点问题</p>
             <p className="error-boundary__hint">刚才的操作没有完成，你的数据不受影响。</p>

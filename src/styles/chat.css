@@ -223,7 +223,7 @@
   display: grid;
   place-items: center;
   color: #fff;
-  font-size: 15px;
+  font-size: calc(15px * var(--font-scale, 1));
   font-weight: var(--fw-semibold);
   line-height: 1;
 }
@@ -839,7 +839,7 @@
   place-items: center;
   background: var(--accent);
   color: #fff;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale, 1));
   line-height: 1;
 }
 .chat-page .voice-bubble__wave {

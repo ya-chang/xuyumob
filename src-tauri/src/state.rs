@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::AtomicBool;
+use std::sync::atomic::{AtomicBool, AtomicU64};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 
 use tauri::async_runtime::JoinHandle;
@@ -74,6 +74,9 @@ pub struct AppState {
     /// 全局生成锁（M2 审计④）：Memory/Emotion 的「当前角色」是共享状态，
     /// 两位朋友同时生成会把记录/情感串到对方头上；整条生成管线持锁串行执行。
     pub gen_lock: Arc<tokio::sync::Mutex<()>>,
+    /// 数据纪元：清空/导入时递增，在途生成任务收尾时据此放弃落库，
+    /// 防清空/恢复后被旧回复写回（复活已删数据）。
+    pub data_epoch: Arc<AtomicU64>,
 }
 
 impl AppState {
@@ -86,6 +89,9 @@ impl AppState {
 /// ① `sk-xxxx` 长串；② `Bearer <token>`（含小写 bearer）；③ 疑似密钥长串
 /// （≥40 位 base64/hex 字符且大小写+数字混合）。普通句子/URL 不受影响。
 pub fn sanitize_log_message(message: &str) -> String {
+    // 先走引擎统一脱敏（api_key/apiKey/x-api-key/Authorization Basic 等赋值形态），
+    // 再走下方长串启发式。
+    let message = &xuyu_engine::providers::redact_secrets(message);
     let bytes = message.as_bytes();
     let mut out = String::with_capacity(message.len());
     let mut i = 0usize;
@@ -163,8 +169,26 @@ fn rotate_logs(log_dir: &Path) {
 }
 
 pub fn append_log(log_dir: &Path, level: &str, message: &str) -> std::io::Result<()> {
+    if fs::symlink_metadata(log_dir)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "日志目录是符号链接",
+        ));
+    }
     fs::create_dir_all(log_dir)?;
     let path = log_dir.join("app.log");
+    if fs::symlink_metadata(&path)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "日志文件是符号链接",
+        ));
+    }
     if let Ok(meta) = fs::metadata(&path) {
         if meta.len() >= MAX_LOG_BYTES {
             rotate_logs(log_dir);
@@ -172,6 +196,10 @@ pub fn append_log(log_dir: &Path, level: &str, message: &str) -> std::io::Result
     }
     let capped: String = message.chars().take(8192).collect();
     let clean = sanitize_log_message(&capped).replace(['\r', '\n'], " ");
+    let level = match level {
+        "INFO" | "WARN" | "ERROR" | "PANIC" | "DEBUG" => level,
+        _ => "INFO",
+    };
     let line = format!("{} {} {}\n", now_ms(), level, clean);
     let mut file = fs::OpenOptions::new().create(true).append(true).open(path)?;
     file.write_all(line.as_bytes())
@@ -199,16 +227,31 @@ fn open_or_recover(
     match try_open() {
         Ok((db, report)) => Ok((db, report, None)),
         Err(reason) => {
-            // 降级拒绝不是损坏：直接失败并明示升级，绝不重建清库。
-            if reason.contains("数据来自更新版本") {
+            // 只有明确的损坏类错误才重建：降级、磁盘满、权限、快照失败等
+            // 非损坏错误直接失败明示，绝不把好库改名成 corrupt 造成「数据全丢」。
+            let lower = reason.to_ascii_lowercase();
+            let is_corrupt = lower.contains("not a database")
+                || lower.contains("database disk image is malformed")
+                || lower.contains("file is encrypted")
+                || lower.contains("database header")
+                || reason.contains("schema_version 非法");
+            if !is_corrupt {
                 return Err(reason);
             }
             let ts = xuyu_engine::time::now_ms();
             let corrupt = db_path.with_file_name(format!("xuyu.db.corrupt-{ts}"));
-            let _ = std::fs::rename(db_path, &corrupt);
-            // WAL/SHM 与坏库同源：随重建一并移除（主库文件已保留证据，避免误读旧日志）。
-            let _ = std::fs::remove_file(db_path.with_extension("db-wal"));
-            let _ = std::fs::remove_file(db_path.with_extension("db-shm"));
+            std::fs::rename(db_path, &corrupt)
+                .map_err(|e| format!("{reason}；坏库改名保留失败：{e}"))?;
+            // WAL/SHM 随坏库一并改名保留（可能含最新提交，不直接删除）。
+            let _ = std::fs::rename(
+                db_path.with_extension("db-wal"),
+                corrupt.with_extension("corrupt-wal"),
+            );
+            let _ = std::fs::rename(
+                db_path.with_extension("db-shm"),
+                corrupt.with_extension("corrupt-shm"),
+            );
+            prune_corrupt_backups(db_path, 5);
             let mut db = Database::open(db_path).map_err(|e| format!("重建数据库失败: {e}"))?;
             let report = db
                 .migrate(snapshot_dir)
@@ -225,6 +268,36 @@ fn open_or_recover(
                 )),
             ))
         }
+    }
+}
+
+/// 坏库证据保留上限：超出删最旧（只删 xuyu.db.corrupt-* 普通文件）。
+fn prune_corrupt_backups(db_path: &Path, keep: usize) {
+    let Some(dir) = db_path.parent() else { return };
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    let mut files: Vec<(std::time::SystemTime, PathBuf)> = rd
+        .flatten()
+        .filter(|e| {
+            e.file_type().map(|t| t.is_file() && !t.is_symlink()).unwrap_or(false)
+                && e.file_name().to_string_lossy().starts_with("xuyu.db.corrupt-")
+                && !e.file_name().to_string_lossy().ends_with("-wal")
+                && !e.file_name().to_string_lossy().ends_with("-shm")
+        })
+        .map(|e| {
+            (
+                e.metadata()
+                    .and_then(|m| m.modified())
+                    .unwrap_or(std::time::SystemTime::UNIX_EPOCH),
+                e.path(),
+            )
+        })
+        .collect();
+    if files.len() <= keep {
+        return;
+    }
+    files.sort_by_key(|(ts, _)| *ts);
+    for (_, p) in files.iter().take(files.len() - keep) {
+        let _ = fs::remove_file(p);
     }
 }
 
@@ -258,13 +331,16 @@ pub fn init_state(data_dir: &Path) -> Result<AppState, String> {
         engine,
         jobs: Arc::new(Mutex::new(HashMap::new())),
         gen_lock: Arc::new(tokio::sync::Mutex::new(())),
+        data_epoch: Arc::new(AtomicU64::new(0)),
         db_recovery,
     };
 
     // P02 D7A：首次启动预置 1 位可删示例朋友（删除后不复活、升级不重复预置）。
     {
         let db_guard = lock_recover(&state.db);
-        let _ = xuyu_engine::db::social_ops::seed_example_friend_if_needed(db_guard.conn());
+        if let Err(e) = xuyu_engine::db::social_ops::seed_example_friend_if_needed(db_guard.conn()) {
+            let _ = append_log(&state.log_dir, "WARN", &format!("示例朋友预置失败：{e}"));
+        }
     }
 
     state.log(

@@ -129,23 +129,39 @@ pub fn read_zip_entries_with_limits(
         i -= 1;
     }
     let eocd = eocd.ok_or_else(|| err("插件包不是合法 zip（缺中央目录尾）"))?;
+    // EOCD 造假校验：comment 必须恰好到文件尾（尾随垃圾/拼接包拒绝）、
+    // 不支持多磁盘、中央目录区间必须恰好落在 EOCD 之前。
+    let disk_no = u16::from_le_bytes([bytes[eocd + 4], bytes[eocd + 5]]);
+    let cd_disk = u16::from_le_bytes([bytes[eocd + 6], bytes[eocd + 7]]);
+    let entries_this_disk = u16::from_le_bytes([bytes[eocd + 8], bytes[eocd + 9]]) as usize;
     let total_entries = u16::from_le_bytes([bytes[eocd + 10], bytes[eocd + 11]]) as usize;
+    let cd_size = u32::from_le_bytes([bytes[eocd + 12], bytes[eocd + 13], bytes[eocd + 14], bytes[eocd + 15]]) as usize;
     let cd_offset = u32::from_le_bytes([bytes[eocd + 16], bytes[eocd + 17], bytes[eocd + 18], bytes[eocd + 19]]) as usize;
+    let comment_len = u16::from_le_bytes([bytes[eocd + 20], bytes[eocd + 21]]) as usize;
+    if disk_no != 0 || cd_disk != 0 || entries_this_disk != total_entries {
+        return Err(err("插件包不是合法 zip（多磁盘包不支持）"));
+    }
+    if eocd.checked_add(22 + comment_len) != Some(n) {
+        return Err(err("插件包不是合法 zip（尾部数据与声明不符）"));
+    }
     if total_entries > limits.max_entries {
         return Err(err(format!("zip 条目数超上限（{}）", limits.max_entries)));
     }
-    if cd_offset > n {
-        return Err(err("插件包中央目录损坏（偏移越界）"));
+    if cd_offset.checked_add(cd_size) != Some(eocd) {
+        return Err(err("插件包中央目录损坏（区间与声明不符）"));
     }
 
     let mut out: Vec<(String, Vec<u8>)> = Vec::with_capacity(total_entries);
+    let mut ranges: Vec<(usize, usize)> = Vec::with_capacity(total_entries);
     let mut total_uncompressed: usize = 0;
     let mut p = cd_offset;
     for _ in 0..total_entries {
         if p + 46 > n || &bytes[p..p + 4] != [0x50, 0x4b, 0x01, 0x02] {
             return Err(err("插件包中央目录损坏"));
         }
+        let flags = u16::from_le_bytes([bytes[p + 8], bytes[p + 9]]);
         let method = u16::from_le_bytes([bytes[p + 10], bytes[p + 11]]);
+        let crc = u32::from_le_bytes([bytes[p + 16], bytes[p + 17], bytes[p + 18], bytes[p + 19]]);
         let csize = u32::from_le_bytes([bytes[p + 20], bytes[p + 21], bytes[p + 22], bytes[p + 23]]) as usize;
         let usize_ = u32::from_le_bytes([bytes[p + 24], bytes[p + 25], bytes[p + 26], bytes[p + 27]]) as usize;
         let name_len = u16::from_le_bytes([bytes[p + 28], bytes[p + 29]]) as usize;
@@ -157,7 +173,19 @@ pub fn read_zip_entries_with_limits(
             .filter(|e| *e <= n)
             .ok_or_else(|| err("插件包中央目录损坏（文件名越界）"))?;
         let name_bytes = &bytes[p + 46..name_end];
-        let name = String::from_utf8_lossy(name_bytes).to_string();
+        // 文件名必须严格 UTF-8 且无控制字符：lossy 转换会让不同字节名规范化碰撞，
+        // 校验与落盘可能读到不同条目。
+        if name_len == 0 || name_len > 1024 || name_bytes.iter().any(|b| *b < 0x20 || *b == 0x7f) {
+            return Err(err("插件包中央目录损坏（文件名不合法）"));
+        }
+        let name = String::from_utf8(name_bytes.to_vec())
+            .map_err(|_| err("插件包中央目录损坏（文件名非 UTF-8）"))?;
+        if flags & 0x1 != 0 {
+            return Err(err(format!("zip 条目已加密，不支持：{name}")));
+        }
+        if csize == 0xffff_ffff || usize_ == 0xffff_ffff || local_off == 0xffff_ffff {
+            return Err(err(format!("zip64 条目不支持：{name}")));
+        }
         if out.iter().any(|(existing, _)| existing == &name) {
             return Err(err(format!("zip 含重名条目：{name}")));
         }
@@ -171,20 +199,53 @@ pub fn read_zip_entries_with_limits(
             return Err(err(format!("插件包疑似压缩炸弹：{name}")));
         }
         // 只收集文件（目录名以 / 结尾）；解压内容在 local header 之后。
-        if !name.ends_with('/') {
+        if name.ends_with('/') {
+            if csize != 0 || usize_ != 0 {
+                return Err(err(format!("zip 目录条目带数据：{name}")));
+            }
+        } else {
+            if csize > limits.max_single_file.saturating_add(1024 * 1024) {
+                return Err(err(format!("zip 内文件压缩数据过大：{name}")));
+            }
             let lp = local_off;
-            if lp + 30 > n || &bytes[lp..lp + 4] != [0x50, 0x4b, 0x03, 0x04] {
+            if lp + 30 > cd_offset || &bytes[lp..lp + 4] != [0x50, 0x4b, 0x03, 0x04] {
                 return Err(err(format!("插件包文件头损坏：{name}")));
             }
+            // 本地头必须与中央目录一致（文件名/方式/flags；无 data descriptor 时
+            // crc 与大小也必须一致）——两处不一致是造假包让不同解析器读到不同内容的经典手法。
+            let l_flags = u16::from_le_bytes([bytes[lp + 6], bytes[lp + 7]]);
+            let l_method = u16::from_le_bytes([bytes[lp + 8], bytes[lp + 9]]);
+            let l_crc = u32::from_le_bytes([bytes[lp + 14], bytes[lp + 15], bytes[lp + 16], bytes[lp + 17]]);
+            let l_csize = u32::from_le_bytes([bytes[lp + 18], bytes[lp + 19], bytes[lp + 20], bytes[lp + 21]]) as usize;
+            let l_usize = u32::from_le_bytes([bytes[lp + 22], bytes[lp + 23], bytes[lp + 24], bytes[lp + 25]]) as usize;
             let l_name_len = u16::from_le_bytes([bytes[lp + 26], bytes[lp + 27]]) as usize;
             let l_extra_len = u16::from_le_bytes([bytes[lp + 28], bytes[lp + 29]]) as usize;
-            let data_start = lp
-                .checked_add(30 + l_name_len + l_extra_len)
+            if l_flags != flags || l_method != method {
+                return Err(err(format!("zip 本地头与中央目录不符：{name}")));
+            }
+            if flags & 0x8 == 0 && (l_crc != crc || l_csize != csize || l_usize != usize_) {
+                return Err(err(format!("zip 本地头与中央目录不符：{name}")));
+            }
+            let l_name_start = lp + 30;
+            let l_name_end = l_name_start
+                .checked_add(l_name_len)
+                .filter(|e| *e <= cd_offset)
+                .ok_or_else(|| err(format!("插件包文件头损坏：{name}")))?;
+            if &bytes[l_name_start..l_name_end] != name_bytes {
+                return Err(err(format!("zip 本地头与中央目录文件名不符：{name}")));
+            }
+            let data_start = l_name_end
+                .checked_add(l_extra_len)
                 .ok_or_else(|| err(format!("插件包数据越界：{name}")))?;
             let data_end = data_start
                 .checked_add(csize)
-                .filter(|e| *e <= n)
+                .filter(|e| *e <= cd_offset)
                 .ok_or_else(|| err(format!("插件包数据越界：{name}")))?;
+            // 条目区间（本地头+数据）不得与其它条目重叠：重叠是多义解析的造假面。
+            if ranges.iter().any(|(a, b)| lp < *b && *a < data_end) {
+                return Err(err(format!("zip 条目数据区间重叠：{name}")));
+            }
+            ranges.push((lp, data_end));
             let raw = &bytes[data_start..data_end];
             let data = match method {
                 0 => raw.to_vec(),
@@ -205,6 +266,12 @@ pub fn read_zip_entries_with_limits(
             if data.len() != usize_ {
                 return Err(err(format!("zip 条目大小与声明不符：{name}")));
             }
+            // CRC32 校验：大小不变的内容篡改（stored 直改/deflate 同长替换）在此拦截。
+            let mut crc_calc = flate2::Crc::new();
+            crc_calc.update(&data);
+            if crc_calc.sum() != crc {
+                return Err(err(format!("zip 条目 CRC 校验失败（内容被篡改）：{name}")));
+            }
             total_uncompressed += data.len();
             // M5 修复轮 P1-23：解压总量限额——多条目各 10MB 可堆到 GB 级（zip 炸弹）。
             if total_uncompressed > limits.max_total_uncompressed {
@@ -214,8 +281,25 @@ pub fn read_zip_entries_with_limits(
         }
         p = p
             .checked_add(46 + name_len + extra_len + comment_len)
-            .filter(|e| *e <= n)
+            .filter(|e| *e <= eocd)
             .ok_or_else(|| err("插件包中央目录损坏（条目越界）"))?;
+    }
+    if p != eocd {
+        return Err(err("插件包中央目录损坏（长度与声明不符）"));
+    }
+    // 文件/目录路径冲突（a 与 a/b 并存）整包拒绝：落盘时写一半才失败会留残缺目录。
+    {
+        let names: std::collections::HashSet<&str> =
+            out.iter().map(|(n, _)| n.as_str()).collect();
+        for (name, _) in &out {
+            let mut anc = name.as_str();
+            while let Some(idx) = anc.rfind('/') {
+                anc = &anc[..idx];
+                if names.contains(anc) {
+                    return Err(err(format!("zip 含文件/目录路径冲突：{name}")));
+                }
+            }
+        }
     }
     Ok(out)
 }
@@ -240,7 +324,7 @@ fn check_entry_name(name: &str) -> Result<(), DbError> {
 }
 
 /// M4 审计③：插件 id 统一白名单校验（install_root.join(id) 防路径穿越）。
-fn check_plugin_id(id: &str) -> Result<(), DbError> {
+pub(crate) fn check_plugin_id(id: &str) -> Result<(), DbError> {
     if id.is_empty()
         || id.len() > 64
         || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
@@ -265,7 +349,9 @@ fn check_theme_variables(json_text: &str) -> Result<serde_json::Value, DbError> 
             || lower.contains("url(")
             || lower.contains("@import")
             || lower.contains("expression")
-            || s.contains([';', '<', '>', '{', '}', '\\'])
+            || lower.contains("javascript:")
+            || s.contains([';', '<', '>', '{', '}', '\\', '@', '`', '"', '\''])
+            || s.contains("/*")
         {
             return Err(err(format!("主题变量 {k} 的值不安全")));
         }
@@ -401,19 +487,30 @@ pub fn verify_signature(manifest: &PluginManifest, entries: &[(String, Vec<u8>)]
 
 /// M9⑫：从落盘目录重算签名（list 时校验，防安装后篡改）。
 fn disk_signature(install_root: &Path, id: &str) -> Option<String> {
+    if check_plugin_id(id).is_err() {
+        return None;
+    }
     let dir = install_root.join(id);
-    if !dir.is_dir() {
+    // 根目录是 symlink 时不跟随：签名不得读到插件目录外的内容。
+    let meta = std::fs::symlink_metadata(&dir).ok()?;
+    if meta.file_type().is_symlink() || !meta.is_dir() {
         return None;
     }
     let mut files = Vec::new();
-    collect_files_recursive(&dir, 3, &mut files);
+    collect_files_recursive(&dir, 8, &mut files);
     let mut items: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut total: u64 = 0;
     for f in files {
         let rel = f.strip_prefix(&dir).ok()?.to_string_lossy().replace('\\', "/");
         if rel == "manifest.json" {
             continue;
         }
-        let data = std::fs::read(&f).ok()?;
+        let len = std::fs::metadata(&f).ok()?.len();
+        total = total.checked_add(len)?;
+        if len > MAX_SINGLE_FILE_BYTES as u64 || total > MAX_PACKAGE_BYTES as u64 {
+            return None;
+        }
+        let data = read_file_capped(&f, MAX_SINGLE_FILE_BYTES as u64).ok()?;
         items.push((rel, data));
     }
     Some(package_signature(&items))
@@ -513,6 +610,11 @@ pub fn validate_package(bytes: &[u8]) -> Result<(PluginManifest, Vec<(String, Ve
     }
     // M9⑫：声明式 UI 扩展位白名单审核（挂点/文字/图标/动作动词），失败整包拒装。
     check_ui_entries(&manifest)?;
+    // 签名非空却验不过 = 内容与签名不一致（篡改/损坏），整包拒装；
+    // 旧实现只在 list 时标 verified=false，篡改包仍可安装并被主题/表情路径消费。
+    if !manifest.signature.is_empty() && !verify_signature(&manifest, &entries) {
+        return Err(err("插件包签名校验失败（内容与签名不符，疑似篡改）"));
+    }
     Ok((manifest, entries))
 }
 
@@ -525,39 +627,65 @@ pub fn install(
 ) -> Result<PluginManifest, DbError> {
     let (manifest, entries) = validate_package(bytes)?;
     check_plugin_id(&manifest.id)?;
+    if std::fs::symlink_metadata(install_root)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err(err("插件安装根目录是符号链接，拒绝安装"));
+    }
+    std::fs::create_dir_all(install_root)
+        .map_err(|e| err(format!("创建插件安装目录失败：{e}")))?;
     let dest = install_root.join(&manifest.id);
     let tmp = install_root.join(format!(".tmp-{}", manifest.id));
     let bak = install_root.join(format!(".bak-{}", manifest.id));
-    let _ = std::fs::remove_dir_all(&tmp);
-    let _ = std::fs::remove_dir_all(&bak);
+    // 可预测的 tmp/bak 路径若被预置 symlink，remove_dir_all/rename 语义不可控：
+    // 先按 symlink_metadata 清理（链接只删链接本身，绝不跟随删目标）。
+    remove_path_no_follow(&tmp);
+    remove_path_no_follow(&bak);
+    if std::fs::symlink_metadata(&dest)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err(err("插件安装目录是符号链接，拒绝安装（请手动清理）"));
+    }
 
     // 1) 全部解压到临时目录（校验通过后才可能触达正式目录）
-    std::fs::create_dir_all(&tmp).map_err(|e| err(format!("创建临时安装目录失败：{e}")))?;
-    for (name, data) in &entries {
-        let path = safe_join(&tmp, name)?;
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent).map_err(|e| err(format!("创建子目录失败：{e}")))?;
+    std::fs::create_dir(&tmp).map_err(|e| err(format!("创建临时安装目录失败：{e}")))?;
+    let write_tmp = (|| -> Result<(), DbError> {
+        for (name, data) in &entries {
+            let path = safe_join(&tmp, name)?;
+            if let Some(parent) = path.parent() {
+                std::fs::create_dir_all(parent).map_err(|e| err(format!("创建子目录失败：{e}")))?;
+            }
+            std::fs::write(&path, data).map_err(|e| err(format!("写入插件文件失败：{e}")))?;
         }
-        std::fs::write(&path, data).map_err(|e| err(format!("写入插件文件失败：{e}")))?;
+        Ok(())
+    })();
+    if let Err(e) = write_tmp {
+        remove_path_no_follow(&tmp);
+        return Err(e);
     }
 
     // 2) 原子替换：旧版改名 .bak，临时目录改名正式；失败恢复旧版
-    if dest.exists() {
-        std::fs::rename(&dest, &bak).map_err(|e| err(format!("旧版本暂存失败：{e}")))?;
+    if std::fs::symlink_metadata(&dest).is_ok() {
+        std::fs::rename(&dest, &bak).map_err(|e| {
+            remove_path_no_follow(&tmp);
+            err(format!("旧版本暂存失败：{e}"))
+        })?;
     }
     if let Err(e) = std::fs::rename(&tmp, &dest) {
-        if bak.exists() {
+        if std::fs::symlink_metadata(&bak).is_ok() {
             let _ = std::fs::rename(&bak, &dest);
         }
-        let _ = std::fs::remove_dir_all(&tmp);
+        remove_path_no_follow(&tmp);
         return Err(err(format!("安装目录替换失败：{e}")));
     }
 
     // 3) DB 事务写入；失败回滚文件（恢复旧版）
     let now = crate::time::now_ms();
     let rollback_files = || {
-        let _ = std::fs::remove_dir_all(&dest);
-        if bak.exists() {
+        remove_path_no_follow(&dest);
+        if std::fs::symlink_metadata(&bak).is_ok() {
             let _ = std::fs::rename(&bak, &dest);
         }
     };
@@ -580,8 +708,14 @@ pub fn install(
     );
     match upsert {
         Ok(_) => {
-            conn.execute("COMMIT", [])?;
-            let _ = std::fs::remove_dir_all(&bak);
+            // COMMIT 本身失败时事务可能仍悬空：必须尝试 ROLLBACK 并回滚文件，
+            // 否则后续无关写操作提交时会把本次登记一并带上。
+            if let Err(e) = conn.execute("COMMIT", []) {
+                let _ = conn.execute("ROLLBACK", []);
+                rollback_files();
+                return Err(err(format!("插件登记提交失败，已回滚：{e}")));
+            }
+            remove_path_no_follow(&bak);
         }
         Err(e) => {
             let _ = conn.execute("ROLLBACK", []);
@@ -590,6 +724,19 @@ pub fn install(
         }
     }
     Ok(manifest)
+}
+
+/// 删除路径但不跟随 symlink：链接只删链接本身，目录才递归删。
+pub(crate) fn remove_path_no_follow(path: &Path) {
+    match std::fs::symlink_metadata(path) {
+        Ok(m) if m.file_type().is_symlink() || !m.is_dir() => {
+            let _ = std::fs::remove_file(path);
+        }
+        Ok(_) => {
+            let _ = std::fs::remove_dir_all(path);
+        }
+        Err(_) => {}
+    }
 }
 
 fn safe_join(base: &Path, name: &str) -> Result<PathBuf, DbError> {
@@ -610,9 +757,17 @@ pub fn uninstall(conn: &rusqlite::Connection, install_root: &Path, id: &str) -> 
         rusqlite::params![format!("plugin.scope.{id}"), format!("plugin.tabbar.{id}")],
     );
     let dest = install_root.join(id);
-    if dest.exists() {
-        std::fs::remove_dir_all(&dest)
-            .map_err(|e| err(format!("插件已卸载登记，但目录删除失败（可手动清理）：{e}")))?;
+    if std::fs::symlink_metadata(&dest).is_ok() {
+        // dest 若被换成 symlink，只删链接本身，绝不递归删链接目标。
+        let r = if std::fs::symlink_metadata(&dest)
+            .map(|m| m.is_dir() && !m.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            std::fs::remove_dir_all(&dest)
+        } else {
+            std::fs::remove_file(&dest)
+        };
+        r.map_err(|e| err(format!("插件已卸载登记，但目录删除失败（可手动清理）：{e}")))?;
     }
     Ok(())
 }
@@ -651,8 +806,18 @@ pub fn list_installed(
     let mut out = Vec::new();
     for row in rows {
         let (id, name, version, kind, enabled, manifest_raw, _install_path) = row?;
-        let manifest: PluginManifest =
-            serde_json::from_str(&manifest_raw).unwrap_or(PluginManifest {
+        let parsed_manifest: Option<PluginManifest> = serde_json::from_str(&manifest_raw).ok();
+        let manifest_ok = parsed_manifest
+            .as_ref()
+            .map(|m| {
+                m.id == id
+                    && m.kind == kind
+                    && check_plugin_id(&id).is_ok()
+                    && valid_plugin_scope(&m.scope)
+            })
+            .unwrap_or(false);
+        let mut manifest: PluginManifest =
+            parsed_manifest.unwrap_or(PluginManifest {
                 id: id.clone(),
                 name: name.clone(),
                 version: version.clone(),
@@ -664,8 +829,17 @@ pub fn list_installed(
                 ui: Vec::new(),
                 signature: String::new(),
             });
+        if !manifest_ok {
+            // DB 行被导入包污染（id 穿越/manifest 与行不一致/scope 非法）：
+            // fail-closed——范围改非法值、签名改非空无效值，注入与挂点一律不生效，
+            // 且绝不拿非法 id 拼路径读盘。
+            manifest.scope = "invalid".to_string();
+            manifest.ui.clear();
+            manifest.signature = "invalid".to_string();
+        }
         // M9⑫：每次列出都按落盘内容重算签名（防安装后篡改）；未签名/不一致 = 隔离运行。
-        let verified = !manifest.signature.is_empty()
+        let verified = manifest_ok
+            && !manifest.signature.is_empty()
             && disk_signature(install_root, &id).as_deref() == Some(manifest.signature.as_str());
         out.push(InstalledPlugin {
             id,
@@ -697,6 +871,11 @@ fn collect_files_recursive(dir: &Path, depth: u32, out: &mut Vec<std::path::Path
     if depth == 0 || out.len() >= 2000 {
         return;
     }
+    // 根目录本身是 symlink 时不跟随（子项过滤挡不住根）。
+    match std::fs::symlink_metadata(dir) {
+        Ok(m) if m.is_dir() && !m.file_type().is_symlink() => {}
+        _ => return,
+    }
     let Ok(rd) = std::fs::read_dir(dir) else {
         return;
     };
@@ -720,7 +899,12 @@ fn collect_files_recursive(dir: &Path, depth: u32, out: &mut Vec<std::path::Path
 
 /// 封顶读文件：先看 metadata 再读，篡改/导入的大文件不整份进内存。
 fn read_file_capped(path: &Path, max: u64) -> Result<Vec<u8>, DbError> {
-    let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+    let meta = std::fs::symlink_metadata(path)
+        .map_err(|e| err(format!("读取插件文件失败：{e}")))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(err(format!("插件文件不是普通文件：{}", path.display())));
+    }
+    let len = meta.len();
     if len > max {
         return Err(err(format!("插件文件过大：{}", path.display())));
     }
@@ -811,6 +995,24 @@ pub fn theme_variables(install_root: &Path, id: &str) -> Result<serde_json::Valu
     check_theme_variables(&String::from_utf8_lossy(&data))
 }
 
+/// 市场/下载 URL 严格校验：必须 https、带主机、无 userinfo（https://可信名@evil
+/// 这类前缀蒙混拒绝）、无片段、长度封顶。
+fn check_https_url(url: &str) -> Result<(), DbError> {
+    if url.len() > 2048 || url.chars().any(|c| c.is_control()) {
+        return Err(err("URL 过长或含控制字符"));
+    }
+    let parsed = url::Url::parse(url).map_err(|_| err("URL 非法"))?;
+    if parsed.scheme() != "https"
+        || parsed.host_str().map(|h| h.is_empty()).unwrap_or(true)
+        || !parsed.username().is_empty()
+        || parsed.password().is_some()
+        || parsed.fragment().is_some()
+    {
+        return Err(err("URL 必须为带主机的 https 且不带认证串/片段"));
+    }
+    Ok(())
+}
+
 /// M4 审计③：registry 条目 schema 校验（字段/类型/https/哈希格式），不合法视同该源失败。
 fn check_registry_items(items: &serde_json::Value) -> Result<(), DbError> {
     let arr = items.as_array().ok_or_else(|| err("市场数据须为 JSON 数组"))?;
@@ -840,9 +1042,7 @@ fn check_registry_items(items: &serde_json::Value) -> Result<(), DbError> {
             other => return Err(err(format!("市场条目 #{i} kind 非法：{other}"))),
         }
         let url = need("downloadUrl")?;
-        if !url.starts_with("https://") {
-            return Err(err(format!("市场条目 #{i} 下载地址必须为 https")));
-        }
+        check_https_url(&url).map_err(|_| err(format!("市场条目 #{i} 下载地址必须为 https")))?;
         let sha = need("sha256")?;
         if sha.len() != 64 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err(err(format!("市场条目 #{i} sha256 格式非法")));
@@ -855,8 +1055,8 @@ fn check_registry_items(items: &serde_json::Value) -> Result<(), DbError> {
 pub async fn fetch_registry(urls: &[String]) -> Result<(String, serde_json::Value), DbError> {
     let mut last_err = "无可用市场源".to_string();
     for url in urls.iter().take(3) {
-        if !url.starts_with("https://") {
-            last_err = format!("{url}: 市场源必须为 https");
+        if check_https_url(url).is_err() {
+            last_err = "市场源必须为 https".to_string();
             continue;
         }
         // M5 修复轮 P1-29：重定向仅同 host https（防 302 绕过源校验）+ 清单 2MB 限流。
@@ -892,9 +1092,7 @@ pub async fn fetch_registry(urls: &[String]) -> Result<(String, serde_json::Valu
 
 /// 市场下载 + SHA-256 校验：不一致立即拒绝（不落盘、不安装）。
 pub async fn download_verified(url: &str, expect_sha256: &str) -> Result<Vec<u8>, DbError> {
-    if !url.starts_with("https://") {
-        return Err(err("下载源必须为 https"));
-    }
+    check_https_url(url).map_err(|_| err("下载源必须为 https"))?;
     if expect_sha256.len() != 64 || !expect_sha256.chars().all(|c| c.is_ascii_hexdigit()) {
         return Err(err("期望 sha256 必须是 64 位十六进制"));
     }

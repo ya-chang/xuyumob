@@ -36,6 +36,7 @@ pub fn validate_key_ref(key_ref: &str) -> Result<()> {
         && !key_ref.contains("//")
         && !key_ref.starts_with('/')
         && !key_ref.ends_with('/')
+        && !key_ref.split('/').any(|seg| seg.is_empty() || seg == ".")
         && key_ref
             .chars()
             .all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.' | ':' | '/'));

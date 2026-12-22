@@ -43,7 +43,8 @@ function storageSet(key: string, value: string): void {
 function minutesOf(hhmm: string, fallback: number): number {
   const [h, m] = (hhmm ?? "").split(":").map(Number);
   if (!Number.isFinite(h) || !Number.isFinite(m)) return fallback;
-  return (h || 0) * 60 + (m || 0);
+  // 坏值（25:99 等导入数据）钳到合法时分，不让清醒判定漂移
+  return Math.min(23, Math.max(0, h || 0)) * 60 + Math.min(59, Math.max(0, m || 0));
 }
 
 /** 当前是否清醒（作息时段驱动，非在线状态；支持跨夜时段）。 */

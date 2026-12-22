@@ -106,9 +106,27 @@ pub fn backup_export(
     let ext = if pwd.is_some() { "xuyuenc" } else { "zip" };
     let name = format!("xuyu-backup-{}.{ext}", crate_xuyu_time_ms());
     let dir = state.data_dir.join("exports");
+    if std::fs::symlink_metadata(&dir)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err("导出目录是符号链接，已拒绝".to_string());
+    }
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(&name);
-    std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+    // 原子落盘：tmp create_new + rename，预置同名 symlink 不会被跟随写出。
+    let tmp = dir.join(format!(".{name}.tmp"));
+    {
+        use std::io::Write as _;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| e.to_string())?;
+        f.write_all(&bytes).map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
+    }
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
     Ok(BackupExportResult {
         b64: to_b64(&bytes),
         file_name: name,
@@ -134,7 +152,7 @@ pub fn backup_preview(b64: String, password: Option<String>) -> Result<BackupPre
 /// 导入（O3A 冲突二选一：merge | overwrite）：自动快照 + 校验失败不动数据。
 /// M9⑩：加密包传 password 解密导入。
 #[tauri::command]
-pub fn backup_import(
+pub async fn backup_import(
     state: State<'_, AppState>,
     b64: String,
     mode: String,
@@ -149,6 +167,12 @@ pub fn backup_import(
         "overwrite" => ImportMode::Overwrite,
         other => return Err(format!("不支持的导入模式：{other}")),
     };
+    // 先递增纪元并停掉在途生成，防导入后被旧回复写回。
+    state
+        .data_epoch
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    crate::chat_bridge::cancel_all_jobs(&state);
+    let _gen_guard = state.gen_lock.lock().await;
     let db = crate::state::lock_recover(&state.db);
     let report = backup::import_backup_with_password(
         db.conn(),
@@ -161,7 +185,7 @@ pub fn backup_import(
     .map_err(|e| e.to_string())?;
     drop(db);
     // M5 修复轮 P0-6：导入（merge/overwrite）直写库后失效记忆缓存，防旧记忆复活。
-    state.engine.memory.invalidate_all();
+    state.engine.invalidate_all();
     Ok(report)
 }
 
@@ -194,11 +218,16 @@ pub fn backup_snapshot_list(state: State<'_, AppState>) -> Result<Vec<SnapshotIt
 
 /// 回滚到指定快照（覆盖式导入快照包；快照名白名单校验防路径穿越）。
 #[tauri::command]
-pub fn backup_rollback(state: State<'_, AppState>, snapshot_name: String) -> Result<ImportReport, String> {
+pub async fn backup_rollback(state: State<'_, AppState>, snapshot_name: String) -> Result<ImportReport, String> {
     // 统一目录优先、旧目录兜底；名白名单（snapshot-/auto- 前缀）防路径穿越。
     let path = backup::resolve_snapshot_path(&state.data_dir, &snapshot_name)
         .ok_or_else(|| "快照名非法或快照不存在".to_string())?;
     let bytes = std::fs::read(&path).map_err(|e| format!("快照读取失败: {e}"))?;
+    state
+        .data_epoch
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    crate::chat_bridge::cancel_all_jobs(&state);
+    let _gen_guard = state.gen_lock.lock().await;
     let db = crate::state::lock_recover(&state.db);
     let report = backup::import_backup(
         db.conn(),
@@ -209,8 +238,8 @@ pub fn backup_rollback(state: State<'_, AppState>, snapshot_name: String) -> Res
     )
     .map_err(|e| e.to_string())?;
     drop(db);
-    // M5 修复轮 P0-6：快照回滚（覆盖式导入）后失效记忆缓存。
-    state.engine.memory.invalidate_all();
+    // M5 修复轮 P0-6：快照回滚（覆盖式导入）后失效全部引擎缓存。
+    state.engine.invalidate_all();
     Ok(report)
 }
 

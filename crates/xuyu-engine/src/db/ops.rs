@@ -168,10 +168,15 @@ pub fn parse_model_binding(raw: Option<&str>) -> Option<ModelBinding> {
 }
 
 fn fts_query(input: &str) -> Option<String> {
+    // 查询封顶：超长输入截断 token 数与单 token 长度，防构造巨大 FTS MATCH。
     let tokens: Vec<String> = input
         .split_whitespace()
+        .take(16)
         .filter(|t| t.chars().count() >= 3)
-        .map(|t| format!("\"{}\"", t.replace('"', "\"\"")))
+        .map(|t| {
+            let t: String = t.chars().take(64).collect();
+            format!("\"{}\"", t.replace('"', "\"\""))
+        })
         .collect();
     if tokens.is_empty() {
         None
@@ -184,6 +189,7 @@ fn fts_query(input: &str) -> Option<String> {
 fn like_patterns(input: &str) -> Vec<String> {
     input
         .split_whitespace()
+        .take(16)
         .filter(|t| !t.is_empty() && t.chars().count() < 3)
         .map(|t| format!("%{}%", t.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_")))
         .collect()
@@ -370,7 +376,12 @@ pub fn insert_provider(conn: &Connection, p: &Provider) -> Result<()> {
     conn.execute(
         &format!(
             "INSERT INTO providers ({PROVIDER_COLS})
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)"
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
+             ON CONFLICT(id) DO UPDATE SET name=excluded.name, preset_id=excluded.preset_id,
+               base_url=excluded.base_url, key_ref=excluded.key_ref, model=excluded.model,
+               context_window=excluded.context_window, enabled=excluded.enabled,
+               sort_order=excluded.sort_order, meta=excluded.meta,
+               updated_at=excluded.updated_at, deleted_at=NULL"
         ),
         params![
             p.id,
@@ -597,6 +608,15 @@ pub fn insert_friend_full(conn: &Connection, f: &FriendFull) -> Result<()> {
 
 /// 移动分组（M3 审计⑩ P02）：只改 group_name，不动人设其他字段。
 pub fn set_friend_group(conn: &Connection, id: &str, group_name: Option<&str>) -> Result<usize> {
+    // 先验朋友存在：旧实现先建分组实体再更新，朋友不存在也留新分组且报 Ok(0) 假成功。
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM friends WHERE id = ?1 AND deleted_at IS NULL)",
+        params![id],
+        |r| r.get::<_, i64>(0).map(|v| v != 0),
+    )?;
+    if !exists {
+        return Err(crate::error::EngineError::InvalidInput("朋友不存在".into()));
+    }
     let group_name = group_name.map(str::trim).filter(|g| !g.is_empty());
     if let Some(g) = group_name {
         if g.chars().count() > 40 {
@@ -631,8 +651,11 @@ pub fn wipe_all_data(conn: &Connection) -> Result<()> {
     let result = wipe_all_data_inner(conn);
     if result.is_err() {
         let _ = conn.execute("ROLLBACK", []);
+        return result;
     }
-    result
+    // 清空后 VACUUM + WAL 截断：删除内容不留在 freelist/WAL 里可取证恢复。
+    conn.execute_batch("PRAGMA wal_checkpoint(TRUNCATE); VACUUM;")?;
+    Ok(())
 }
 
 fn wipe_all_data_inner(conn: &Connection) -> Result<()> {
@@ -780,7 +803,7 @@ pub fn purge_friend(conn: &Connection, friend_id: &str, now: i64) -> Result<usiz
     conn.execute("BEGIN IMMEDIATE", [])?;
     let result = purge_friend_inner(conn, friend_id, now);
     match result {
-        Ok(v) => { conn.execute("COMMIT", [])?; Ok(v) }
+        Ok(v) => { crate::db::commit_or_rollback(conn)?; Ok(v) }
         Err(e) => { let _ = conn.execute("ROLLBACK", []); Err(e) }
     }
 }
@@ -929,6 +952,16 @@ pub fn replace_lorebook(
             ));
         }
     }
+    // 条目归属强制为参数 friend_id（旧实现用条目自带 friend_id，可写到其他朋友）；
+    // 朋友不存在直接报错，不留孤儿条目。
+    let exists: bool = conn.query_row(
+        "SELECT EXISTS(SELECT 1 FROM friends WHERE id = ?1 AND deleted_at IS NULL)",
+        params![friend_id],
+        |r| r.get::<_, i64>(0).map(|v| v != 0),
+    )?;
+    if !exists {
+        return Err(crate::error::EngineError::InvalidInput("朋友不存在".into()));
+    }
     // M5 修复轮 P1-35：事务原子保存——旧全量替换无事务，中途失败=旧条目已软删、
     // 新条目只插一半（半损）；现整体提交或整体回滚。
     conn.execute("BEGIN IMMEDIATE", [])?;
@@ -950,7 +983,7 @@ pub fn replace_lorebook(
              VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
             params![
                 e.id,
-                e.friend_id,
+                friend_id,
                 e.title,
                 serde_json::to_string(&e.keywords)?,
                 e.content,
@@ -978,7 +1011,7 @@ pub fn replace_lorebook(
     })();
     match result {
         Ok(()) => {
-            conn.execute("COMMIT", [])?;
+            crate::db::commit_or_rollback(conn)?;
         }
         Err(e) => {
             let _ = conn.execute("ROLLBACK", []);

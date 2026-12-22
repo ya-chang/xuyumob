@@ -83,16 +83,21 @@ impl From<DesktopPreview> for DesktopPreviewView {
 
 /// 导入桌面数据包（merge=同 id 覆盖/追加，overwrite=清空后导入；导入前自动快照）。
 #[tauri::command]
-pub fn desktop_import(state: State<'_, AppState>, b64: String, mode: String) -> Result<ImportReport, String> {
+pub async fn desktop_import(state: State<'_, AppState>, b64: String, mode: String) -> Result<ImportReport, String> {
+    if b64.len() > 700 * 1024 * 1024 { return Err("桌面数据包过大".to_string()); }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(b64.trim())
         .map_err(|e| format!("桌面数据包解码失败: {e}"))?;
-    if b64.len() > 700 * 1024 * 1024 { return Err("桌面数据包过大".to_string()); }
     let import_mode = match mode.as_str() {
         "merge" => xuyu_engine::backup::ImportMode::Merge,
         "overwrite" => xuyu_engine::backup::ImportMode::Overwrite,
         other => return Err(format!("不支持的导入模式：{other}")),
     };
+    state
+        .data_epoch
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    crate::chat_bridge::cancel_all_jobs(&state);
+    let _gen_guard = state.gen_lock.lock().await;
     let db = crate::state::lock_recover(&state.db);
     let report = desktop::import_desktop(
         db.conn(),
@@ -104,7 +109,7 @@ pub fn desktop_import(state: State<'_, AppState>, b64: String, mode: String) -> 
     .map_err(|e| e.to_string())?;
     drop(db);
     // M5 修复轮 P0-6：导入（merge/overwrite）直写库后失效记忆缓存，防旧记忆复活。
-    state.engine.memory.invalidate_all();
+    state.engine.invalidate_all();
     Ok(report)
 }
 
@@ -116,9 +121,26 @@ pub fn desktop_export(state: State<'_, AppState>) -> Result<DesktopExportResult,
         .map_err(|e| e.to_string())?;
     let name = format!("xuyu-desktop-{}.zip", xuyu_engine::time::now_ms());
     let dir = state.data_dir.join("exports");
+    if std::fs::symlink_metadata(&dir)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err("导出目录是符号链接，已拒绝".to_string());
+    }
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(&name);
-    std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+    let tmp = dir.join(format!(".{name}.tmp"));
+    {
+        use std::io::Write as _;
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| e.to_string())?;
+        f.write_all(&bytes).map_err(|e| e.to_string())?;
+        f.sync_all().map_err(|e| e.to_string())?;
+    }
+    std::fs::rename(&tmp, &path).map_err(|e| e.to_string())?;
     Ok(DesktopExportResult {
         b64: base64::engine::general_purpose::STANDARD.encode(&bytes),
         file_name: name,

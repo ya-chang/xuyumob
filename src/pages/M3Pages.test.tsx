@@ -112,7 +112,7 @@ describe("P10 主题外观（M3 验收2）", () => {
     fireEvent.click(swatches[1] as HTMLElement);
     const stored = loadTheme();
     expect(stored.accent).not.toBe(DEFAULT_THEME.accent);
-    expect(document.documentElement.style.getPropertyValue("--color-accent")).toBe(stored.accent);
+    expect(document.documentElement.style.getPropertyValue("--color-accent")).toContain(stored.accent); // 深色档 light-dark 双值，浅色值在内
     // 恢复默认
     fireEvent.click(screen.getByTestId("p10-reset"));
     const after = loadTheme();

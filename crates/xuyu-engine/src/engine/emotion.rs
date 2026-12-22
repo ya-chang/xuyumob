@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use crate::engine::EmotionalState;
 
 /// 把角色 id 规整成安全文件名（移植自桌面 store::paths::safe_id 语义）。
-fn safe_id(id: &str) -> String {
+pub fn safe_id(id: &str) -> String {
     id.chars()
         .map(|c| {
             if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
@@ -63,15 +63,27 @@ fn write_json_atomic<T: Serialize>(path: &Path, value: &T) {
             return;
         }
     }
-    let tmp = PathBuf::from(format!("{}.tmp.{}", path.to_string_lossy(), std::process::id()));
-    if fs::write(&tmp, &bytes).is_err() {
-        return;
+    // 临时名带纳秒戳 + create_new：可预测 tmp 被预置 symlink 时不跟随写出。
+    let tmp = PathBuf::from(format!(
+        "{}.tmp.{}-{}",
+        path.to_string_lossy(),
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos())
+            .unwrap_or(0)
+    ));
+    {
+        use std::io::Write;
+        let Ok(mut f) = fs::OpenOptions::new().write(true).create_new(true).open(&tmp) else {
+            return;
+        };
+        if f.write_all(&bytes).is_err() {
+            let _ = fs::remove_file(&tmp);
+            return;
+        }
     }
-    // Windows rename 无法覆盖已存在文件，先移除目标（调用方持 Mutex）。
-    if path.exists() && fs::remove_file(path).is_err() {
-        let _ = fs::remove_file(&tmp);
-        return;
-    }
+    // rename 直接覆盖（不先删目标：删-改之间崩溃会丢状态，目标 symlink 也只换链接本身）。
     if fs::rename(&tmp, path).is_err() {
         let _ = fs::remove_file(&tmp);
     }
@@ -235,6 +247,16 @@ impl Emotion {
         }
     }
 
+    /// 外部直写/删除情绪文件后淘汰内存缓存（清空/导入/删朋友），
+    /// 否则旧状态会在下一次保存时写回文件「复活」。
+    pub fn invalidate_session(&self, id: &str) {
+        self.lock().characters.remove(id);
+    }
+
+    pub fn invalidate_all(&self) {
+        self.lock().characters.clear();
+    }
+
     // ---- 入口 -------------------------------------------------------------
     /// 本地入口（不遮蔽 trait 的 process_message 两参数签名）。
     pub fn process_message_local(&self, content: &str) -> EmotionalState {
@@ -390,6 +412,11 @@ impl Emotion {
     fn load_character(&self, id: &str) -> CharacterEmotion {
         let mut ce = CharacterEmotion::fresh();
         let path = self.base.join(format!("{}.json", safe_id(id)));
+        // 封顶读：损坏/篡改的超大情绪文件不整份进内存。
+        match fs::symlink_metadata(&path) {
+            Ok(m) if m.is_file() && !m.file_type().is_symlink() && m.len() <= 1024 * 1024 => {}
+            _ => return ce,
+        }
         let Ok(text) = fs::read_to_string(&path) else {
             return ce;
         };
@@ -398,7 +425,7 @@ impl Emotion {
         };
         ce.state = state_from_persisted(&file.state);
         ce.last_interaction = parse_iso(&file.state.last_interaction).unwrap_or(ce.last_interaction);
-        ce.emotional_memory = file.emotional_memory;
+        ce.emotional_memory = file.emotional_memory.into_iter().take(MAX_EVENTS).collect();
         ce.reconciliation = file.reconciliation;
         // 新格式顶层优先；旧格式只有 state.conversationStreak。
         ce.conversation_streak = if file.conversation_streak != 0 {
@@ -408,7 +435,7 @@ impl Emotion {
         };
         // 三态机跨轮状态：旧文件缺失 DoubaoState 时 serde(default) 给出 LISTEN 初值。
         ce.doubao = file.doubao;
-        ce.response_hint = file.response_hint;
+        ce.response_hint = file.response_hint.chars().take(500).collect();
         ce
     }
 

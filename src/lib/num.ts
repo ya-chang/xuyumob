@@ -20,7 +20,8 @@ export function formatTokens(n: number | null | undefined): string {
     const t = v.toFixed(1);
     return t.endsWith(".0") ? t.slice(0, -2) : t;
   };
-  if (abs >= 1_000_000) return `${sign}${trim(abs / 1_000_000)}M`;
-  if (abs >= 1_000) return `${sign}${trim(abs / 1_000)}K`;
+  // 进位边界：999,999 一位小数会舍成 1000.0K，必须升档为 1M（999.9 同理升 1K）
+  if (abs >= 999_950) return `${sign}${trim(abs / 1_000_000)}M`;
+  if (abs >= 999.5) return `${sign}${trim(abs / 1_000)}K`;
   return `${sign}${Math.round(abs)}`;
 }

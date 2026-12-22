@@ -27,12 +27,29 @@ impl FileVault {
     /// 打开（或初始化）一个加密保管目录。
     pub fn open(dir: impl AsRef<Path>) -> Result<Self> {
         let root = dir.as_ref().to_path_buf();
+        // root/entries/vault.key 任一是 symlink 都拒绝：主密钥与密文不得被
+        // 预置链接引到保管目录外读写。
+        for p in [&root, &root.join(ENTRY_DIR), &root.join(KEY_FILE)] {
+            if std::fs::symlink_metadata(p)
+                .map(|m| m.file_type().is_symlink())
+                .unwrap_or(false)
+            {
+                return Err(EngineError::Keystore(format!(
+                    "密钥保管路径是符号链接，拒绝打开：{}",
+                    p.display()
+                )));
+            }
+        }
         std::fs::create_dir_all(root.join(ENTRY_DIR))?;
+        restrict_dir_permissions(&root);
+        restrict_dir_permissions(&root.join(ENTRY_DIR));
         let key_path = root.join(KEY_FILE);
-        if !key_path.exists() {
+        if std::fs::symlink_metadata(&key_path).is_err() {
             let mut key = [0u8; 32];
             OsRng.fill_bytes(&mut key);
-            std::fs::write(&key_path, key)?;
+            // create_new + 0600 一步到位：旧实现先 write 后 chmod，有权限窗口。
+            write_new_restricted(&key_path, &key)?;
+        } else {
             restrict_permissions(&key_path);
         }
         Ok(Self { root })
@@ -46,17 +63,35 @@ impl FileVault {
     /// 密文条目全删，主密钥覆盖式重生成（旧主密钥不可恢复，旧密文永久不可解；
     /// 后端保持可用，供后续写入）。
     pub fn wipe_all(&self) -> Result<()> {
-        let _ = std::fs::remove_dir_all(self.root.join(ENTRY_DIR));
-        std::fs::create_dir_all(self.root.join(ENTRY_DIR))?;
+        // 删除失败必须报错（旧实现 let _ = 吞掉：条目残留却报清空成功）。
+        let entries = self.root.join(ENTRY_DIR);
+        match std::fs::symlink_metadata(&entries) {
+            Ok(m) if m.file_type().is_symlink() || !m.is_dir() => {
+                std::fs::remove_file(&entries)?;
+            }
+            Ok(_) => std::fs::remove_dir_all(&entries)?,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e.into()),
+        }
+        std::fs::create_dir_all(&entries)?;
+        restrict_dir_permissions(&entries);
         let mut key = [0u8; 32];
         OsRng.fill_bytes(&mut key);
-        std::fs::write(self.root.join(KEY_FILE), key)?;
-        restrict_permissions(&self.root.join(KEY_FILE));
+        // 主密钥经临时文件原子替换（0600），不原地 write 跟随 symlink。
+        let tmp = self.root.join(format!(".vault.key.tmp-{}", std::process::id()));
+        crate::plugin::remove_path_no_follow(&tmp);
+        write_new_restricted(&tmp, &key)?;
+        std::fs::rename(&tmp, self.root.join(KEY_FILE))?;
         Ok(())
     }
 
     fn load_key(&self) -> Result<[u8; 32]> {
-        let bytes = std::fs::read(self.root.join(KEY_FILE))?;
+        let key_path = self.root.join(KEY_FILE);
+        let meta = std::fs::symlink_metadata(&key_path)?;
+        if meta.file_type().is_symlink() || !meta.is_file() || meta.len() != 32 {
+            return Err(EngineError::Keystore("vault.key 损坏或不是普通文件".into()));
+        }
+        let bytes = std::fs::read(&key_path)?;
         if bytes.len() != 32 {
             return Err(EngineError::Keystore(
                 "vault.key 损坏（长度不是 32 字节）".into(),
@@ -79,6 +114,34 @@ impl FileVault {
     }
 }
 
+fn restrict_dir_permissions(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(path, std::fs::Permissions::from_mode(0o700));
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = path;
+    }
+}
+
+/// 以 0600 权限新建文件写入（create_new：已存在/symlink 一律失败，不跟随）。
+fn write_new_restricted(path: &Path, bytes: &[u8]) -> Result<()> {
+    use std::io::Write;
+    let mut opts = std::fs::OpenOptions::new();
+    opts.write(true).create_new(true);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::OpenOptionsExt;
+        opts.mode(0o600);
+    }
+    let mut f = opts.open(path)?;
+    f.write_all(bytes)?;
+    f.sync_all()?;
+    Ok(())
+}
+
 fn restrict_permissions(path: &Path) {
     #[cfg(unix)]
     {
@@ -98,8 +161,8 @@ impl KeyBackend for FileVault {
 
     fn put(&self, key_ref: &str, secret: &str) -> Result<()> {
         validate_key_ref(key_ref)?;
-        if secret.is_empty() {
-            return Err(EngineError::Keystore("密钥不能为空".into()));
+        if secret.is_empty() || secret.len() > 8192 {
+            return Err(EngineError::Keystore("密钥为空或过长".into()));
         }
         let key = self.load_key()?;
         let cipher = Aes256Gcm::new_from_slice(&key)
@@ -120,22 +183,36 @@ impl KeyBackend for FileVault {
         record.extend_from_slice(&nonce);
         record.extend_from_slice(&ciphertext);
 
-        // 原子写：临时文件 + rename，进程被杀不会留下半截密文
+        // 原子写：不可预测临时文件（0600、create_new 不跟随 symlink）+ rename，
+        // 进程被杀不会留下半截密文。
         let path = self.entry_path(key_ref);
-        let tmp = path.with_extension("enc.tmp");
-        std::fs::write(&tmp, &record)?;
-        std::fs::rename(&tmp, &path)?;
+        let mut rnd = [0u8; 8];
+        OsRng.fill_bytes(&mut rnd);
+        let suffix: String = rnd.iter().map(|b| format!("{b:02x}")).collect();
+        let tmp = path.with_extension(format!("enc.tmp-{suffix}"));
+        write_new_restricted(&tmp, &record)?;
+        if let Err(e) = std::fs::rename(&tmp, &path) {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e.into());
+        }
         Ok(())
     }
 
     fn get(&self, key_ref: &str) -> Result<Option<String>> {
         validate_key_ref(key_ref)?;
         let path = self.entry_path(key_ref);
-        let bytes = match std::fs::read(&path) {
-            Ok(b) => b,
+        match std::fs::symlink_metadata(&path) {
+            Ok(m) if m.file_type().is_symlink() || !m.is_file() => {
+                return Err(EngineError::Keystore("密文条目不是普通文件".into()));
+            }
+            Ok(m) if m.len() > 16 * 1024 => {
+                return Err(EngineError::Keystore("密文条目过大".into()));
+            }
+            Ok(_) => {}
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e.into()),
-        };
+        }
+        let bytes = std::fs::read(&path)?;
         if bytes.len() < 1 + NONCE_LEN + 16 || bytes[0] != FORMAT_VERSION {
             return Err(EngineError::Keystore("密文格式损坏".into()));
         }

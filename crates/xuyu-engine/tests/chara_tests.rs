@@ -40,7 +40,10 @@ fn png_with_chara(json_text: &str) -> Vec<u8> {
         out.extend_from_slice(&(data.len() as u32).to_be_bytes());
         out.extend_from_slice(kind);
         out.extend_from_slice(data);
-        out.extend_from_slice(&0u32.to_be_bytes()); // 解析不校验 CRC
+        let mut crc = flate2::Crc::new();
+        crc.update(kind);
+        crc.update(data);
+        out.extend_from_slice(&crc.sum().to_be_bytes());
     };
     chunk(b"tEXt", &[b"chara".as_slice(), b"\0", payload.as_bytes()].concat());
     chunk(b"IEND", b"");
@@ -95,7 +98,7 @@ fn errors_are_specific_no_partial_output() {
     png.truncate(8); // 只留 PNG 签名
     png.extend_from_slice(&0u32.to_be_bytes());
     png.extend_from_slice(b"IEND");
-    png.extend_from_slice(&0u32.to_be_bytes());
+    png.extend_from_slice(&0xAE42_6082u32.to_be_bytes()); // IEND 标准 CRC
     assert_eq!(parse_chara_bytes(&png), Err(CharaError::PngNoCharaChunk));
     // 坏 JSON 给明确原因
     let err = parse_chara_bytes(b"{not json").unwrap_err();

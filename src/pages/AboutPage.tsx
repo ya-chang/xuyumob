@@ -189,14 +189,14 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
           ) : null}
           {update.phase === "downloading" ? (
             <p className="field-note" data-testid="p15-downloading">
-              正在下载…{update.pct}%
+              正在下载更新包，请稍候…
             </p>
           ) : null}
           {update.phase === "verified" ? (
             <div className="notice-card" data-testid="p15-verified">
               <Icon name="check" size={16} />
               <span>
-                更新包（{update.path}）已通过 SHA-256 官方清单哈希校验，保存在应用私有目录。
+                更新包已通过 SHA-256 官方清单哈希校验。
                 安装前还会做 APK 签名比对（证书指纹一致才放行）。
               </span>
               <button

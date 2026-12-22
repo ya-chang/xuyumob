@@ -222,6 +222,15 @@ fn parse_yaml_or_json<T: serde::de::DeserializeOwned>(name: &str, content: &str)
     }
 }
 
+/// 桌面 id 校验：进 DB 主键与路径拼接，拒绝分隔符/控制字符/过长。
+fn valid_desktop_id(id: &str) -> bool {
+    !id.is_empty()
+        && id.len() <= 128
+        && id != "."
+        && id != ".."
+        && !id.chars().any(|c| c.is_control() || matches!(c, '/' | '\\' | ':'))
+}
+
 fn safe_segment(id: &str) -> String {
     let cleaned: String = id.chars().map(|c| {
         if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }
@@ -233,6 +242,15 @@ fn safe_segment(id: &str) -> String {
 pub fn parse_desktop_zip(bytes: &[u8]) -> Result<DesktopBundle, EngineError> {
     let entries =
         crate::plugin::read_zip_entries_with_limits(bytes, &crate::plugin::BACKUP_ZIP_LIMITS)?;
+    for (name, _) in &entries {
+        if name.starts_with('/')
+            || name.contains('\\')
+            || name.chars().any(|c| c.is_control())
+            || name.split('/').any(|seg| seg.is_empty() || seg == "." || seg == "..")
+        {
+            return Err(err(format!("桌面数据包含非法路径：{name}，整包已拒绝")));
+        }
+    }
     let mut bundle = DesktopBundle::default();
 
     let find_prefix = |prefix: &str| -> Vec<(String, Vec<u8>)> {
@@ -248,6 +266,10 @@ pub fn parse_desktop_zip(bytes: &[u8]) -> Result<DesktopBundle, EngineError> {
         if !name.ends_with("config.yaml") && !name.ends_with("config.json") {
             continue;
         }
+        if data.len() > 2 * 1024 * 1024 {
+            bundle.dropped.others.push(format!("角色配置过大已跳过：{name}"));
+            continue;
+        }
         let content = String::from_utf8_lossy(&data);
         let Ok(mut cfg) = parse_yaml_or_json::<CharacterConfig>(&name, &content) else {
             bundle.dropped.others.push(format!("角色配置解析失败已跳过：{name}"));
@@ -261,10 +283,30 @@ pub fn parse_desktop_zip(bytes: &[u8]) -> Result<DesktopBundle, EngineError> {
                 .unwrap_or("desktop")
                 .to_string();
         }
+        if !valid_desktop_id(&cfg.id)
+            || cfg.name.trim().is_empty()
+            || cfg.name.chars().count() > 100
+            || cfg.persona.len() > 1024 * 1024
+            || cfg.avatar.len() > 8 * 1024 * 1024
+            || cfg.avatar.starts_with("data:image/svg")
+        {
+            bundle.dropped.others.push(format!("角色配置字段非法已跳过：{name}"));
+            continue;
+        }
+        if bundle.characters.iter().any(|c| c.id == cfg.id) {
+            bundle.dropped.others.push(format!("角色 id 重复已跳过后一份：{}", cfg.id));
+            continue;
+        }
         if cfg.api_key.is_some() {
             bundle.dropped.api_keys += 1;
             cfg.api_key = None; // apiKey 互通导入时丢弃
         }
+        // extra 是 flatten 捕获的未知字段：递归剔除敏感键，防 api_key 变体落库随备份外泄。
+        let extra_json = serde_json::to_string(&cfg.extra).unwrap_or_else(|_| "{}".into());
+        let scrubbed = backup::scrub_secret_keys_json(&extra_json);
+        cfg.extra = serde_json::from_str(&scrubbed).unwrap_or_default();
+        cfg.traits.truncate(50);
+        cfg.prompt_packs.truncate(50);
         bundle.characters.push(cfg);
     }
 
@@ -272,9 +314,17 @@ pub fn parse_desktop_zip(bytes: &[u8]) -> Result<DesktopBundle, EngineError> {
     for (name, data) in find_prefix("messages/") {
         let Some(stem) = name.strip_prefix("messages/") else { continue };
         let Some(stem) = stem.strip_suffix(".json") else { continue };
+        if !valid_desktop_id(stem) || stem.contains('/') {
+            bundle.dropped.others.push(format!("消息文件名非法已跳过：{name}"));
+            continue;
+        }
         let content = String::from_utf8_lossy(&data);
         match serde_json::from_str::<Vec<RawMessage>>(&content) {
-            Ok(list) => { bundle.messages.insert(stem.to_string(), list); }
+            Ok(mut list) => {
+                list.truncate(200_000);
+                list.retain(|m| m.c.len() <= 200_000);
+                bundle.messages.insert(stem.to_string(), list);
+            }
             Err(_) => bundle.dropped.others.push(format!("消息文件解析失败已跳过：{name}")),
         }
     }
@@ -285,7 +335,7 @@ pub fn parse_desktop_zip(bytes: &[u8]) -> Result<DesktopBundle, EngineError> {
         let mut parts = rest.splitn(2, '/');
         let Some(char_id) = parts.next() else { continue };
         let Some(file) = parts.next() else { continue };
-        if file.contains("..") {
+        if !valid_desktop_id(char_id) || file.contains("..") {
             continue;
         }
         let content = String::from_utf8_lossy(&data);
@@ -310,7 +360,16 @@ pub fn parse_desktop_zip(bytes: &[u8]) -> Result<DesktopBundle, EngineError> {
     // moments.json（images=dataUrl[]，导入时落盘换文件引用）
     if let Some((_, data)) = entries.iter().find(|(n, _)| n.ends_with("moments.json") || n == &"moments.json".to_string()) {
         match serde_json::from_str::<Vec<MomentEntry>>(&String::from_utf8_lossy(data)) {
-            Ok(list) => bundle.moments = list,
+            Ok(mut list) => {
+                list.truncate(50_000);
+                let mut seen = std::collections::HashSet::new();
+                list.retain(|m| {
+                    m.content.len() <= 20_000
+                        && m.images.len() <= 20
+                        && (m.id.is_empty() || (valid_desktop_id(&m.id) && seen.insert(m.id.clone())))
+                });
+                bundle.moments = list;
+            }
             Err(_) => bundle.dropped.others.push("moments.json 解析失败，动态未导入".to_string()),
         }
     }
@@ -320,15 +379,38 @@ pub fn parse_desktop_zip(bytes: &[u8]) -> Result<DesktopBundle, EngineError> {
         if !name.ends_with("models.yaml") && !name.ends_with("models.yml") {
             continue;
         }
+        if data.len() > 1024 * 1024 {
+            bundle.dropped.others.push("models.yaml 过大已跳过".to_string());
+            continue;
+        }
         let content = String::from_utf8_lossy(&data);
         if let Ok(v) = serde_yaml::from_str::<Value>(&content) {
             if let Some(list) = v.get("providers").and_then(|x| x.as_array()) {
-                for item in list {
+                for item in list.iter().take(100) {
                     if let Ok(mut p) = serde_json::from_value::<ProviderConfig>(item.clone()) {
                         if !p.api_key.is_empty() {
                             bundle.dropped.api_keys += 1;
                             p.api_key = String::new();
                         }
+                        let slug = p.name.to_lowercase().replace(' ', "-");
+                        let base_ok = {
+                            let schemed = crate::providers::ensure_scheme(&p.base_url, true);
+                            crate::providers::check_base_url(&schemed, true).is_ok()
+                        };
+                        if p.name.trim().is_empty()
+                            || p.name.chars().count() > 100
+                            || !base_ok
+                            || bundle.providers.iter().any(|x| {
+                                x.name.to_lowercase().replace(' ', "-") == slug
+                            })
+                        {
+                            bundle.dropped.others.push(format!(
+                                "服务商配置非法或重名已跳过：{}",
+                                p.name
+                            ));
+                            continue;
+                        }
+                        p.models.truncate(500);
                         bundle.providers.push(p);
                     }
                 }
@@ -494,6 +576,70 @@ fn json_str(v: &Value) -> String {
     v.to_string()
 }
 
+/// 导入前碰撞预检：包内 id 若本地已属其他朋友（或动态属我），整包拒绝，
+/// merge 的 ON CONFLICT 覆盖不得改写他人数据。
+fn check_desktop_collisions(
+    conn: &rusqlite::Connection,
+    bundle: &DesktopBundle,
+) -> Result<(), EngineError> {
+    use rusqlite::OptionalExtension;
+    let owner = |table: &str, id: &str| -> Result<Option<Option<String>>, EngineError> {
+        conn.query_row(
+            &format!("SELECT friend_id FROM {table} WHERE id = ?1"),
+            [id],
+            |r| r.get::<_, Option<String>>(0),
+        )
+        .optional()
+        .map_err(|e| err(e.to_string()))
+    };
+    let reject = |what: &str| {
+        err(format!(
+            "桌面数据包 {what} 与本地其他朋友的数据冲突，整包已拒绝、现有数据未改动"
+        ))
+    };
+    for (char_id, list) in &bundle.messages {
+        if let Some(o) = owner("conversations", &format!("conv-{char_id}"))? {
+            if o.as_deref() != Some(char_id.as_str()) {
+                return Err(reject("会话"));
+            }
+        }
+        for m in list {
+            if let Some(o) = owner("messages", &format!("dt-{char_id}-{}", m.id))? {
+                if o.as_deref() != Some(char_id.as_str()) {
+                    return Err(reject("消息"));
+                }
+            }
+        }
+    }
+    for (char_id, entries) in &bundle.memories {
+        for i in 0..entries.len() {
+            if let Some(o) = owner("memories", &format!("dtm-{char_id}-{i}"))? {
+                if o.as_deref() != Some(char_id.as_str()) {
+                    return Err(reject("记忆"));
+                }
+            }
+        }
+    }
+    for (i, m) in bundle.moments.iter().enumerate() {
+        let moment_id = if m.id.is_empty() {
+            format!("dtm-{i}")
+        } else {
+            format!("dtm-{}", m.id)
+        };
+        let author = bundle
+            .characters
+            .iter()
+            .find(|c| c.name == m.author_name && !m.author_name.is_empty())
+            .map(|c| c.id.clone());
+        if let Some(o) = owner("moments", &moment_id)? {
+            if o != author {
+                return Err(reject("动态"));
+            }
+        }
+    }
+    Ok(())
+}
+
 /// 桌面数据包 → 移动数据（SQLite + 文件）。mode：merge=同 id 覆盖/新 id 追加；overwrite=清空后导入。
 pub fn import_desktop(
     conn: &rusqlite::Connection,
@@ -503,12 +649,52 @@ pub fn import_desktop(
     app_version: &str,
 ) -> Result<ImportReport, EngineError> {
     let bundle = parse_desktop_zip(bytes)?;
+    // id 碰撞预检：同 id 行若本地属于其他朋友/我，merge 覆盖会改写他人数据，整包拒绝。
+    check_desktop_collisions(conn, &bundle)?;
+    // 动态图片先解码校验并以内容哈希唯一名落盘：事务回滚只留孤儿新文件，
+    // 不覆盖旧图；DB 引用只指向已成功落盘的文件。
+    let mut file_errors: Vec<String> = Vec::new();
+    let mut moment_image_refs: Vec<Vec<String>> = Vec::new();
+    for (i, m) in bundle.moments.iter().enumerate() {
+        let mut refs = Vec::new();
+        for (j, data_url) in m.images.iter().enumerate() {
+            let decoded = data_url
+                .split(',')
+                .nth(1)
+                .and_then(|b64| base64::engine::general_purpose::STANDARD.decode(b64).ok());
+            match decoded {
+                Some(raw) if raw.len() <= 12 * 1024 * 1024 && backup::image_magic_ok("x.img", &raw) => {
+                    let hash = &backup::sha256_hex(&raw)[..8];
+                    let fname = format!("dtm-{}-{i}-{j}-{hash}.img", safe_segment(&m.id));
+                    let dir = data_dir.join("moments");
+                    if std::fs::symlink_metadata(&dir)
+                        .map(|md| md.file_type().is_symlink())
+                        .unwrap_or(false)
+                    {
+                        file_errors.push(format!("{fname}: 动态图片目录是符号链接，已跳过"));
+                        continue;
+                    }
+                    match std::fs::create_dir_all(&dir)
+                        .and_then(|_| std::fs::write(dir.join(&fname), &raw))
+                    {
+                        Ok(()) => refs.push(fname),
+                        Err(e) => file_errors.push(format!("{fname}: 写入失败 {e}")),
+                    }
+                }
+                _ => file_errors.push(format!(
+                    "动态 {} 第 {} 张图片损坏/过大/非图片，已跳过",
+                    m.id,
+                    j + 1
+                )),
+            }
+        }
+        moment_image_refs.push(refs);
+    }
     let snapshot = backup::take_snapshot(conn, data_dir, app_version)?;
     let now = crate::time::now_ms();
 
     conn.execute("BEGIN IMMEDIATE", []).map_err(|e| err(e.to_string()))?;
     let mut imported = BTreeMap::new();
-    let mut file_errors: Vec<String> = Vec::new();
     let result = (|| -> Result<(), EngineError> {
         if matches!(mode, ImportMode::Overwrite) {
             // M5 修复轮 P0 新增：删序按外键依赖反序——先删被引用侧（引用 friends 的表），
@@ -579,7 +765,7 @@ pub fn import_desktop(
                 "INSERT INTO friends (id, name, avatar_path, signature, tags, persona, model_binding, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
                  ON CONFLICT(id) DO UPDATE SET name=?2, avatar_path=?3, signature=?4, tags=?5,
-                   persona=?6, model_binding=?7, updated_at=?9",
+                   persona=?6, model_binding=?7, updated_at=?9, deleted_at=NULL",
                 rusqlite::params![
                     cfg.id,
                     cfg.name,
@@ -636,7 +822,8 @@ pub fn import_desktop(
                 conn.execute(
                     "INSERT INTO messages (id, friend_id, conversation_id, role, content, content_type, status, total_tokens, meta, created_at, updated_at)
                      VALUES (?1, ?2, ?3, ?4, ?5, 'text', 'done', ?6, ?7, ?8, ?8)
-                     ON CONFLICT(id) DO UPDATE SET content=?5, total_tokens=?6, meta=?7, updated_at=?8",
+                     ON CONFLICT(id) DO UPDATE SET friend_id=?2, conversation_id=?3, role=?4,
+                       content=?5, total_tokens=?6, meta=?7, updated_at=?8, deleted_at=NULL",
                     rusqlite::params![
                         format!("dt-{friend_id}-{}", m.id),
                         friend_id,
@@ -669,8 +856,8 @@ pub fn import_desktop(
                 conn.execute(
                     "INSERT INTO memories (id, friend_id, layer, weight, importance, last_turn, last_used, source_message_ids, category, use_count, content, created_at, updated_at, meta)
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?12, ?13)
-                     ON CONFLICT(id) DO UPDATE SET layer=?3, weight=?4, importance=?5, last_turn=?6,
-                       last_used=?7, source_message_ids=?8, category=?9, use_count=?10, content=?11, updated_at=?12, meta=?13",
+                     ON CONFLICT(id) DO UPDATE SET friend_id=?2, layer=?3, weight=?4, importance=?5, last_turn=?6,
+                       last_used=?7, source_message_ids=?8, category=?9, use_count=?10, content=?11, updated_at=?12, meta=?13, deleted_at=NULL",
                     rusqlite::params![
                         format!("dtm-{char_id}-{i}"),
                         char_id,
@@ -694,30 +881,9 @@ pub fn import_desktop(
             }
         }
 
-        // moments（dataUrl 图片 → moments 文件 + images JSON 文件引用）
+        // moments（图片已在事务前落盘，引用见 moment_image_refs）
         for (i, m) in bundle.moments.iter().enumerate() {
-            let mut image_refs: Vec<String> = Vec::new();
-            let moments_dir = data_dir.join("moments");
-            for (j, data_url) in m.images.iter().enumerate() {
-                if let Some(b64) = data_url.split(',').nth(1) {
-                    if let Ok(raw) = base64::engine::general_purpose::STANDARD.decode(b64) {
-                        if raw.len() <= 12 * 1024 * 1024 {
-                            if let Err(e) = std::fs::create_dir_all(&moments_dir) {
-                                file_errors.push(format!("dtm-{}-{i}-{j}.img: 目录创建失败 {e}", m.id));
-                                continue;
-                            }
-                            let safe_id: String = m.id.chars().map(|c| {
-                                if c.is_ascii_alphanumeric() || c == '-' || c == '_' { c } else { '_' }
-                            }).collect();
-                            let fname = format!("dtm-{safe_id}-{i}-{j}.img");
-                            match std::fs::write(moments_dir.join(&fname), &raw) {
-                                Ok(()) => image_refs.push(fname),
-                                Err(e) => file_errors.push(format!("{fname}: 写入失败 {e}")),
-                            }
-                        }
-                    }
-                }
-            }
+            let image_refs = &moment_image_refs[i];
             let author = if bundle.characters.iter().any(|c| c.name == m.author_name && !m.author_name.is_empty()) {
                 bundle
                     .characters
@@ -735,7 +901,8 @@ pub fn import_desktop(
             conn.execute(
                 "INSERT INTO moments (id, friend_id, author_type, content, images, location, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, '', ?6, ?6)
-                 ON CONFLICT(id) DO UPDATE SET content=?4, images=?5, updated_at=?6",
+                 ON CONFLICT(id) DO UPDATE SET friend_id=?2, author_type=?3, content=?4,
+                   images=?5, updated_at=?6, deleted_at=NULL",
                 rusqlite::params![
                     if m.id.is_empty() { format!("dtm-{i}") } else { format!("dtm-{}", m.id) },
                     author_opt,
@@ -751,12 +918,21 @@ pub fn import_desktop(
 
         // providers（ProviderConfig → providers；key_ref 留空=需重填）
         for (p, idx) in bundle.providers.iter().zip(0..) {
+            let provider_id = format!("dt-{}", p.name.to_lowercase().replace(' ', "-"));
+            let old_base: Option<String> = conn
+                .query_row(
+                    "SELECT base_url FROM providers WHERE id = ?1",
+                    [&provider_id],
+                    |r| r.get::<_, String>(0),
+                )
+                .ok();
             conn.execute(
                 "INSERT INTO providers (id, name, base_url, key_ref, model, enabled, sort_order, meta, created_at, updated_at)
                  VALUES (?1, ?2, ?3, '', ?4, 1, ?5, ?6, ?7, ?7)
-                 ON CONFLICT(id) DO UPDATE SET name=?2, base_url=?3, model=?4, meta=?6, updated_at=?7",
+                 ON CONFLICT(id) DO UPDATE SET name=?2, base_url=?3, model=?4, meta=?6,
+                   updated_at=?7, deleted_at=NULL",
                 rusqlite::params![
-                    format!("dt-{}", p.name.to_lowercase().replace(' ', "-")),
+                    provider_id.clone(),
                     p.name,
                     p.base_url,
                     p.models.first().cloned().unwrap_or_default(),
@@ -771,6 +947,16 @@ pub fn import_desktop(
                 ],
             )
             .map_err(|e| err(format!("导入服务商失败: {e}")))?;
+            // 连接目标变化清本地 Key（同全量备份 merge 防劫持口径）。
+            if let Some(old) = old_base {
+                if old.trim() != p.base_url.trim() {
+                    conn.execute(
+                        "UPDATE providers SET key_ref = NULL WHERE id = ?1",
+                        [&provider_id],
+                    )
+                    .map_err(|e| err(e.to_string()))?;
+                }
+            }
             imported.insert("providers".to_string(), imported.get("providers").copied().unwrap_or(0) + 1);
         }
 
@@ -778,7 +964,7 @@ pub fn import_desktop(
             conn.execute(
                 "INSERT INTO settings (key, value, updated_at) VALUES ('desktop.default_model', ?1, ?2)
                  ON CONFLICT(key) DO UPDATE SET value=?1, updated_at=?2",
-                rusqlite::params![json_str(default_model), now],
+                rusqlite::params![backup::scrub_secret_keys_json(&json_str(default_model)), now],
             )
             .map_err(|e| err(e.to_string()))?;
         }
@@ -787,7 +973,10 @@ pub fn import_desktop(
 
     match result {
         Ok(()) => {
-            conn.execute("COMMIT", []).map_err(|e| err(e.to_string()))?;
+            if let Err(e) = conn.execute("COMMIT", []) {
+                let _ = conn.execute("ROLLBACK", []);
+                return Err(err(format!("桌面数据导入提交失败已回滚（快照可恢复）：{e}")));
+            }
         }
         Err(e) => {
             let _ = conn.execute("ROLLBACK", []);
@@ -1039,19 +1228,18 @@ pub fn export_desktop(
                 images.push(name.clone());
             } else {
                 // M5 修复轮 P1-22：图片文件名防路径穿越（DB/导入数据可含 ../），非法名跳过。
+                // 图片缺失/读失败明确报错：静默跳过会导出缺图的假成功包。
                 let raw = crate::paths::safe_join(&data_dir.join("moments"), name)
                     .and_then(|p| std::fs::read(p).ok())
                     .or_else(|| {
                         crate::paths::safe_join(&data_dir.join("chat-bg"), name)
                             .and_then(|p| std::fs::read(p).ok())
                     })
-                    .unwrap_or_default();
-                if !raw.is_empty() {
-                    images.push(format!(
-                        "data:image/jpeg;base64,{}",
-                        base64::engine::general_purpose::STANDARD.encode(&raw)
-                    ));
-                }
+                    .ok_or_else(|| err(format!("动态图片缺失或读取失败（{name}），导出已取消")))?;
+                images.push(format!(
+                    "data:image/jpeg;base64,{}",
+                    base64::engine::general_purpose::STANDARD.encode(&raw)
+                ));
             }
         }
         moments.push(MomentEntry {

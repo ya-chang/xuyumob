@@ -85,42 +85,87 @@ fn api_err(kind: ApiErrorKind, detail: impl Into<String>) -> ProviderApiError {
     }
 }
 
+/// 文本脱敏（日志/错误回显共用）：覆盖 api_key/apiKey/x-api-key 赋值形态、
+/// Authorization Bearer/Basic、sk- 前缀 Key。服务商错误体回显 Key 时在此拦截，
+/// 不让密钥进消息 meta、前端与日志。
+pub fn redact_secrets(text: &str) -> String {
+    use std::sync::OnceLock;
+    static PATTERNS: OnceLock<Vec<(regex::Regex, &'static str)>> = OnceLock::new();
+    let patterns = PATTERNS.get_or_init(|| {
+        [
+            (r#"(?i)\b(api[_-]?key|apikey|x-api-key|access[_-]?token|auth[_-]?token|secret|password|passwd)\b(\s*[:=]\s*"?)([^\s",}\]]+)"#, "$1$2***"),
+            (r#"(?i)\b(authorization\s*[:=]\s*)(bearer|basic)\s+[^\s",}]+"#, "$1$2 ***"),
+            (r#"(?i)\b(bearer|basic)\s+[A-Za-z0-9._~+/=-]{8,}"#, "$1 ***"),
+            (r"\bsk-[A-Za-z0-9._-]{8,}", "sk-***"),
+        ]
+        .iter()
+        .filter_map(|(pat, rep)| regex::Regex::new(pat).ok().map(|re| (re, *rep)))
+        .collect()
+    });
+    let mut out = text.to_string();
+    for (re, rep) in patterns {
+        out = re.replace_all(&out, *rep).into_owned();
+    }
+    out
+}
+
 /// 私网 / 回环 / 链路本地主机判定（保守按主机名字面判断，不做 DNS 解析）。
 pub fn is_private_host(host: &str) -> bool {
     let h = host.trim().trim_end_matches('.').to_ascii_lowercase();
     if h.is_empty() {
         return true;
     }
-    if h == "localhost" || h.ends_with(".local") || h.ends_with(".lan") || h.ends_with(".internal") {
+    if h == "localhost"
+        || h.ends_with(".localhost")
+        || h.ends_with(".local")
+        || h.ends_with(".lan")
+        || h.ends_with(".internal")
+    {
         return true;
     }
-    // M5 修复轮 P1-26：IPv6 ULA/链路本地/回环仅对 IPv6 字面量判定——
-    // 旧实现对域名 starts_with("fc"/"fd") 误判（fcdomain.com 被当私网放行明文）。
-    let is_ipv6_literal = h.contains(':') || h.starts_with('[');
-    if is_ipv6_literal {
-        let core = h.trim_start_matches('[').trim_end_matches(']');
-        if core == "::1" || core.starts_with("fe80:") || core.starts_with("fc") || core.starts_with("fd") {
-            return true;
+    // IPv6 字面量按地址段判定（旧实现只认 fe80: 前缀，漏 fe80::/10 其余地址
+    // 与 ::ffff:127.0.0.1 这类 IPv4-mapped 写法；域名 fc/fd 前缀不误判）。
+    let core = h.trim_start_matches('[').trim_end_matches(']');
+    if let Ok(ip) = core.parse::<std::net::Ipv6Addr>() {
+        if let Some(v4) = ip.to_ipv4_mapped() {
+            return is_private_ipv4(v4);
         }
+        let seg = ip.segments();
+        return ip.is_loopback()
+            || ip.is_unspecified()
+            || ip.is_multicast()
+            || (seg[0] & 0xfe00) == 0xfc00 // ULA fc00::/7
+            || (seg[0] & 0xffc0) == 0xfe80 // link-local fe80::/10
+            || (seg[0] == 0x2001 && seg[1] == 0x0db8); // 文档段
     }
-    // IPv4 字面量（含 0.0.0.0 / CGNAT 100.64/10 / 基准测试段 198.18/15）
     if let Ok(ip) = h.parse::<std::net::Ipv4Addr>() {
-        let o = ip.octets();
-        return o[0] == 0
-            || o[0] == 127
-            || o[0] == 10
-            || (o[0] == 100 && (64..=127).contains(&o[1]))
-            || (o[0] == 172 && (16..=31).contains(&o[1]))
-            || (o[0] == 192 && o[1] == 168)
-            || (o[0] == 169 && o[1] == 254)
-            || (o[0] == 198 && (18..=19).contains(&o[1]));
+        return is_private_ipv4(ip);
     }
     false
+}
+
+fn is_private_ipv4(ip: std::net::Ipv4Addr) -> bool {
+    let o = ip.octets();
+    ip.is_private()
+        || ip.is_loopback()
+        || ip.is_link_local()
+        || ip.is_multicast()
+        || ip.is_broadcast()
+        || ip.is_documentation()
+        || ip.is_unspecified()
+        || o[0] == 0
+        || o[0] >= 240
+        || (o[0] == 100 && (64..=127).contains(&o[1])) // CGNAT 100.64/10
+        || (o[0] == 198 && (18..=19).contains(&o[1])) // 基准测试 198.18/15
+        || (o[0] == 192 && o[1] == 0 && o[2] == 0) // 192.0.0.0/24 特殊用途
 }
 
 /// URL 安全策略：非私网地址强制 https；私网 http 需用户显式勾选。
 pub fn check_base_url(base_url: &str, allow_private_http: bool) -> Result<(), ProviderApiError> {
     let trimmed = base_url.trim();
+    if trimmed.len() > 2048 || trimmed.chars().any(|c| c.is_control()) {
+        return Err(api_err(ApiErrorKind::Address, "baseUrl 过长或含控制字符"));
+    }
     if trimmed.is_empty() {
         return Err(api_err(ApiErrorKind::Address, "baseUrl 不能为空"));
     }
@@ -180,11 +225,23 @@ pub fn same_host_redirect_policy(first_url: &str) -> reqwest::redirect::Policy {
         .as_ref()
         .and_then(|u| u.host_str().map(|h| h.to_ascii_lowercase()))
         .unwrap_or_default();
-    let first_https = parsed.map(|u| u.scheme() == "https").unwrap_or(true);
+    let first_https = parsed.as_ref().map(|u| u.scheme() == "https").unwrap_or(true);
+    let first_port = parsed.as_ref().and_then(|u| u.port_or_known_default());
     reqwest::redirect::Policy::custom(move |attempt| {
+        // 自定义策略必须自己封顶次数：不查 previous 时重定向循环可耗满总超时。
+        if attempt.previous().len() >= 10 {
+            return attempt.stop();
+        }
         let url = attempt.url();
+        if !url.username().is_empty() || url.password().is_some() {
+            return attempt.stop();
+        }
         let target_host = url.host_str().unwrap_or("");
         let same_host = target_host.eq_ignore_ascii_case(&host);
+        // 同 host 异端口 = 同一机器上的另一个服务，Key/正文不得被转过去。
+        if same_host && url.port_or_known_default() != first_port {
+            return attempt.stop();
+        }
         let https_public = url.scheme() == "https" && !is_private_host(target_host);
         // 禁止 https→http 降级（同 host 也不行：reqwest 同 host 重定向保留
         // Authorization，降级即 Key 明文上路）。首跳本就是私网 http 时同 host 放行。
@@ -204,7 +261,9 @@ pub async fn read_body_capped(resp: reqwest::Response, max: usize) -> Result<Vec
         return Err("响应超出大小上限".to_string());
     }
     let mut resp = resp;
-    let mut buf: Vec<u8> = Vec::new();
+    let mut buf: Vec<u8> = Vec::with_capacity(
+        resp.content_length().map(|l| (l as usize).min(max)).unwrap_or(0),
+    );
     while let Some(chunk) = resp.chunk().await.map_err(|e| e.to_string())? {
         if buf.len() + chunk.len() > max {
             return Err("响应超出大小上限".to_string());
@@ -241,7 +300,13 @@ pub fn ensure_scheme(base: &str, allow_private_http: bool) -> String {
 /// 后缀（可叠加），没写协议时补 https。返回可直接拼 `/models`、`/chat/completions`
 /// 的 base。
 pub fn normalize_base_url(base: &str) -> String {
-    let mut s = ensure_scheme(base, false);
+    normalize_base_url_allow(base, false)
+}
+
+/// 同 normalize_base_url，但无协议私网地址在用户已勾选时补 http 而非 https
+/// （旧实现检查按 http 通过、拼接却补 https，Ollama 无协议地址必连不上）。
+pub fn normalize_base_url_allow(base: &str, allow_private_http: bool) -> String {
+    let mut s = ensure_scheme(base, allow_private_http);
     loop {
         let t = s.trim_end_matches('/').to_string();
         let stripped = t
@@ -262,7 +327,11 @@ pub fn normalize_base_url(base: &str) -> String {
 /// `/models` 候选地址：先按用户填的 base 拼；base 不以 `/v1` 结尾时再备一个
 /// `/v1/models`（很多中转站只给域名、接口在 /v1 下）。首选 404/405 时才试备选。
 pub fn models_candidates(base: &str) -> Vec<String> {
-    let base = normalize_base_url(base);
+    models_candidates_allow(base, false)
+}
+
+pub fn models_candidates_allow(base: &str, allow_private_http: bool) -> Vec<String> {
+    let base = normalize_base_url_allow(base, allow_private_http);
     let mut out = vec![format!("{base}/models")];
     if !base.ends_with("/v1") {
         out.push(format!("{base}/v1/models"));
@@ -284,24 +353,26 @@ pub fn http_client(
     redirect: Option<reqwest::redirect::Policy>,
 ) -> Result<reqwest::Client, String> {
     use std::sync::OnceLock;
-    static TLS: OnceLock<rustls::ClientConfig> = OnceLock::new();
-    let tls = TLS.get_or_init(|| {
-        let mut roots = rustls::RootCertStore::empty();
-        roots.add_parsable_certificates(webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().cloned());
-        let mut config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
-            rustls::crypto::aws_lc_rs::default_provider(),
-        ))
-        .with_safe_default_protocol_versions()
-        .expect("rustls 默认协议版本可用")
-        .with_root_certificates(roots)
-        .with_no_client_auth();
-        config.alpn_protocols = vec![b"http/1.1".to_vec()];
-        config
-    });
+    static TLS: OnceLock<Result<rustls::ClientConfig, String>> = OnceLock::new();
+    let tls = TLS
+        .get_or_init(|| {
+            let mut roots = rustls::RootCertStore::empty();
+            roots.add_parsable_certificates(webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().cloned());
+            let mut config = rustls::ClientConfig::builder_with_provider(std::sync::Arc::new(
+                rustls::crypto::aws_lc_rs::default_provider(),
+            ))
+            .with_safe_default_protocol_versions()
+            .map_err(|e| format!("TLS 初始化失败：{e}"))?
+            .with_root_certificates(roots)
+            .with_no_client_auth();
+            config.alpn_protocols = vec![b"http/1.1".to_vec()];
+            Ok(config)
+        })
+        .clone()?;
     let mut builder = reqwest::Client::builder()
         .timeout(timeout)
         .connect_timeout(timeout.min(Duration::from_secs(15)))
-        .tls_backend_preconfigured(tls.clone());
+        .tls_backend_preconfigured(tls);
     if let Some(policy) = redirect {
         builder = builder.redirect(policy);
     }
@@ -341,7 +412,7 @@ fn extract_context_window(v: &serde_json::Value) -> Option<i64> {
         "max_context_len",
     ] {
         if let Some(n) = v.get(key).and_then(|x| x.as_i64()) {
-            if n > 0 {
+            if n > 0 && n <= 100_000_000 {
                 return Some(n);
             }
         }
@@ -384,7 +455,7 @@ async fn probe_models_inner(
 ) -> Result<ModelProbe, ProviderApiError> {
     let schemed = ensure_scheme(base_url, allow_private_http);
     check_base_url(&schemed, allow_private_http)?;
-    let candidates = models_candidates(&schemed);
+    let candidates = models_candidates_allow(&schemed, allow_private_http);
     let client = http_client(budget, Some(same_host_redirect_policy(&candidates[0])))
         .map_err(|e| api_err(ApiErrorKind::Address, format!("HTTP 客户端初始化失败：{e}")))?;
 

@@ -127,6 +127,18 @@ pub fn save_prompt_pack(
             "提示词包内容过长（上限 200KB）".into(),
         ));
     }
+    if let Some(fid) = friend_id {
+        let exists: bool = conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM friends WHERE id = ?1 AND deleted_at IS NULL)",
+            params![fid],
+            |r| r.get::<_, i64>(0).map(|v| v != 0),
+        )?;
+        if !exists {
+            return Err(crate::error::EngineError::InvalidInput(
+                "提示词包指定的朋友不存在".into(),
+            ));
+        }
+    }
     let name = name.trim();
     if name.chars().count() > 80 {
         return Err(crate::error::EngineError::InvalidInput(
@@ -198,31 +210,30 @@ pub fn reorder_prompt_packs(conn: &Connection, ids: &[String]) -> Result<()> {
                 params![id, i as i64, now],
             )?;
         }
-        if !ids.is_empty() {
-            let placeholders = (3..3 + ids.len())
-                .map(|i| format!("?{i}"))
-                .collect::<Vec<_>>()
-                .join(", ");
-            let mut args: Vec<Box<dyn rusqlite::ToSql>> =
-                vec![Box::new(ids.len() as i64), Box::new(now)];
-            for id in &ids {
-                args.push(Box::new((*id).clone()));
-            }
-            let params_ref: Vec<&dyn rusqlite::ToSql> =
-                args.iter().map(|b| b.as_ref()).collect();
+        // 未列出的按原相对顺序接在后面并归一化为连续序号：旧实现每次把
+        // order_index 加上已列数量，反复排序数值无限膨胀、相对顺序漂移。
+        let listed: std::collections::HashSet<&str> = ids.iter().map(|i| i.as_str()).collect();
+        let rest: Vec<String> = {
+            let mut stmt = conn.prepare(
+                "SELECT id FROM prompt_packs WHERE deleted_at IS NULL
+                 ORDER BY order_index ASC, created_at ASC",
+            )?;
+            let rows = stmt.query_map([], |r| r.get::<_, String>(0))?;
+            rows.filter_map(|x| x.ok())
+                .filter(|id| !listed.contains(id.as_str()))
+                .collect()
+        };
+        for (i, id) in rest.iter().enumerate() {
             conn.execute(
-                &format!(
-                    "UPDATE prompt_packs SET order_index = order_index + ?1, updated_at = ?2
-                     WHERE deleted_at IS NULL AND id NOT IN ({placeholders})"
-                ),
-                params_ref.as_slice(),
+                "UPDATE prompt_packs SET order_index=?2, updated_at=?3 WHERE id=?1 AND deleted_at IS NULL",
+                params![id, (ids.len() + i) as i64, now],
             )?;
         }
         Ok(())
     })();
     match result {
         Ok(()) => {
-            conn.execute("COMMIT", [])?;
+            crate::db::commit_or_rollback(conn)?;
             Ok(())
         }
         Err(e) => {
@@ -268,8 +279,12 @@ pub fn prompt_pack_block_for(
     if picked.is_empty() {
         return None;
     }
+    // 自动注入总量封顶（200KB）：多包叠加不得无上限爆上下文与 Token。
     let mut block = String::from("\n=== 提示词包（自动注入） ===\n");
     for (name, text) in &picked {
+        if block.len() + text.len() > 200_000 {
+            break;
+        }
         block.push_str(&format!("【{}】\n{}\n", name, text));
     }
     let tokens = est_tokens(&block);
@@ -382,10 +397,13 @@ pub fn rename_group(conn: &Connection, id: &str, new_name: &str) -> Result<()> {
     let now = now_ms();
     conn.execute("BEGIN IMMEDIATE", [])?;
     let result = (|| -> Result<()> {
-        conn.execute(
-            "UPDATE friend_groups SET name = ?2, updated_at = ?3 WHERE id = ?1",
+        let n = conn.execute(
+            "UPDATE friend_groups SET name = ?2, updated_at = ?3 WHERE id = ?1 AND deleted_at IS NULL",
             params![id, new_name, now],
         )?;
+        if n == 0 {
+            return Err(crate::error::EngineError::InvalidInput("分组不存在".into()));
+        }
         conn.execute(
             "UPDATE friends SET group_name = ?2, updated_at = ?3 WHERE group_name = ?1 AND deleted_at IS NULL",
             params![old, new_name, now],
@@ -394,7 +412,7 @@ pub fn rename_group(conn: &Connection, id: &str, new_name: &str) -> Result<()> {
     })();
     match result {
         Ok(()) => {
-            conn.execute("COMMIT", [])?;
+            crate::db::commit_or_rollback(conn)?;
             Ok(())
         }
         Err(e) => {
@@ -419,10 +437,13 @@ pub fn delete_group(conn: &Connection, id: &str) -> Result<bool> {
     };
     conn.execute("BEGIN IMMEDIATE", [])?;
     let result = (|| -> Result<()> {
-        conn.execute(
-            "UPDATE friend_groups SET deleted_at = ?2, updated_at = ?2 WHERE id = ?1",
+        let n = conn.execute(
+            "UPDATE friend_groups SET deleted_at = ?2, updated_at = ?2 WHERE id = ?1 AND deleted_at IS NULL",
             params![id, now],
         )?;
+        if n == 0 {
+            return Err(crate::error::EngineError::InvalidInput("分组不存在".into()));
+        }
         conn.execute(
             "UPDATE friends SET group_name = NULL, updated_at = ?2 WHERE group_name = ?1 AND deleted_at IS NULL",
             params![old, now],
@@ -431,7 +452,7 @@ pub fn delete_group(conn: &Connection, id: &str) -> Result<bool> {
     })();
     match result {
         Ok(()) => {
-            conn.execute("COMMIT", [])?;
+            crate::db::commit_or_rollback(conn)?;
             Ok(true)
         }
         Err(e) => {
@@ -891,7 +912,7 @@ pub fn regenerate_summary(conn: &Connection, friend_id: &str) -> Result<Regenera
     Ok(())
     })();
     match replace {
-        Ok(()) => conn.execute("COMMIT", [])?,
+        Ok(()) => crate::db::commit_or_rollback(conn)?,
         Err(e) => {
             let _ = conn.execute("ROLLBACK", []);
             return Err(e);
@@ -919,7 +940,7 @@ pub fn clear_memory_layers(conn: &Connection, friend_id: &str) -> Result<ClearMe
     let result = clear_memory_layers_inner(conn, friend_id);
     match result {
         Ok(v) => {
-            conn.execute("COMMIT", [])?;
+            crate::db::commit_or_rollback(conn)?;
             Ok(v)
         }
         Err(e) => {
@@ -1071,6 +1092,8 @@ mod tests {
     #[test]
     fn prompt_pack_crud_order_and_scope_injection() {
         let (_d, conn) = test_db();
+        seed_friend(&conn, "f1", "朋友一", None);
+        seed_friend(&conn, "f2", "朋友二", None);
         let a = save_prompt_pack(&conn, None, "包A", "内容A", "global", None, true).unwrap();
         let b = save_prompt_pack(&conn, None, "包B", "内容B", "friend", Some("f1"), true).unwrap();
         // friend scope 必须带 friend

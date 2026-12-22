@@ -258,10 +258,23 @@ function readMirror(): LangSetting | null {
 
 // 广播代次：settings 异步回填时若期间已有更新的广播，旧回填不得覆盖新选择。
 let broadcastGen = 0;
+/** settings 回填的在途共享请求：多个 useLang 消费者同时挂载只发一次 settingGet。 */
+let settingInflight: Promise<string | null> | null = null;
+function loadLanguageSetting(): Promise<string | null> {
+  if (!settingInflight) {
+    const p = Promise.resolve().then(() => api.settingGet(LANGUAGE_KEY));
+    settingInflight = p;
+    void p.catch(() => undefined).finally(() => {
+      if (settingInflight === p) settingInflight = null;
+    });
+  }
+  return settingInflight;
+}
 
 /** 切换语言：写镜像 + 广播，订阅方（设置页/底栏）立即重渲染。落库由调用方走 settings。 */
 export function broadcastLanguage(setting: LangSetting): void {
   broadcastGen += 1;
+  settingInflight = null;
   try {
     localStorage.setItem(MIRROR_KEY, setting);
   } catch {
@@ -293,8 +306,7 @@ export function useLang(): UseLang {
     // 以 settings 表为准回填（镜像可能来自备份恢复前的旧值）。
     const genAtMount = broadcastGen;
     let alive = true;
-    Promise.resolve()
-      .then(() => api.settingGet(LANGUAGE_KEY))
+    loadLanguageSetting()
       .then((v) => {
         if (!alive || broadcastGen !== genAtMount) return;
         const next = v ?? "system";

@@ -778,6 +778,10 @@ fn prepare(
         model: Some(model.clone()),
         api_key: None, // 下面在锁外取 Key 后补
         base_url: Some(provider.base_url.clone()),
+        allow_private_http: serde_json::from_str::<Value>(&provider.meta)
+            .ok()
+            .and_then(|m| m.get("allowPrivateHttp").and_then(Value::as_bool))
+            .unwrap_or(false),
         quote_content: quote_content.map(|s| s.to_string()),
         user_name: None,
         max_tokens,
@@ -1242,6 +1246,25 @@ fn release_slot(state: &AppState, friend_id: &str) {
         .remove(friend_id);
 }
 
+/// 取消全部在途生成（清空/导入前调用）：标记 cancelled + abort 引擎任务。
+/// 调用方随后应等待 gen_lock，确保引擎管线真正停下再动数据。
+pub(crate) fn cancel_all_jobs(state: &AppState) {
+    let jobs = crate::state::lock_recover(&state.jobs);
+    for job in jobs.values() {
+        job.cancelled.store(true, Ordering::SeqCst);
+        job.inner.abort();
+    }
+}
+
+/// 取消单个朋友的在途生成（删朋友前调用）。
+pub(crate) fn cancel_job(state: &AppState, friend_id: &str) {
+    let jobs = crate::state::lock_recover(&state.jobs);
+    if let Some(job) = jobs.get(friend_id) {
+        job.cancelled.store(true, Ordering::SeqCst);
+        job.inner.abort();
+    }
+}
+
 fn start_generation(
     app: AppHandle,
     state: &AppState,
@@ -1278,6 +1301,8 @@ fn start_generation(
     );
 
     let db = state.db.clone();
+    let epoch_at_start = state.data_epoch.load(Ordering::SeqCst);
+    let data_epoch = state.data_epoch.clone();
     let engine2 = state.engine.clone();
     let jobs = state.jobs.clone();
     let app2 = app.clone();
@@ -1337,6 +1362,31 @@ fn start_generation(
             let _ = app2.emit("chat://stream", payload);
         }
 
+        // 数据纪元已变（清空/导入）或朋友已被删除：放弃落库，防旧回复复活已删数据。
+        let stale = data_epoch.load(Ordering::SeqCst) != epoch_at_start || {
+            let db_guard = crate::state::lock_recover(&db);
+            db_guard
+                .conn()
+                .query_row(
+                    "SELECT count(*) FROM friends WHERE id = ?1 AND deleted_at IS NULL",
+                    [&friend2],
+                    |r| r.get::<_, i64>(0),
+                )
+                .unwrap_or(0)
+                == 0
+        };
+        if stale {
+            let payload = json!({
+                "friendId": friend2,
+                "status": "stopped",
+                "errorKind": null,
+                "errorDetail": null,
+                "rows": [],
+            });
+            let _ = app2.emit("chat://finished", payload);
+            crate::state::lock_recover(&jobs).remove(&friend_id);
+            return;
+        }
         // 引擎已收尾（或被中止）：取结果并落库分条消息。
         let result = crate::state::lock_recover(&result_slot2).take();
         // M9④：本轮真实记忆注入量落库——引擎组 prompt 时按实际注入计，
@@ -1790,6 +1840,7 @@ mod tests {
                     model: Some("mock-model".to_string()),
                     api_key: None,
                     base_url: Some(base_url.to_string()),
+                    allow_private_http: true,
                     quote_content: None,
                     user_name: None,
                     max_tokens: Some(256),

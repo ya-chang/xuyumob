@@ -271,9 +271,9 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
             <button key={v} type="button" className={`segmented__item ${(beautify["theme.bubbleStyle"] || "gray") === v ? "is-active" : ""}`}
               aria-pressed={(beautify["theme.bubbleStyle"] || "gray") === v} data-testid={`p10-bubble-${v}`}
               onClick={() => setBeautifyKey("theme.bubbleStyle", v,
-                v === "gray" ? { "--bubble-self": "#e6edf6", "--bubble-other": "#f4f5f7", "--bubble-me": "#e6edf6", "--bubble-them": "#f4f5f7", "--bubble-border-width": "0px", "--bubble-border-color": "transparent", "--bubble-self-text": "var(--ink)" }
+                v === "gray" ? { "--bubble-self": "light-dark(#e6edf6,#2a3c52)", "--bubble-other": "light-dark(#f4f5f7,#26292d)", "--bubble-me": "light-dark(#e6edf6,#2a3c52)", "--bubble-them": "light-dark(#f4f5f7,#26292d)", "--bubble-border-width": "0px", "--bubble-border-color": "transparent", "--bubble-self-text": "var(--ink)" }
                 : v === "outline" ? { "--bubble-self": "transparent", "--bubble-other": "transparent", "--bubble-me": "transparent", "--bubble-them": "transparent", "--bubble-border-width": "1px", "--bubble-border-color": "var(--accent)", "--bubble-self-text": "var(--ink)" }
-                : { "--bubble-self": cfg.accent, "--bubble-other": "#f4f5f7", "--bubble-me": cfg.accent, "--bubble-them": "#f4f5f7", "--bubble-border-width": "0px", "--bubble-border-color": "transparent", "--bubble-self-text": "#ffffff" })}>{label}</button>
+                : { "--bubble-self": cfg.accent, "--bubble-other": "light-dark(#f4f5f7,#26292d)", "--bubble-me": cfg.accent, "--bubble-them": "light-dark(#f4f5f7,#26292d)", "--bubble-border-width": "0px", "--bubble-border-color": "transparent", "--bubble-self-text": "#ffffff" })}>{label}</button>
           ))}
         </div>
         <p className="hint-line">描边为透明填充加真实边框，聊天与上方预览立即生效。</p>

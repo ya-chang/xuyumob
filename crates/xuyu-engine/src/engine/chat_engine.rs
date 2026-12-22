@@ -71,6 +71,8 @@ pub struct SendParams {
     pub model: Option<String>,
     pub api_key: Option<String>,
     pub base_url: Option<String>,
+    /// 私网 http 显式勾选（壳层从 provider meta 读入后传入引擎复检）。
+    pub allow_private_http: bool,
     pub quote_content: Option<String>,
     pub user_name: Option<String>,
     /// 单轮回复上限：None = 未设/不限制，请求体不传 max_tokens；Some(n) 原样传，不钳制。
@@ -153,6 +155,10 @@ impl SendParams {
             model: optional_string(params, "model"),
             api_key: optional_string(params, "apiKey"),
             base_url: optional_string(params, "baseUrl"),
+            allow_private_http: params
+                .get("allowPrivateHttp")
+                .and_then(Value::as_bool)
+                .unwrap_or(false),
             quote_content: optional_string(params, "quoteContent"),
             user_name: optional_string(params, "userName"),
             max_tokens,
@@ -205,6 +211,30 @@ impl ChatEngine {
             emotion,
             recent_replies: Mutex::new(HashMap::new()),
             last_inject_tokens: Mutex::new(HashMap::new()),
+        }
+    }
+
+    /// 删单个朋友后淘汰其全部内存缓存。
+    pub fn invalidate_session(&self, id: &str) {
+        self.memory.invalidate_session(id);
+        self.emotion.invalidate_session(id);
+        if let Ok(mut m) = self.recent_replies.lock() {
+            m.remove(id);
+        }
+        if let Ok(mut m) = self.last_inject_tokens.lock() {
+            m.remove(id);
+        }
+    }
+
+    /// 全局数据直写后（清空/导入）淘汰全部内存缓存：记忆、情绪、近期回复、注入量。
+    pub fn invalidate_all(&self) {
+        self.memory.invalidate_all();
+        self.emotion.invalidate_all();
+        if let Ok(mut m) = self.recent_replies.lock() {
+            m.clear();
+        }
+        if let Ok(mut m) = self.last_inject_tokens.lock() {
+            m.clear();
         }
     }
 
@@ -581,6 +611,7 @@ fn build_messages(&self, params: &SendParams, system_prompt: &str) -> Vec<Value>
             max_tokens: params.max_tokens,
             api_key: params.api_key.clone(),
             base_url: params.base_url.clone(),
+            allow_private_http: params.allow_private_http,
             sampling,
         }
     }
@@ -967,6 +998,7 @@ mod tests {
             model: Some("mock-model".to_string()),
             api_key: None,
             base_url: Some("http://127.0.0.1:9".to_string()),
+            allow_private_http: true,
             quote_content: None,
             user_name: None,
             max_tokens: None,
@@ -1151,6 +1183,7 @@ mod tests {
             max_tokens: Some(16),
             api_key: None,
             base_url: Some("http://127.0.0.1:9".to_string()),
+            allow_private_http: true,
             sampling: sampling::SamplingParams {
                 temperature: 0.7,
                 top_p: 0.9,

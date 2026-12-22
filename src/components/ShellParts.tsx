@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { Icon } from "./Icon";
 
 interface PageHeaderProps {
@@ -58,10 +58,10 @@ export function EntryRow({ icon, title, subtitle, badge, onClick, testId }: Entr
 
 /** 中性占位条：只撑起可滚动高度，用于验证 Tab 切换保留滚动位置，不含任何业务数据。 */
 export function PlaceholderRows({ count, prefix }: { count: number; prefix: string }) {
-  const rows = useRef(Array.from({ length: count }, (_, i) => i));
+  const rows = useMemo(() => Array.from({ length: count }, (_, i) => i), [count]);
   return (
     <div className="placeholder-rows" aria-hidden="true" data-testid={`${prefix}-placeholder-rows`}>
-      {rows.current.map((i) => (
+      {rows.map((i) => (
         <div className="placeholder-row" key={`placeholder-${i}`}>
           <span className="placeholder-row__avatar" />
           <span className="placeholder-row__lines">
@@ -81,7 +81,14 @@ export function useScrollContainer() {
   useEffect(() => {
     const el = ref.current;
     if (!el) return;
-    const onScroll = () => setScrolled(el.scrollTop > 0);
+    let last = false;
+    const onScroll = () => {
+      const next = el.scrollTop > 0;
+      if (next !== last) {
+        last = next;
+        setScrolled(next);
+      }
+    };
     el.addEventListener("scroll", onScroll, { passive: true });
     return () => el.removeEventListener("scroll", onScroll);
   }, []);

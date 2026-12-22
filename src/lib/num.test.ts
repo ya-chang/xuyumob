@@ -18,6 +18,11 @@ describe("formatTokens（Token 统一格式）", () => {
     expect(formatTokens(1_200_000)).toBe("1.2M");
     expect(formatTokens(12_340_000)).toBe("12.3M");
   });
+  it("进位边界不显示 1000K / 1000", () => {
+    expect(formatTokens(999_999)).toBe("1M");
+    expect(formatTokens(999_949)).toBe("999.9K");
+    expect(formatTokens(999.6)).toBe("1K");
+  });
   it("空值与负数", () => {
     expect(formatTokens(null)).toBe("—");
     expect(formatTokens(undefined)).toBe("—");

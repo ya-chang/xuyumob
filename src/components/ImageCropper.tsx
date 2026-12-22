@@ -75,7 +75,7 @@ export function ImageCropper({ file, aspect, title, onCancel, onConfirm }: Image
     if (!el) return;
     const measure = () => {
       const w = el.clientWidth || 320;
-      setStage({ w, h: w / out.ratio });
+      setStage((cur) => (cur.w === w ? cur : { w, h: w / out.ratio }));
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
@@ -199,7 +199,13 @@ export function ImageCropper({ file, aspect, title, onCancel, onConfirm }: Image
       );
       onConfirm(canvas.toDataURL("image/jpeg", 0.88));
     } catch {
-      // canvas 不可用（测试环境等）：退化原图 data URL，与 lib/image 同口径
+      // 真机已解码出图却裁剪失败：报错重试，绝不拿未裁原图冒充裁剪结果
+      // （原图可达数 MB，进库/进备份都破轻量化）。仅图片未解码的测试环境
+      // 才退化原图，且限小文件。
+      if (natural || file.size > 2 * 1024 * 1024) {
+        setError("图片处理失败，请换一张");
+        return;
+      }
       try {
         const dataUrl = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
@@ -228,13 +234,25 @@ export function ImageCropper({ file, aspect, title, onCancel, onConfirm }: Image
           className={`cropper__stage cropper__stage--${aspect}`}
           data-testid="cropper-stage"
           role="application"
-          aria-label="裁剪区域，可拖动图片调整位置"
+          tabIndex={0}
+          aria-label="裁剪区域，可拖动或用方向键调整位置，加减号缩放"
           style={{ aspectRatio: String(out.ratio) }}
           onPointerDown={onPointerDown}
           onPointerMove={onPointerMove}
           onPointerUp={endPointer}
           onPointerCancel={endPointer}
           onWheel={(e) => setZoom(tf.zoom * (e.deltaY < 0 ? 1.08 : 0.92))}
+          onKeyDown={(e) => {
+            const step = e.shiftKey ? 24 : 8;
+            if (e.key === "ArrowLeft") setTf((t) => clamp({ ...t, x: t.x + step }));
+            else if (e.key === "ArrowRight") setTf((t) => clamp({ ...t, x: t.x - step }));
+            else if (e.key === "ArrowUp") setTf((t) => clamp({ ...t, y: t.y + step }));
+            else if (e.key === "ArrowDown") setTf((t) => clamp({ ...t, y: t.y - step }));
+            else if (e.key === "+" || e.key === "=") setZoom(tf.zoom * 1.1);
+            else if (e.key === "-" || e.key === "_") setZoom(tf.zoom / 1.1);
+            else return;
+            e.preventDefault();
+          }}
         >
           {srcUrl ? (
             <img

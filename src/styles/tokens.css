@@ -25,7 +25,7 @@
   --warn: #8f5f06; /* 白底 5.52:1 */
   --danger: #bc3f3b; /* 白底 5.37:1 */
   --rest: #c2c8cf;
-  --badge-bg: #cf4b47; --badge-ink: #ffffff; --avatar-fallback: #5f7186;
+  --badge-bg: #bf3e3a; /* 白字 5.0:1（原 #cf4b47 仅 4.42） */ --badge-ink: #ffffff; --avatar-fallback: #5f7186;
 
   /* 间距：4/8 网格 */
   --sp-1: 4px;
@@ -299,12 +299,16 @@
 [data-presence="awake"] { --ok: #2e9e5b; }
 [data-presence="rest"] { --ok: var(--rest); }
 
-/* —— 主题色 accent 档（data-accent 切换；blue 为 Demo 蓝灰） —— */
-[data-accent="blue"] { --accent: #476b9c; --accent-soft: #edf2f8; }
-[data-accent="green"] { --accent: #1f7a3d; --accent-soft: rgba(52, 168, 83, 0.12); }
-[data-accent="violet"] { --accent: #7048c9; --accent-soft: rgba(138, 92, 246, 0.12); }
-[data-accent="pink"] { --accent: #c2255c; --accent-soft: rgba(229, 100, 140, 0.12); }
-[data-accent="orange"] { --accent: #b85c00; --accent-soft: rgba(239, 138, 47, 0.13); }
+/* —— 主题色 accent 档（定版五色，data-accent 以 hex 或档名切换） —— */
+[data-accent="blue"], [data-accent="#476b9c"] { --accent: #476b9c; --accent-soft: #edf2f8; }
+[data-accent="green"], [data-accent="#5f7d6a"] { --accent: #5f7d6a; --accent-soft: rgba(95, 125, 106, 0.12); }
+[data-accent="clay"], [data-accent="#8d6a5f"] { --accent: #8d6a5f; --accent-soft: rgba(141, 106, 95, 0.12); }
+[data-accent="violet"], [data-accent="#6a5f8d"] { --accent: #6a5f8d; --accent-soft: rgba(106, 95, 141, 0.12); }
+[data-accent="gray"], [data-accent="#4a4f55"] { --accent: #4a4f55; --accent-soft: rgba(74, 79, 85, 0.12); }
+/* 原生控件/滚动条/light-dark() 随应用主题而非仅系统（meta 恒 light dark 会串） */
+[data-theme="light"] { color-scheme: light; }
+[data-theme="dark"] { color-scheme: dark; }
+[data-theme="system"] { color-scheme: light dark; }
 
 /* 全局 reduced-motion：压时长 */
 @media (prefers-reduced-motion: reduce) {

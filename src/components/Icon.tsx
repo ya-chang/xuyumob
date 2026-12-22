@@ -1,4 +1,4 @@
-import type { CSSProperties, ReactNode } from "react";
+import { memo, type CSSProperties, type ReactNode } from "react";
 
 import aperture from "../assets/icons/aperture.svg?raw";
 import arrowLeft from "../assets/icons/arrow-left.svg?raw";
@@ -141,7 +141,7 @@ export interface IconProps {
   style?: CSSProperties;
 }
 
-export function Icon({ name, size = 22, className, style }: IconProps) {
+export const Icon = memo(function Icon({ name, size = 22, className, style }: IconProps) {
   const svg = ICONS[name] ?? ICONS["message-circle"];
   return (
     <span
@@ -151,7 +151,7 @@ export function Icon({ name, size = 22, className, style }: IconProps) {
       dangerouslySetInnerHTML={{ __html: svg }}
     />
   );
-}
+});
 
 export function IconLabel({ icon, children }: { icon: IconName; children: ReactNode }) {
   return (

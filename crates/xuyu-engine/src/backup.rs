@@ -202,11 +202,29 @@ fn crc32(data: &[u8]) -> u32 {
 /// zip32 格式边界：条目数/文件名长/单文件/总偏移超限时旧实现 u16/u32 截断，
 /// 产出静默损坏的包（导出「成功」导入才爆）。生产路径走 try_ 版明确报错。
 fn validate_zip_write(entries: &[(String, Vec<u8>)]) -> Result<(), EngineError> {
+    validate_zip_write_inner(entries, true)
+}
+
+fn validate_zip_write_inner(entries: &[(String, Vec<u8>)], strict: bool) -> Result<(), EngineError> {
     if entries.len() > u16::MAX as usize {
         return Err(err("文件条目数超过 zip 格式上限（65535），请减少动态图片后重试"));
     }
     let mut total: u64 = 0;
+    let mut seen = std::collections::HashSet::new();
     for (name, data) in entries {
+        // 重名条目自家导入器会整包拒绝：导出时就报错，绝不产出假成功包。
+        if strict && !seen.insert(name.as_str()) {
+            return Err(err(format!("导出含重名条目：{name}")));
+        }
+        if strict
+            && (name.is_empty()
+            || name.starts_with('/')
+            || name.contains('\\')
+            || name.chars().any(|c| c.is_control())
+            || name.split('/').any(|seg| seg.is_empty() || seg == "." || seg == ".."))
+        {
+            return Err(err(format!("导出条目路径非法：{name}")));
+        }
         if name.len() > u16::MAX as usize || data.len() as u64 > u32::MAX as u64 {
             return Err(err(format!("条目超出 zip 格式上限：{name}")));
         }
@@ -219,7 +237,7 @@ fn validate_zip_write(entries: &[(String, Vec<u8>)]) -> Result<(), EngineError> 
 }
 
 pub fn write_zip_stored(entries: &[(String, Vec<u8>)]) -> Vec<u8> {
-    validate_zip_write(entries).expect("zip 条目超出格式上限");
+    validate_zip_write_inner(entries, false).expect("zip 条目超出格式上限");
     let mut out = Vec::new();
     let mut central: Vec<(u32, String, usize, u32)> = Vec::new(); // (local_off, name, len, crc)
     for (name, data) in entries {
@@ -368,33 +386,128 @@ pub fn sha256_hex(data: &[u8]) -> String {
 // 导出
 // ---------------------------------------------------------------------------
 
-fn collect_dir_files(dir: &Path, prefix: &str, out: &mut Vec<(String, Vec<u8>)>) {
-    collect_dir_rec(dir, Path::new(""), prefix, out);
+fn collect_dir_files(
+    dir: &Path,
+    prefix: &str,
+    out: &mut Vec<(String, Vec<u8>)>,
+) -> Result<(), EngineError> {
+    collect_dir_rec(dir, Path::new(""), prefix, out, 0)
 }
 
 /// 递归收集目录下全部文件（M5-0.5）：嵌套子目录保留相对路径，zip 内统一 '/' 分隔。
-fn collect_dir_rec(dir: &Path, rel: &Path, prefix: &str, out: &mut Vec<(String, Vec<u8>)>) {
-    if let Ok(rd) = std::fs::read_dir(dir) {
-        let mut paths: Vec<PathBuf> = rd
-            .filter_map(|e| e.ok())
-            // 不跟随符号链接：数据目录内链接指向外部时不得把外部文件打进备份。
-            .filter(|e| e.file_type().map(|t| !t.is_symlink()).unwrap_or(false))
-            .map(|e| e.path())
-            .collect();
-        paths.sort();
-        for path in paths {
-            let name = match path.file_name() {
-                Some(n) => n.to_string_lossy().to_string(),
-                None => continue,
-            };
-            let child_rel = rel.join(&name);
-            if path.is_dir() {
-                collect_dir_rec(&path, &child_rel, prefix, out);
-            } else if let Ok(data) = std::fs::read(&path) {
-                let rel_str = child_rel.to_string_lossy().replace('\\', "/");
-                out.push((format!("{prefix}{rel_str}"), data));
+/// 读失败/符号链接/超限一律报错：旧实现静默跳过，备份缺文件却报导出成功，
+/// manifest 哈希还与缺失后的文件集自洽，用户无从发现。
+fn collect_dir_rec(
+    dir: &Path,
+    rel: &Path,
+    prefix: &str,
+    out: &mut Vec<(String, Vec<u8>)>,
+    depth: usize,
+) -> Result<(), EngineError> {
+    if depth > 8 {
+        return Err(err(format!("目录层级过深，无法备份：{}", dir.display())));
+    }
+    match std::fs::symlink_metadata(dir) {
+        Ok(m) if m.file_type().is_symlink() => {
+            return Err(err(format!(
+                "数据目录是符号链接，拒绝备份以防把外部文件打进包：{}",
+                dir.display()
+            )));
+        }
+        Ok(m) if !m.is_dir() => return Ok(()),
+        Ok(_) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
+        Err(e) => return Err(err(format!("读取目录失败 {}: {e}", dir.display()))),
+    }
+    let rd = std::fs::read_dir(dir)
+        .map_err(|e| err(format!("读取目录失败 {}: {e}", dir.display())))?;
+    let mut paths: Vec<PathBuf> = Vec::new();
+    for entry in rd {
+        let entry = entry.map_err(|e| err(format!("读取目录失败 {}: {e}", dir.display())))?;
+        let ft = entry
+            .file_type()
+            .map_err(|e| err(format!("读取文件类型失败：{e}")))?;
+        if ft.is_symlink() {
+            return Err(err(format!(
+                "数据目录含符号链接，拒绝备份以防把外部文件打进包：{}",
+                entry.path().display()
+            )));
+        }
+        paths.push(entry.path());
+    }
+    paths.sort();
+    for path in paths {
+        let name = path
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .ok_or_else(|| err(format!("文件名非法：{}", path.display())))?;
+        if name.chars().any(|c| c.is_control()) {
+            return Err(err(format!("文件名含控制字符，无法备份：{name}")));
+        }
+        let child_rel = rel.join(&name);
+        let meta = std::fs::symlink_metadata(&path)
+            .map_err(|e| err(format!("读取文件失败 {}: {e}", path.display())))?;
+        if meta.is_dir() {
+            collect_dir_rec(&path, &child_rel, prefix, out, depth + 1)?;
+        } else if meta.is_file() {
+            if meta.len() > 512 * 1024 * 1024 {
+                return Err(err(format!("单个文件超过 512MB，无法备份：{}", path.display())));
+            }
+            if out.len() >= 100_000 {
+                return Err(err("文件数超过备份上限（100000）"));
+            }
+            let data = std::fs::read(&path)
+                .map_err(|e| err(format!("读取文件失败 {}: {e}", path.display())))?;
+            let rel_str = child_rel.to_string_lossy().replace('\\', "/");
+            out.push((format!("{prefix}{rel_str}"), data));
+        }
+    }
+    Ok(())
+}
+
+/// 递归剔除 JSON 文本中的敏感键（api_key/access_token/secret/password 等）：
+/// persona/meta 若被桌面导入或手写污染带进密钥，导出备份时不得随包外泄。
+pub(crate) fn scrub_secret_keys_json(text: &str) -> String {
+    fn scrub(v: &mut Value) -> bool {
+        let mut changed = false;
+        match v {
+            Value::Object(map) => {
+                let keys: Vec<String> = map.keys().cloned().collect();
+                for k in keys {
+                    let norm: String = k
+                        .chars()
+                        .filter(|c| c.is_ascii_alphanumeric())
+                        .collect::<String>()
+                        .to_ascii_lowercase();
+                    if matches!(
+                        norm.as_str(),
+                        "apikey" | "accesstoken" | "authtoken" | "secret" | "password" | "passwd" | "keyref"
+                    ) {
+                        map.remove(&k);
+                        changed = true;
+                    } else if let Some(child) = map.get_mut(&k) {
+                        changed |= scrub(child);
+                    }
+                }
+            }
+            Value::Array(arr) => {
+                for child in arr {
+                    changed |= scrub(child);
+                }
+            }
+            _ => {}
+        }
+        changed
+    }
+    match serde_json::from_str::<Value>(text) {
+        Ok(mut v) => {
+            if scrub(&mut v) {
+                serde_json::to_string(&v).unwrap_or_else(|_| text.to_string())
+            } else {
+                text.to_string()
             }
         }
+        _ => text.to_string(),
     }
 }
 
@@ -410,11 +523,25 @@ pub fn export_backup(
     for table in tables_for(sections) {
         let mut rows = dump_table(conn, table)?;
         if table == "providers" {
-            // O4B：剔除 key_ref（恢复后 Key 重填）
+            // O4B：剔除 key_ref（恢复后 Key 重填）；meta 里若混入密钥键一并剔除。
             for row in &mut rows {
                 if let Some(obj) = row.as_object_mut() {
                     if let Some(v) = obj.get_mut("key_ref") {
                         *v = Value::Null;
+                    }
+                    if let Some(Value::String(meta)) = obj.get_mut("meta") {
+                        *meta = scrub_secret_keys_json(meta);
+                    }
+                }
+            }
+        }
+        if table == "friends" {
+            for row in &mut rows {
+                if let Some(obj) = row.as_object_mut() {
+                    for col in ["persona", "model_binding", "schedule"] {
+                        if let Some(Value::String(text)) = obj.get_mut(col) {
+                            *text = scrub_secret_keys_json(text);
+                        }
                     }
                 }
             }
@@ -430,31 +557,70 @@ pub fn export_backup(
     let mut plugin_files = 0usize;
     if sections.moments_images {
         let mut tmp = Vec::new();
-        collect_dir_files(&data_dir.join("moments"), "images/", &mut tmp);
+        collect_dir_files(&data_dir.join("moments"), "images/", &mut tmp)?;
         image_files = tmp.len();
         files.extend(tmp);
     }
     if sections.messages {
         // M5 修复轮 P1-33：聊天背景文件随「聊天记忆」备份往返（旧主题/背景不进备份，恢复即丢）。
         let mut tmp = Vec::new();
-        collect_dir_files(&data_dir.join("chat-bg"), "chat-bg/", &mut tmp);
+        collect_dir_files(&data_dir.join("chat-bg"), "chat-bg/", &mut tmp)?;
+        files.extend(tmp);
+    }
+    if sections.friends {
+        // 情绪状态文件（emotions/<id>.json）随朋友备份：旧实现漏备份，换机/恢复即丢。
+        let mut tmp = Vec::new();
+        collect_dir_files(&data_dir.join("emotions"), "emotions/", &mut tmp)?;
+        tmp.retain(|(name, _)| name.ends_with(".json"));
         files.extend(tmp);
     }
     if sections.plugins {
-        if let Ok(rd) = std::fs::read_dir(data_dir.join("plugins")) {
-            let mut dirs: Vec<PathBuf> = rd
-                .filter_map(|e| e.ok())
-                .map(|e| e.path())
-                .filter(|p| p.is_dir())
-                .collect();
+        let plugins_root = data_dir.join("plugins");
+        if std::fs::symlink_metadata(&plugins_root)
+            .map(|m| m.file_type().is_symlink())
+            .unwrap_or(false)
+        {
+            return Err(err("插件目录是符号链接，拒绝备份"));
+        }
+        if let Ok(rd) = std::fs::read_dir(&plugins_root) {
+            let mut dirs: Vec<PathBuf> = Vec::new();
+            for entry in rd {
+                let entry = entry.map_err(|e| err(format!("读取插件目录失败：{e}")))?;
+                let ft = entry.file_type().map_err(|e| err(e.to_string()))?;
+                if ft.is_symlink() {
+                    return Err(err(format!(
+                        "插件目录含符号链接，拒绝备份：{}",
+                        entry.path().display()
+                    )));
+                }
+                if ft.is_dir() {
+                    dirs.push(entry.path());
+                }
+            }
             dirs.sort();
+            // 只备份已登记插件的文件：无登记的残留目录进包会在导入时被整包拒绝，
+            // 导出端先过滤（已卸载插件的残留文件本就不该随备份复活）。
+            let registered: std::collections::HashSet<String> = {
+                let mut stmt = conn
+                    .prepare("SELECT id FROM plugins WHERE deleted_at IS NULL")
+                    .map_err(|e| err(e.to_string()))?;
+                let ids = stmt
+                    .query_map([], |r| r.get::<_, String>(0))
+                    .map_err(|e| err(e.to_string()))?
+                    .filter_map(|x| x.ok())
+                    .collect();
+                ids
+            };
             for dir in dirs {
                 let id = dir.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                if !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+                if id.starts_with('.') || !registered.contains(&id) {
                     continue;
                 }
+                if crate::plugin::check_plugin_id(&id).is_err() {
+                    return Err(err(format!("插件目录名非法，无法备份：{id}")));
+                }
                 let mut tmp = Vec::new();
-                collect_dir_files(&dir, &format!("plugin-files/{id}/"), &mut tmp);
+                collect_dir_files(&dir, &format!("plugin-files/{id}/"), &mut tmp)?;
                 plugin_files += tmp.len();
                 files.extend(tmp);
             }
@@ -534,10 +700,59 @@ fn parse_and_verify(bytes: &[u8]) -> Result<(Value, Vec<(String, Vec<u8>)>), Eng
             )));
         }
     }
-    if format_version > BACKUP_FORMAT_VERSION {
+    if format_version < 0 || format_version > BACKUP_FORMAT_VERSION {
         return Err(err(format!(
             "备份包版本过新（v{format_version}），请升级应用后再导入"
         )));
+    }
+    // schemaVersion 必须存在且合法（旧实现缺失时放行，来源不明包也能导入）。
+    match manifest.get("schemaVersion").and_then(|v| v.as_i64()) {
+        Some(sv) if (0..=crate::db::migrate::SCHEMA_VERSION).contains(&sv) => {}
+        Some(_) => return Err(err("备份包 schemaVersion 非法，整包已拒绝")),
+        None => return Err(err("备份包缺少 schemaVersion，整包已拒绝")),
+    }
+    if let Some(sections) = manifest.get("sections") {
+        // 当前格式为字符串数组；早期包为 {friends:true,...} 对象，两种都认。
+        let names: Vec<&str> = match sections {
+            Value::Array(arr) => arr.iter().filter_map(|x| x.as_str()).collect(),
+            Value::Object(map) => map
+                .iter()
+                .filter(|(_, v)| v.as_bool().unwrap_or(false))
+                .map(|(k, _)| k.as_str())
+                .collect(),
+            _ => return Err(err("备份包 sections 格式错误")),
+        };
+        if matches!(sections, Value::Array(arr) if arr.len() != names.len()) {
+            return Err(err("备份包 sections 格式错误"));
+        }
+        for s in names {
+            match s {
+                "friends" | "messages" | "moments_images" | "plugins" => {}
+                _ => return Err(err("备份包 sections 含未知分项，整包已拒绝")),
+            }
+        }
+    }
+    // 未知条目整包拒绝：清单里塞 evil.exe 之类额外文件不得静默忽略。
+    for (name, _) in &entries {
+        let known = name == "manifest.json"
+            || TABLES.iter().any(|t| name == &format!("{t}.json"))
+            || name.starts_with("images/")
+            || name.starts_with("plugin-files/")
+            || name.starts_with("chat-bg/")
+            || name.starts_with("emotions/");
+        if !known {
+            return Err(err(format!("备份包含未知文件：{name}，整包已拒绝")));
+        }
+    }
+    for (key, prefix) in [("imageFiles", "images/"), ("pluginFiles", "plugin-files/")] {
+        if let Some(declared) = manifest.get(key).and_then(|v| v.as_u64()) {
+            let actual = entries.iter().filter(|(n, _)| n.starts_with(prefix)).count() as u64;
+            if declared != actual {
+                return Err(err(format!(
+                    "备份包 {key} 声明数与实际文件数不符，整包已拒绝"
+                )));
+            }
+        }
     }
     let hashes = manifest
         .get("files")
@@ -568,6 +783,21 @@ fn parse_and_verify(bytes: &[u8]) -> Result<(Value, Vec<(String, Vec<u8>)>), Eng
     Ok((manifest, entries))
 }
 
+fn manifest_sections(manifest: &Value) -> Vec<String> {
+    match manifest.get("sections") {
+        Some(Value::Array(arr)) => arr
+            .iter()
+            .filter_map(|x| x.as_str().map(|s| s.to_string()))
+            .collect(),
+        Some(Value::Object(map)) => map
+            .iter()
+            .filter(|(_, v)| v.as_bool().unwrap_or(false))
+            .map(|(k, _)| k.clone())
+            .collect(),
+        _ => Vec::new(),
+    }
+}
+
 fn count_of(entries: &[(String, Vec<u8>)], table: &str) -> Result<usize, EngineError> {
     // 预览计数解析失败必须报错：旧实现静默记 0，损坏包预览成「空备份」误导导入决策。
     match entries.iter().find(|(n, _)| n == &format!("{table}.json")) {
@@ -581,6 +811,15 @@ fn count_of(entries: &[(String, Vec<u8>)], table: &str) -> Result<usize, EngineE
 /// 导入预览（02：导入先预览内容构成/来源版本/Key 重填明示）。
 pub fn preview_backup(bytes: &[u8]) -> Result<BackupPreview, EngineError> {
     let (manifest, entries) = parse_and_verify(bytes)?;
+    // 预览即校验插件文件（与导入同口径）：篡改/无登记插件在预览阶段就明示拒绝。
+    {
+        let plugin_rows: Vec<Value> = match entries.iter().find(|(n, _)| n == "plugins.json") {
+            Some((_, d)) => serde_json::from_slice(d)
+                .map_err(|e| err(format!("plugins.json 解析失败，备份已损坏: {e}")))?,
+            None => Vec::new(),
+        };
+        validate_backup_plugin_files(&entries, &[("plugins", plugin_rows)])?;
+    }
     let mut counts = BTreeMap::new();
     for table in TABLES {
         let n = count_of(&entries, table)?;
@@ -588,15 +827,7 @@ pub fn preview_backup(bytes: &[u8]) -> Result<BackupPreview, EngineError> {
             counts.insert(table.to_string(), n);
         }
     }
-    let sections = manifest
-        .get("sections")
-        .and_then(|v| v.as_array())
-        .map(|a| {
-            a.iter()
-                .filter_map(|x| x.as_str().map(|s| s.to_string()))
-                .collect()
-        })
-        .unwrap_or_default();
+    let sections = manifest_sections(&manifest);
     let format_version = manifest.get("formatVersion").and_then(|v| v.as_i64()).unwrap_or(1);
     Ok(BackupPreview {
         format: BACKUP_FORMAT.to_string(),
@@ -626,6 +857,139 @@ fn migrate_entries(format_version: i64, mut entries: Vec<(String, Vec<u8>)>) -> 
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     Ok((entries, migrated_from))
+}
+
+/// 导入行语义校验：providers 地址策略、plugins manifest 一致性、prompt_packs
+/// 范围、friends 字段体量等。任一不合法整包拒绝（事务未开始、数据未改动）。
+fn validate_import_rows(table: &str, rows: &[Value]) -> Result<(), EngineError> {
+    fn get_str<'a>(row: &'a Value, k: &str) -> &'a str {
+        row.get(k).and_then(|v| v.as_str()).unwrap_or("")
+    }
+    match table {
+        "providers" => {
+            for row in rows {
+                let name = get_str(row, "name");
+                if name.is_empty() || name.chars().count() > 100 {
+                    return Err(err("备份 providers 含非法名称，整包已拒绝"));
+                }
+                if get_str(row, "model").len() > 256 {
+                    return Err(err("备份 providers 模型名过长，整包已拒绝"));
+                }
+                let meta = get_str(row, "meta");
+                if meta.len() > 64 * 1024 {
+                    return Err(err("备份 providers meta 过大，整包已拒绝"));
+                }
+                let meta_v: Value = if meta.trim().is_empty() {
+                    json!({})
+                } else {
+                    serde_json::from_str(meta)
+                        .map_err(|_| err("备份 providers meta 不是合法 JSON，整包已拒绝"))?
+                };
+                if !meta_v.is_object() {
+                    return Err(err("备份 providers meta 必须是对象，整包已拒绝"));
+                }
+                let allow_private = meta_v
+                    .get("allowPrivateHttp")
+                    .and_then(|v| v.as_bool())
+                    .unwrap_or(false);
+                let base = get_str(row, "base_url");
+                let schemed = crate::providers::ensure_scheme(base, allow_private);
+                crate::providers::check_base_url(&schemed, allow_private).map_err(|e| {
+                    err(format!("备份 providers 地址不安全：{}，整包已拒绝", e.detail()))
+                })?;
+            }
+        }
+        "plugins" => {
+            for row in rows {
+                let id = get_str(row, "id");
+                crate::plugin::check_plugin_id(id)
+                    .map_err(|_| err("备份 plugins 含非法插件 id，整包已拒绝"))?;
+                let kind = get_str(row, "kind");
+                if !matches!(kind, "theme" | "prompt" | "emoji") {
+                    return Err(err("备份 plugins 含非法插件类型，整包已拒绝"));
+                }
+                let manifest: crate::plugin::PluginManifest =
+                    serde_json::from_str(get_str(row, "manifest"))
+                        .map_err(|_| err("备份 plugins manifest 格式错误，整包已拒绝"))?;
+                if manifest.id != id || manifest.kind != kind {
+                    return Err(err(
+                        "备份 plugins manifest 与行不一致，整包已拒绝",
+                    ));
+                }
+                if !crate::plugin::valid_plugin_scope(&manifest.scope) {
+                    return Err(err("备份 plugins scope 非法，整包已拒绝"));
+                }
+                if kind == "prompt"
+                    && manifest.scope != "global"
+                    && !manifest.scope.starts_with("friend:")
+                {
+                    return Err(err("备份提示词插件 scope 非法，整包已拒绝"));
+                }
+            }
+        }
+        "prompt_packs" => {
+            for row in rows {
+                let scope = get_str(row, "scope");
+                let fid = row.get("friend_id").and_then(|v| v.as_str()).unwrap_or("");
+                match scope {
+                    "global" if fid.is_empty() => {}
+                    "friend" if !fid.is_empty() => {}
+                    _ => return Err(err("备份 prompt_packs 范围/归属不一致，整包已拒绝")),
+                }
+                if get_str(row, "content").len() > 200_000
+                    || get_str(row, "name").chars().count() > 100
+                {
+                    return Err(err("备份 prompt_packs 内容过大，整包已拒绝"));
+                }
+            }
+        }
+        "friends" => {
+            for row in rows {
+                let name = get_str(row, "name");
+                if name.trim().is_empty() || name.chars().count() > 100 {
+                    return Err(err("备份 friends 含非法名字，整包已拒绝"));
+                }
+                if get_str(row, "persona").len() > 1024 * 1024 {
+                    return Err(err("备份 friends 人设过大，整包已拒绝"));
+                }
+                for col in ["avatar_path", "cover_path"] {
+                    let v = get_str(row, col);
+                    if v.len() > 8 * 1024 * 1024
+                        || v.starts_with("data:image/svg")
+                    {
+                        return Err(err("备份 friends 头像/封面不合法，整包已拒绝"));
+                    }
+                }
+                let binding = get_str(row, "model_binding");
+                if !binding.trim().is_empty() {
+                    let bv: Value = serde_json::from_str(binding)
+                        .map_err(|_| err("备份 friends 模型绑定格式错误，整包已拒绝"))?;
+                    if !bv.is_object() {
+                        return Err(err("备份 friends 模型绑定格式错误，整包已拒绝"));
+                    }
+                }
+            }
+        }
+        "settings" => {
+            for row in rows {
+                let key = get_str(row, "key");
+                let value = get_str(row, "value");
+                if key.chars().any(|c| c.is_control()) {
+                    return Err(err("备份 settings 键含控制字符，整包已拒绝"));
+                }
+                if key.starts_with("memory.inject.") && !matches!(value, "0" | "1") {
+                    return Err(err("备份 settings 记忆注入开关非法，整包已拒绝"));
+                }
+                if (key == "backup.auto_last_at" || key.starts_with("token.budget."))
+                    && value.trim().parse::<i64>().is_err()
+                {
+                    return Err(err("备份 settings 数值项非法，整包已拒绝"));
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(())
 }
 
 fn load_rows(
@@ -703,6 +1067,82 @@ fn load_rows(
             }
         }
     }
+    // 通用行校验：主键非空字符串且包内不重复（重复行 merge 覆盖会让导入计数虚报）、
+    // deleted_at 非空拒绝（导出不含软删行，带软删行的包是造假/会软删本地数据）、
+    // 值类型与列声明一致（对象/数组不得字符串化落库）。
+    {
+        let type_of = |c: &str| {
+            allowed
+                .iter()
+                .find(|(n, _)| n == c)
+                .map(|(_, t)| t.to_ascii_uppercase())
+                .unwrap_or_default()
+        };
+        let mut seen_pk = std::collections::HashSet::new();
+        for (i, row) in rows.iter().enumerate() {
+            let obj = row.as_object().unwrap();
+            if let Some(dv) = obj.get("deleted_at") {
+                if !dv.is_null() {
+                    return Err(err(format!(
+                        "{table}.json 第 {} 行含已删除标记，整包已拒绝",
+                        i + 1
+                    )));
+                }
+            }
+            let pk = if obj.contains_key("id") {
+                obj.get("id").and_then(|v| v.as_str()).map(|x| x.to_string())
+            } else if obj.contains_key("key") {
+                obj.get("key").and_then(|v| v.as_str()).map(|x| x.to_string())
+            } else {
+                Some(row.to_string())
+            };
+            match pk {
+                Some(pk) if !pk.is_empty() && pk.len() <= 512 && !pk.chars().any(|c| c.is_control()) => {
+                    if !seen_pk.insert(pk) {
+                        return Err(err(format!(
+                            "{table}.json 含重复主键行，整包已拒绝"
+                        )));
+                    }
+                }
+                _ => {
+                    return Err(err(format!(
+                        "{table}.json 第 {} 行主键无效，整包已拒绝",
+                        i + 1
+                    )));
+                }
+            }
+            for (c, v) in obj {
+                if v.is_null() {
+                    continue;
+                }
+                let t = type_of(c);
+                let ok = if t.contains("INT") {
+                    v.is_i64() || v.is_u64() || v.is_boolean()
+                } else if t.contains("REAL") || t.contains("FLOA") || t.contains("DOUB") {
+                    v.is_number()
+                } else {
+                    // TEXT/BLOB/无声明：只接受字符串（BLOB 走 base64: 编码）
+                    v.is_string()
+                };
+                if !ok {
+                    return Err(err(format!(
+                        "{table}.json 第 {} 行字段 {c} 类型与表结构不符，整包已拒绝",
+                        i + 1
+                    )));
+                }
+                if let Some(text) = v.as_str() {
+                    if text.len() > 16 * 1024 * 1024 {
+                        return Err(err(format!(
+                            "{table}.json 第 {} 行字段 {c} 过大，整包已拒绝",
+                            i + 1
+                        )));
+                    }
+                }
+            }
+        }
+    }
+    // 表级语义校验（导入校验不只靠使用时兜底）。
+    validate_import_rows(table, rows)?;
     let col_types: Vec<String> = cols
         .iter()
         .map(|c| {
@@ -731,26 +1171,6 @@ fn load_rows(
         .collect::<Vec<_>>()
         .join(", ");
 
-    if matches!(mode, ImportMode::Merge) && table == "providers" {
-        // 合并：providers 同 id 只更新非密钥字段，本地 key_ref 保留（O4B Key 不来自备份）
-        let mut stmt = conn
-            .prepare(&format!(
-                "INSERT INTO providers ({col_list}) VALUES ({placeholders})
-                 ON CONFLICT(id) DO UPDATE SET name=excluded.name, preset_id=excluded.preset_id,
-                   base_url=excluded.base_url, model=excluded.model,
-                   context_window=excluded.context_window, enabled=excluded.enabled,
-                   sort_order=excluded.sort_order, meta=excluded.meta, updated_at=excluded.updated_at,
-                   deleted_at=excluded.deleted_at"
-            ))
-            .map_err(|e| err(e.to_string()))?;
-        for row in rows {
-            let params = row_params(row)?;
-            stmt.execute(rusqlite::params_from_iter(params))
-                .map_err(|e| err(format!("导入 providers 失败: {e}")))?;
-        }
-        return Ok(rows.len());
-    }
-
     // merge 通用分支（M5-0.1）：不指定冲突目标，settings（主键 key 无 id 列）与其他表均生效；
     // 同键覆盖、新键追加，键列（id/key）不参与更新。
     let sql = if matches!(mode, ImportMode::Merge) && !updates.is_empty() {
@@ -763,9 +1183,47 @@ fn load_rows(
     };
     let mut stmt = conn.prepare(&sql).map_err(|e| err(e.to_string()))?;
     for row in rows {
+        // providers merge 防 Key 劫持：包内同 id 改 base_url（或把私网明文
+        // 开关打开）时，本地 key_ref 必须一并清除——否则聊天/探测会把本地
+        // Key 发到包里指定的新地址。key_ref 列本身不来自备份（见上）。
+        let clear_key = if matches!(mode, ImportMode::Merge) && table == "providers" {
+            let id = row.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            let old: Option<(String, String)> = conn
+                .query_row(
+                    "SELECT base_url, meta FROM providers WHERE id = ?1",
+                    [id],
+                    |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+                )
+                .ok();
+            match old {
+                Some((old_base, old_meta)) => {
+                    let new_base = row.get("base_url").and_then(|v| v.as_str()).unwrap_or("");
+                    let allow_of = |meta: &str| {
+                        serde_json::from_str::<Value>(meta)
+                            .ok()
+                            .and_then(|v| v.get("allowPrivateHttp").and_then(|b| b.as_bool()))
+                            .unwrap_or(false)
+                    };
+                    let new_meta = row.get("meta").and_then(|v| v.as_str()).unwrap_or("");
+                    old_base.trim() != new_base.trim()
+                        || (!allow_of(&old_meta) && allow_of(new_meta))
+                }
+                None => false,
+            }
+        } else {
+            false
+        };
         let params = row_params(row)?;
         stmt.execute(rusqlite::params_from_iter(params))
             .map_err(|e| err(format!("导入 {table} 失败: {e}")))?;
+        if clear_key {
+            let id = row.get("id").and_then(|v| v.as_str()).unwrap_or("");
+            conn.execute(
+                "UPDATE providers SET key_ref = NULL WHERE id = ?1",
+                [id],
+            )
+            .map_err(|e| err(e.to_string()))?;
+        }
     }
     Ok(rows.len())
 }
@@ -801,7 +1259,9 @@ fn sql_value(
                 Box::new(s.clone())
             }
         }
-        Some(other) => Box::new(other.to_string()),
+        Some(_) => {
+            return Err(err("备份字段类型不合法（对象/数组不能落库）"));
+        }
     })
 }
 
@@ -851,6 +1311,9 @@ pub fn migrate_legacy_snapshots(data_dir: &Path) {
         if !name.ends_with(".xuyu-backup.zip") {
             continue;
         }
+        if entry.file_type().map(|t| t.is_symlink() || !t.is_file()).unwrap_or(true) {
+            continue;
+        }
         let stem = name.trim_end_matches(".xuyu-backup.zip");
         let base = match stem.strip_prefix("auto-") {
             Some(ts) => format!("snapshot-auto-{ts}"),
@@ -859,7 +1322,7 @@ pub fn migrate_legacy_snapshots(data_dir: &Path) {
         };
         let mut dest = dir.join(format!("{base}.xuyu-backup.zip"));
         let mut n = 1;
-        while dest.exists() {
+        while std::fs::symlink_metadata(&dest).is_ok() {
             dest = dir.join(format!("{base}-{n}.xuyu-backup.zip"));
             n += 1;
         }
@@ -887,6 +1350,9 @@ pub fn list_snapshots(data_dir: &Path) -> Vec<SnapshotInfo> {
                 if !name.ends_with(".xuyu-backup.zip") || out.iter().any(|i| i.name == name) {
                     continue;
                 }
+                if entry.file_type().map(|t| t.is_symlink() || !t.is_file()).unwrap_or(true) {
+                    continue;
+                }
                 out.push(SnapshotInfo {
                     at_ms: snapshot_at_ms(&name),
                     size_bytes: entry.metadata().map(|m| m.len()).unwrap_or(0),
@@ -909,15 +1375,51 @@ pub fn resolve_snapshot_path(data_dir: &Path, name: &str) -> Option<PathBuf> {
     {
         return None;
     }
+    let is_regular = |p: &Path| {
+        std::fs::symlink_metadata(p)
+            .map(|m| m.is_file() && !m.file_type().is_symlink())
+            .unwrap_or(false)
+    };
     let unified = snapshot_dir(data_dir).join(name);
-    if unified.exists() {
+    if is_regular(&unified) {
         return Some(unified);
     }
     let legacy = legacy_auto_dir(data_dir).join(name);
-    if legacy.exists() {
+    if is_regular(&legacy) {
         return Some(legacy);
     }
     None
+}
+
+/// 原子写文件：临时文件（create_new 不跟随 symlink）+ rename，
+/// 写一半失败不在最终名下留半截文件。
+fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), EngineError> {
+    use std::io::Write;
+    let parent = path.parent().ok_or_else(|| err("路径缺少父目录"))?;
+    let tmp = parent.join(format!(
+        ".tmp-{}-{}",
+        std::process::id(),
+        crate::time::now_ms()
+    ));
+    crate::plugin::remove_path_no_follow(&tmp);
+    let write = (|| -> Result<(), EngineError> {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| err(e.to_string()))?;
+        f.write_all(bytes).map_err(|e| err(e.to_string()))?;
+        f.sync_all().map_err(|e| err(e.to_string()))?;
+        Ok(())
+    })();
+    if let Err(e) = write {
+        let _ = std::fs::remove_file(&tmp);
+        return Err(e);
+    }
+    std::fs::rename(&tmp, path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        err(e.to_string())
+    })
 }
 
 /// 快照（导入前自动）：复用导出格式全量存 snapshots/<ts>.xuyu-backup.zip，可回滚。
@@ -928,16 +1430,22 @@ pub fn take_snapshot(
 ) -> Result<PathBuf, EngineError> {
     let bytes = export_backup(conn, data_dir, &BackupSections::default(), app_version)?;
     let dir = snapshot_dir(data_dir);
+    if std::fs::symlink_metadata(&dir)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err(err("快照目录是符号链接，拒绝写入"));
+    }
     std::fs::create_dir_all(&dir).map_err(|e| err(format!("快照目录创建失败: {e}")))?;
     // 同毫秒多次快照不互相覆盖（导入前快照被后一次盖掉即失去回滚点）。
     let ts = crate::time::now_ms();
     let mut path = dir.join(format!("snapshot-{ts}.xuyu-backup.zip"));
     let mut n = 1;
-    while path.exists() {
+    while std::fs::symlink_metadata(&path).is_ok() {
         path = dir.join(format!("snapshot-{ts}-{n}.xuyu-backup.zip"));
         n += 1;
     }
-    std::fs::write(&path, bytes).map_err(|e| err(format!("快照写入失败: {e}")))?;
+    write_file_atomic(&path, &bytes).map_err(|e| err(format!("快照写入失败: {e}")))?;
     Ok(path)
 }
 
@@ -952,15 +1460,33 @@ pub fn import_backup(
     let (manifest, entries) = parse_and_verify(bytes)?;
     let format_version = manifest.get("formatVersion").and_then(|v| v.as_i64()).unwrap_or(1);
     let (entries, migrated_from) = migrate_entries(format_version, entries)?;
+    let sections: Vec<String> = manifest_sections(&manifest);
+    let has_section = |name: &str, prefix: &str| {
+        sections.iter().any(|s| s == name)
+            || (sections.is_empty() && entries.iter().any(|(n, _)| n.starts_with(prefix)))
+    };
+
+    // 前置校验（快照/落库前）：表 JSON 可解析、插件文件与 plugins 行一致且
+    // 过完整包校验。被拒的包不产生快照、不触碰现有数据；恢复的插件不得
+    // 绕过 validate_package 直接落盘自动注入。
+    let mut table_rows: Vec<(&str, Vec<Value>)> = Vec::new();
+    for table in TABLES {
+        let rows: Vec<Value> = match entries.iter().find(|(n, _)| n == &format!("{table}.json")) {
+            Some((_, d)) => serde_json::from_slice(d)
+                .map_err(|e| err(format!("{table}.json 解析失败，已中止导入（数据未改动）: {e}")))?,
+            None => Vec::new(),
+        };
+        table_rows.push((table, rows));
+    }
+    validate_backup_plugin_files(&entries, &table_rows)?;
 
     // 快照（O2A：导入前自动留一份当前数据快照可回滚）
     let snapshot = take_snapshot(conn, data_dir, app_version)?;
 
-    // 文件阶段：插件文件/图片先解到临时目录，DB 成功后再替换
     let mut image_files: Vec<(String, Vec<u8>)> = Vec::new();
     let mut plugin_files: Vec<(String, Vec<u8>)> = Vec::new();
-    // M5 修复轮 P1-33：聊天背景文件随备份往返（旧：主题/背景不进备份，恢复即丢）。
     let mut chat_bg_files: Vec<(String, Vec<u8>)> = Vec::new();
+    let mut emotion_files: Vec<(String, Vec<u8>)> = Vec::new();
     for (name, data) in &entries {
         if let Some(rest) = name.strip_prefix("images/") {
             image_files.push((rest.to_string(), data.clone()));
@@ -968,6 +1494,8 @@ pub fn import_backup(
             plugin_files.push((rest.to_string(), data.clone()));
         } else if let Some(rest) = name.strip_prefix("chat-bg/") {
             chat_bg_files.push((rest.to_string(), data.clone()));
+        } else if let Some(rest) = name.strip_prefix("emotions/") {
+            emotion_files.push((rest.to_string(), data.clone()));
         }
     }
 
@@ -985,15 +1513,8 @@ pub fn import_backup(
                 }
             }
         }
-        for table in TABLES {
-            // M5 修复轮 P0 新增：备份表 JSON 解析失败必须报错回滚，
-            // 旧实现静默当空表导入——备份损坏会被「成功导入 0 行」掩盖，数据无声丢失。
-            let rows: Vec<Value> = match entries.iter().find(|(n, _)| n == &format!("{table}.json")) {
-                Some((_, d)) => serde_json::from_slice(d)
-                    .map_err(|e| err(format!("{table}.json 解析失败，已中止导入（数据未改动）: {e}")))?,
-                None => Vec::new(),
-            };
-            let n = load_rows(conn, table, &rows, mode)?;
+        for (table, rows) in &table_rows {
+            let n = load_rows(conn, table, rows, mode)?;
             if n > 0 {
                 imported.insert(table.to_string(), n);
             }
@@ -1002,7 +1523,11 @@ pub fn import_backup(
     })();
     match result {
         Ok(()) => {
-            conn.execute("COMMIT", []).map_err(|e| err(e.to_string()))?;
+            // COMMIT 失败时尝试 ROLLBACK，避免悬空事务被后续无关写操作带提交。
+            if let Err(e) = conn.execute("COMMIT", []) {
+                let _ = conn.execute("ROLLBACK", []);
+                return Err(err(format!("导入提交失败已回滚（快照可恢复）：{e}")));
+            }
         }
         Err(e) => {
             let _ = conn.execute("ROLLBACK", []);
@@ -1013,8 +1538,23 @@ pub fn import_backup(
     // 文件落盘（DB 已提交；文件失败只影响图片/插件资产，不回滚数据，失败逐项计入 ImportReport）
     let mut file_errors: Vec<String> = Vec::new();
     if matches!(mode, ImportMode::Overwrite) {
-        let _ = std::fs::remove_dir_all(data_dir.join("moments"));
-        let _ = std::fs::remove_dir_all(data_dir.join("plugins"));
+        // overwrite 只替换包内分项的文件资产：旧实现无条件删 moments/plugins，
+        // 部分包（未勾选图片/插件）导入会把本地图片与插件文件一并删光；
+        // chat-bg/emotions 旧实现不清理，恢复后旧文件残留错配。
+        for (section, prefix, dir) in [
+            ("moments_images", "images/", "moments"),
+            ("plugins", "plugin-files/", "plugins"),
+            ("messages", "chat-bg/", "chat-bg"),
+            ("friends", "emotions/", "emotions"),
+        ] {
+            if has_section(section, prefix) {
+                let target = data_dir.join(dir);
+                crate::plugin::remove_path_no_follow(&target);
+                if std::fs::symlink_metadata(&target).is_ok() {
+                    file_errors.push(format!("{dir}: 旧文件清理失败，恢复文件可能与旧文件混杂"));
+                }
+            }
+        }
     }
     // 文件扩展名白名单：备份包不得往 moments/chat-bg/plugins 落任意类型文件
     // （插件文件绕过 validate_package 直接落盘，只允许三类插件的合法资产）。
@@ -1023,14 +1563,16 @@ pub fn import_backup(
         allowed.iter().any(|e| lower.ends_with(e))
     };
     for (name, data) in &image_files {
-        if ext_ok(name, &[".jpg", ".jpeg", ".png", ".webp", ".gif", ".img"]) {
+        if ext_ok(name, &[".jpg", ".jpeg", ".png", ".webp", ".gif", ".img"])
+            && image_magic_ok(name, data)
+        {
             write_entry_file(&data_dir.join("moments"), name, data, &mut file_errors);
         } else {
             file_errors.push(format!("{name}: 动态图片类型不允许，已跳过"));
         }
     }
     for (name, data) in &chat_bg_files {
-        if ext_ok(name, &[".img", ".jpg", ".jpeg", ".png", ".webp"]) {
+        if ext_ok(name, &[".img", ".jpg", ".jpeg", ".png", ".webp"]) && image_magic_ok(name, data) {
             write_entry_file(&data_dir.join("chat-bg"), name, data, &mut file_errors);
         } else {
             file_errors.push(format!("{name}: 聊天背景类型不允许，已跳过"));
@@ -1053,6 +1595,20 @@ pub fn import_backup(
         }
     }
 
+    for (name, data) in &emotion_files {
+        // 情绪文件只允许扁平 <id>.json 且内容是合法 JSON、体积封顶。
+        let flat_ok = !name.contains('/')
+            && name.ends_with(".json")
+            && crate::paths::safe_asset_name(name)
+            && data.len() <= 1024 * 1024
+            && serde_json::from_slice::<Value>(data).is_ok();
+        if flat_ok {
+            write_entry_file(&data_dir.join("emotions"), name, data, &mut file_errors);
+        } else {
+            file_errors.push(format!("{name}: 情绪文件不合法，已跳过"));
+        }
+    }
+
     Ok(ImportReport {
         imported,
         mode: match mode {
@@ -1063,6 +1619,83 @@ pub fn import_backup(
         migrated_from,
         file_errors,
     })
+}
+
+/// 图片魔数校验：扩展名对但内容不是图片的条目不落盘（防任意字节伪装资产）。
+pub(crate) fn image_magic_ok(name: &str, data: &[u8]) -> bool {
+    let lower = name.to_ascii_lowercase();
+    if lower.ends_with(".png") {
+        data.starts_with(&[0x89, b'P', b'N', b'G'])
+    } else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") {
+        data.starts_with(&[0xff, 0xd8, 0xff])
+    } else if lower.ends_with(".gif") {
+        data.starts_with(b"GIF8")
+    } else if lower.ends_with(".webp") {
+        data.len() >= 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP"
+    } else {
+        // .img（桌面动态图）：任一已知图片魔数即可
+        data.starts_with(&[0x89, b'P', b'N', b'G'])
+            || data.starts_with(&[0xff, 0xd8, 0xff])
+            || data.starts_with(b"GIF8")
+            || data.starts_with(b"BM")
+            || (data.len() >= 12 && &data[..4] == b"RIFF" && &data[8..12] == b"WEBP")
+    }
+}
+
+/// 备份内插件文件前置校验：每个 plugin-files/<id>/ 必须有对应 plugins 行，
+/// 且重组后过 validate_package（类型白名单/scope/UI/签名），manifest 与行一致。
+fn validate_backup_plugin_files(
+    entries: &[(String, Vec<u8>)],
+    table_rows: &[(&str, Vec<Value>)],
+) -> Result<(), EngineError> {
+    let mut by_id: BTreeMap<String, Vec<(String, Vec<u8>)>> = BTreeMap::new();
+    for (name, data) in entries {
+        if let Some(rest) = name.strip_prefix("plugin-files/") {
+            let (id, rel) = rest
+                .split_once('/')
+                .ok_or_else(|| err(format!("备份插件文件路径非法：{name}，整包已拒绝")))?;
+            crate::plugin::check_plugin_id(id)
+                .map_err(|_| err(format!("备份插件 id 非法：{id}，整包已拒绝")))?;
+            by_id.entry(id.to_string()).or_default().push((rel.to_string(), data.clone()));
+        }
+    }
+    if by_id.is_empty() {
+        return Ok(());
+    }
+    let plugin_rows: &[Value] = table_rows
+        .iter()
+        .find(|(t, _)| *t == "plugins")
+        .map(|(_, rows)| rows.as_slice())
+        .unwrap_or(&[]);
+    for (id, files) in &by_id {
+        let row = plugin_rows
+            .iter()
+            .find(|r| r.get("id").and_then(|v| v.as_str()) == Some(id.as_str()))
+            .ok_or_else(|| {
+                err(format!(
+                    "备份含无登记的插件文件（{id}），整包已拒绝、现有数据未改动"
+                ))
+            })?;
+        let zip = write_zip_stored(files);
+        let (manifest, _) = crate::plugin::validate_package(&zip).map_err(|e| {
+            err(format!("备份插件 {id} 校验失败：{e}，整包已拒绝、现有数据未改动"))
+        })?;
+        let row_manifest: crate::plugin::PluginManifest =
+            serde_json::from_str(row.get("manifest").and_then(|v| v.as_str()).unwrap_or(""))
+                .map_err(|_| err(format!("备份插件 {id} manifest 格式错误，整包已拒绝")))?;
+        if manifest.id != *id
+            || manifest.kind != row_manifest.kind
+            || manifest.scope != row_manifest.scope
+            || manifest.signature != row_manifest.signature
+            || manifest.name != row_manifest.name
+            || manifest.version != row_manifest.version
+        {
+            return Err(err(format!(
+                "备份插件 {id} 文件 manifest 与登记不一致，整包已拒绝"
+            )));
+        }
+    }
+    Ok(())
 }
 
 /// 单文件落盘（M5-0.5）：嵌套子路径自动建父目录；路径净化（逐段拒绝 .. / \\ 与空段）；
@@ -1077,7 +1710,16 @@ fn write_entry_file(base: &Path, rel: &str, data: &[u8], file_errors: &mut Vec<S
         file_errors.push(format!("{rel}: 非法文件路径，已跳过"));
         return;
     }
+    if segs.iter().any(|s| s.len() > 255 || s.chars().any(|c| c.is_control())) {
+        file_errors.push(format!("{rel}: 非法文件路径，已跳过"));
+        return;
+    }
     let path = segs.iter().fold(base.to_path_buf(), |acc, s| acc.join(s));
+    // 已存在组件含 symlink 时拒绝写入：预置链接会把文件写出数据目录。
+    if !crate::paths::ensure_no_symlink_components(base, &path) {
+        file_errors.push(format!("{rel}: 路径含符号链接，已跳过"));
+        return;
+    }
     if let Some(parent) = path.parent() {
         if let Err(e) = std::fs::create_dir_all(parent) {
             file_errors.push(format!("{rel}: 目录创建失败 {e}"));
@@ -1121,8 +1763,13 @@ pub fn auto_backup(
         return Ok(None);
     }
     let bytes = export_backup(conn, data_dir, &BackupSections::default(), app_version)?;
-    let path = dir.join(format!("snapshot-auto-{}.xuyu-backup.zip", now));
-    std::fs::write(&path, bytes).map_err(|e| err(format!("自动备份写入失败: {e}")))?;
+    let mut path = dir.join(format!("snapshot-auto-{}.xuyu-backup.zip", now));
+    let mut n = 1;
+    while std::fs::symlink_metadata(&path).is_ok() {
+        path = dir.join(format!("snapshot-auto-{}-{}.xuyu-backup.zip", now, n));
+        n += 1;
+    }
+    write_file_atomic(&path, &bytes).map_err(|e| err(format!("自动备份写入失败: {e}")))?;
     conn.execute(
         "INSERT INTO settings (key, value, updated_at) VALUES ('backup.auto_last_at', ?1, ?2)
          ON CONFLICT(key) DO UPDATE SET value = ?1, updated_at = ?2",
@@ -1217,8 +1864,11 @@ pub fn encrypt_blob(plain: &[u8], password: &str) -> Result<Vec<u8>, EngineError
     use aes_gcm::aead::{Aead, KeyInit};
     use aes_gcm::{Aes256Gcm, Nonce};
     use rand::RngCore;
-    if password.trim().is_empty() {
-        return Err(err("加密密码不能为空"));
+    // 密码规范化与解密侧一致（trim）：旧实现加密用原文、解密先 trim，
+    // 带首尾空格的密码导出后正常路径永远解不开。
+    let password = password.trim();
+    if password.is_empty() || password.len() > 1024 {
+        return Err(err("加密密码为空或过长"));
     }
     let mut salt = [0u8; 16];
     let mut nonce_bytes = [0u8; 12];
@@ -1244,6 +1894,7 @@ pub fn is_encrypted(blob: &[u8]) -> bool {
 
 /// 解密整包字节；密码错/损坏均报错（不猜、不降级）。
 pub fn decrypt_blob(blob: &[u8], password: &str) -> Result<Vec<u8>, EngineError> {
+    let password = password.trim();
     use aes_gcm::aead::{Aead, KeyInit};
     use aes_gcm::{Aes256Gcm, Nonce};
     if !is_encrypted(blob) {
@@ -1458,8 +2109,16 @@ pub fn export_friend_pack(
     password: Option<&str>,
     json_only: bool,
 ) -> Result<(Vec<u8>, String), EngineError> {
+    // JSON + 密码不得静默明文导出（旧实现忽略密码直接返回明文 JSON）。
+    let password = password.filter(|p| !p.trim().is_empty());
+    if json_only && password.is_some() {
+        return Err(err(
+            "纯 JSON 导出不支持加密：请改用 .xuyu 数据包加密，或清空密码后导出明文 JSON",
+        ));
+    }
     let friend_name = friend_of(conn, friend_id)?;
     let mut image_files = 0usize;
+    let mut seen_images = std::collections::HashSet::new();
     let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
     let mut counts: BTreeMap<String, usize> = BTreeMap::new();
     for table in friend_pack_tables(sections) {
@@ -1467,17 +2126,28 @@ pub fn export_friend_pack(
         if table == "moments" {
             for row in &rows {
                 if let Some(imgs) = row.get("images").and_then(|v| v.as_str()) {
-                    if let Ok(names) = serde_json::from_str::<Vec<String>>(imgs) {
-                        for name in names {
-                            if let Some(p) =
-                                crate::paths::safe_join(&data_dir.join("moments"), &name)
-                            {
-                                if let Ok(data) = std::fs::read(&p) {
-                                    image_files += 1;
-                                    entries.push((format!("images/{name}"), data));
-                                }
-                            }
+                    let names: Vec<String> = serde_json::from_str(imgs)
+                        .map_err(|_| err("动态图片列表损坏，无法完整导出"))?;
+                    for name in names {
+                        if !crate::paths::safe_asset_name(&name) {
+                            return Err(err(format!("动态图片文件名非法，无法导出：{name}")));
                         }
+                        if !seen_images.insert(name.clone()) {
+                            continue; // 同图多动态引用只带一份（重名条目导入会整包拒绝）
+                        }
+                        let p = crate::paths::safe_join(&data_dir.join("moments"), &name)
+                            .ok_or_else(|| err(format!("动态图片路径非法：{name}")))?;
+                        if std::fs::symlink_metadata(&p)
+                            .map(|m| m.file_type().is_symlink())
+                            .unwrap_or(false)
+                        {
+                            return Err(err(format!("动态图片是符号链接，拒绝导出：{name}")));
+                        }
+                        let data = std::fs::read(&p).map_err(|e| {
+                            err(format!("动态图片缺失或读取失败（{name}）：{e}，导出已取消"))
+                        })?;
+                        image_files += 1;
+                        entries.push((format!("images/{name}"), data));
                     }
                 }
             }
@@ -1489,6 +2159,20 @@ pub fn export_friend_pack(
             format!("{table}.json"),
             serde_json::to_vec(&rows).map_err(|e| err(e.to_string()))?,
         ));
+    }
+    if sections.persona {
+        let emotion_name = format!("{}.json", crate::engine::emotion::safe_id(friend_id));
+        let emotion_path = data_dir.join("emotions").join(&emotion_name);
+        match std::fs::symlink_metadata(&emotion_path) {
+            Ok(m) if m.is_file() && !m.file_type().is_symlink() => {
+                let data = std::fs::read(&emotion_path)
+                    .map_err(|e| err(format!("情绪状态读取失败：{e}")))?;
+                entries.push((format!("emotions/{emotion_name}"), data));
+            }
+            Ok(_) => return Err(err("情绪状态文件不合法，拒绝导出")),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(err(format!("情绪状态读取失败：{e}"))),
+        }
     }
     let mut manifest = serde_json::Map::new();
     manifest.insert("format".into(), json!(FRIEND_PACK_FORMAT));
@@ -1519,6 +2203,9 @@ pub fn export_friend_pack(
         let mut root = serde_json::Map::new();
         root.insert("manifest".into(), Value::Object(manifest));
         for (name, data) in &entries {
+            if name.contains('/') {
+                continue; // images/、emotions/ 文件不进纯 JSON
+            }
             if let Some(table) = name.strip_suffix(".json") {
                 let rows: Value =
                     serde_json::from_slice(data).unwrap_or(Value::Array(Vec::new()));
@@ -1529,6 +2216,7 @@ pub fn export_friend_pack(
         return Ok((bytes, format!("{base_name}.json")));
     }
 
+    // manifest 的 encrypted 必须与实际加密一致（空密码不声称已加密）。
     manifest.insert("encrypted".into(), json!(password.is_some()));
     let mut all: Vec<(String, Vec<u8>)> = vec![(
         "manifest.json".into(),
@@ -1536,7 +2224,7 @@ pub fn export_friend_pack(
     )];
     all.extend(entries);
     let zip = try_write_zip_deflated(&all)?;
-    let payload = match password.filter(|p| !p.trim().is_empty()) {
+    let payload = match password {
         Some(pwd) => encrypt_blob(&zip, pwd)?,
         None => zip,
     };
@@ -1548,12 +2236,22 @@ struct ParsedFriendPack {
     manifest: Value,
     tables_rows: Vec<(String, Vec<Value>)>,
     image_files: Vec<(String, Vec<u8>)>,
+    emotion_files: Vec<(String, Vec<u8>)>,
 }
 
 /// 统一解析单朋友包。通用 JSON 的 format 在 manifest 内（root.manifest.format），
 /// 旧预览误查 root.format 导致 JSON 包预览必失败；此处与导入共用同一解析，口径一致。
 fn parse_friend_pack(bytes: &[u8]) -> Result<ParsedFriendPack, EngineError> {
-    if let Ok(root) = serde_json::from_slice::<Value>(bytes) {
+    if bytes.len() > 512 * 1024 * 1024 {
+        return Err(err("数据包过大"));
+    }
+    let looks_json = bytes
+        .iter()
+        .find(|b| !b.is_ascii_whitespace())
+        .map(|b| *b == b'{')
+        .unwrap_or(false);
+    if looks_json {
+        if let Ok(root) = serde_json::from_slice::<Value>(bytes) {
         if let Some(obj) = root.as_object() {
             // manifest 优先；无 manifest 时容忍 format 在 root 的手写包。
             let manifest = match obj.get("manifest") {
@@ -1572,16 +2270,23 @@ fn parse_friend_pack(bytes: &[u8]) -> Result<ParsedFriendPack, EngineError> {
                     if key == "manifest" {
                         continue;
                     }
-                    if let Some(rows) = value.as_array() {
-                        tables_rows.push((key.clone(), rows.clone()));
+                    match value.as_array() {
+                        Some(rows) => tables_rows.push((key.clone(), rows.clone())),
+                        None => {
+                            return Err(err(format!(
+                                "数据包 {key} 不是行数组，整包已拒绝"
+                            )));
+                        }
                     }
                 }
                 return Ok(ParsedFriendPack {
                     manifest,
                     tables_rows,
                     image_files: Vec::new(),
+                    emotion_files: Vec::new(),
                 });
             }
+        }
         }
     }
     let entries = crate::plugin::read_zip_entries_with_limits(
@@ -1598,25 +2303,38 @@ fn parse_friend_pack(bytes: &[u8]) -> Result<ParsedFriendPack, EngineError> {
     if manifest.get("format").and_then(|v| v.as_str()) != Some(FRIEND_PACK_FORMAT) {
         return Err(err("不是絮语单朋友数据包（format 不匹配）"));
     }
+    match manifest.get("formatVersion").and_then(|v| v.as_i64()) {
+        Some(v) if (0..=FRIEND_PACK_FORMAT_VERSION).contains(&v) => {}
+        _ => return Err(err("数据包 formatVersion 非法或过新，整包已拒绝")),
+    }
     let mut tables_rows = Vec::new();
     let mut image_files = Vec::new();
+    let mut emotion_files = Vec::new();
     for (name, data) in &entries {
         if name == "manifest.json" {
             continue;
         }
-        // images/ 优先于 .json 后缀判断，避免图片被误认成表。
+        // images/、emotions/ 优先于 .json 后缀判断，避免文件被误认成表。
         if let Some(rest) = name.strip_prefix("images/") {
             image_files.push((rest.to_string(), data.clone()));
+        } else if let Some(rest) = name.strip_prefix("emotions/") {
+            emotion_files.push((rest.to_string(), data.clone()));
         } else if let Some(table) = name.strip_suffix(".json") {
+            if table.contains('/') {
+                return Err(err(format!("数据包含未知文件：{name}，整包已拒绝")));
+            }
             let rows: Vec<Value> = serde_json::from_slice(data)
                 .map_err(|e| err(format!("{table}.json 解析失败，已中止导入: {e}")))?;
             tables_rows.push((table.to_string(), rows));
+        } else {
+            return Err(err(format!("数据包含未知文件：{name}，整包已拒绝")));
         }
     }
     Ok(ParsedFriendPack {
         manifest,
         tables_rows,
         image_files,
+        emotion_files,
     })
 }
 
@@ -1634,6 +2352,12 @@ fn validate_friend_pack_scope(
             return Err(err(format!(
                 "单朋友数据包不允许包含 {table} 表（仅限该朋友的人设/聊天/记忆/动态），整包已拒绝、现有数据未改动"
             )));
+        }
+    }
+    if let Some(v) = manifest.get("formatVersion") {
+        match v.as_i64() {
+            Some(n) if (0..=FRIEND_PACK_FORMAT_VERSION).contains(&n) => {}
+            _ => return Err(err("数据包 formatVersion 非法或过新，整包已拒绝")),
         }
     }
     let manifest_fid: Option<String> = match manifest.get("friendId") {
@@ -1705,10 +2429,31 @@ fn validate_friend_pack_scope(
                         )));
                     }
                 }
+                // kind 与 actor 必须一致：kind=me 时 actor 须空，kind=friend 时须为该朋友。
+                let kind = obj
+                    .get("author_kind")
+                    .or_else(|| obj.get("liker_kind"))
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("me");
+                let kind_ok = match kind {
+                    "me" => actor.is_none(),
+                    "friend" => actor == Some(friend_id.as_str()),
+                    _ => false,
+                };
+                if !kind_ok {
+                    return Err(err(format!(
+                        "单朋友数据包 {table} 作者类型与归属不一致，整包已拒绝"
+                    )));
+                }
             } else if obj.get("friend_id").and_then(|v| v.as_str()) != Some(friend_id.as_str()) {
                 return Err(err(format!(
                     "单朋友数据包 {table} 含不属于该朋友的行，整包已拒绝、现有数据未改动"
                 )));
+            }
+            if table == "moments"
+                && obj.get("author_type").and_then(|v| v.as_str()) != Some("friend")
+            {
+                return Err(err("单朋友数据包动态作者类型非法，整包已拒绝"));
             }
             // prompt_packs 只允许专属包（全局包属全局配置，单朋友包不得夹带）。
             if table == "prompt_packs"
@@ -1944,7 +2689,10 @@ pub fn import_friend_pack(
     })();
     match result {
         Ok(()) => {
-            conn.execute("COMMIT", []).map_err(|e| err(e.to_string()))?;
+            if let Err(e) = conn.execute("COMMIT", []) {
+                let _ = conn.execute("ROLLBACK", []);
+                return Err(err(format!("导入提交失败已回滚（快照可恢复）：{e}")));
+            }
         }
         Err(e) => {
             let _ = conn.execute("ROLLBACK", []);
@@ -1952,16 +2700,44 @@ pub fn import_friend_pack(
         }
     }
 
+    // 图片只允许包内动态实际引用的扁平安全文件名（孤儿/子路径文件不落盘）。
+    let referenced: std::collections::HashSet<String> = pack
+        .tables_rows
+        .iter()
+        .find(|(t, _)| t == "moments")
+        .map(|(_, rows)| {
+            rows.iter()
+                .filter_map(|r| r.get("images").and_then(|v| v.as_str()))
+                .filter_map(|imgs| serde_json::from_str::<Vec<String>>(imgs).ok())
+                .flatten()
+                .collect()
+        })
+        .unwrap_or_default();
     let mut file_errors: Vec<String> = Vec::new();
     for (name, data) in &pack.image_files {
         let lower = name.to_ascii_lowercase();
-        if [".jpg", ".jpeg", ".png", ".webp", ".gif", ".img"]
-            .iter()
-            .any(|e| lower.ends_with(e))
+        if crate::paths::safe_asset_name(name)
+            && referenced.contains(name)
+            && [".jpg", ".jpeg", ".png", ".webp", ".gif", ".img"]
+                .iter()
+                .any(|e| lower.ends_with(e))
+            && image_magic_ok(name, data)
         {
             write_entry_file(&data_dir.join("moments"), name, data, &mut file_errors);
         } else {
-            file_errors.push(format!("{name}: 动态图片类型不允许，已跳过"));
+            file_errors.push(format!("{name}: 非包内动态引用的图片或类型不允许，已跳过"));
+        }
+    }
+    // 情绪文件只允许该朋友自己的那一份。
+    let expect_emotion = format!("{}.json", crate::engine::emotion::safe_id(&friend_id));
+    for (name, data) in &pack.emotion_files {
+        if name == &expect_emotion
+            && data.len() <= 1024 * 1024
+            && serde_json::from_slice::<Value>(data).is_ok()
+        {
+            write_entry_file(&data_dir.join("emotions"), name, data, &mut file_errors);
+        } else {
+            file_errors.push(format!("{name}: 非该朋友的情绪文件，已跳过"));
         }
     }
     Ok(ImportReport {

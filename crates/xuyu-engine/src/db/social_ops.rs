@@ -206,7 +206,7 @@ pub fn conversation_clear(conn: &Connection, friend_id: &str) -> Result<usize> {
     conn.execute("BEGIN IMMEDIATE", [])?;
     let result = conversation_clear_inner(conn, friend_id);
     match result {
-        Ok(v) => { conn.execute("COMMIT", [])?; Ok(v) }
+        Ok(v) => { crate::db::commit_or_rollback(conn)?; Ok(v) }
         Err(e) => { let _ = conn.execute("ROLLBACK", []); Err(e) }
     }
 }
@@ -233,7 +233,7 @@ pub fn conversation_delete(conn: &Connection, friend_id: &str) -> Result<usize> 
     conn.execute("BEGIN IMMEDIATE", [])?;
     let result = conversation_delete_inner(conn, friend_id);
     match result {
-        Ok(v) => { conn.execute("COMMIT", [])?; Ok(v) }
+        Ok(v) => { crate::db::commit_or_rollback(conn)?; Ok(v) }
         Err(e) => { let _ = conn.execute("ROLLBACK", []); Err(e) }
     }
 }

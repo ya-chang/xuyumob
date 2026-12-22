@@ -46,7 +46,7 @@ const SAFETY = [
   "禁止读密钥与未授权数据：API Key 存本机安全区，任何插件都读不到，也永不进入备份包；聊天/记忆/人设默认不可见。",
   "权限声明与授权：安装前逐条明示（读什么、占哪些 slot、作用域），更新扩权必须重新授权，不能静默扩权。",
   "异常自动回滚：校验失败、对比度/触控下限不达标或渲染异常，宿主自动停用并恢复原版，不需手动救火。",
-  "包体上限：主题包 ≤20MB、单字体 ≤8MB、自定义 CSS ≤64KB、单张图片 ≤4MB，超限拒绝安装并指出文件。",
+  "包体上限：自定义 CSS ≤32768 字符，超限拒绝保存并说明原因；插件包安装前做完整性校验。",
   "审核与签名：市场包 sha256 校验不过不安装；本地未签名包明确标注、二次确认后隔离运行。",
   "卸载与备份：卸载删除入口、样式层与插件命名空间数据；备份默认不含插件数据与任何密钥。",
 ];
@@ -58,7 +58,7 @@ export function TokenspecPage({ parentTab }: { parentTab?: "messages" | "contact
       <PageHeader title="设计规格" onBack={() => goBack(parentTab ?? "me")} testId="tokenspec-header" />
       <div className="page-scroll" data-testid="tokenspec-scroll">
         <p className="placeholder-note">
-          原版主题 · 极简白底、克制蓝灰强调；触控目标 ≥44px，360/390/412 三档无横滚。
+          原版主题 · 极简白底、克制蓝灰强调；主要触控目标不小于 44px（小控件以热区扩展补足），360/390/412 三档无横滚。
         </p>
 
         <FoldSection title="色彩 Token" testId="tokenspec-fold-color" defaultOpen>
@@ -121,17 +121,17 @@ export function TokenspecPage({ parentTab }: { parentTab?: "messages" | "contact
           </p>
         </FoldSection>
 
-        <FoldSection title={`插件扩展挂点（${PLUGIN_SLOT_IDS.length} slot）`} testId="tokenspec-fold-slots">
+        <FoldSection title={`插件入口位置（${PLUGIN_SLOT_IDS.length} 处）`} testId="tokenspec-fold-slots">
           <div className="card">
             {PLUGIN_SLOT_IDS.map((s) => (
               <div className="spec-row" key={s}>
                 <span className="spec-row__name">{s}</span>
-                <span className="spec-row__use">宿主位已留 · 空槽不占位</span>
+                <span className="spec-row__use">入口位 · 未装插件时不显示</span>
               </div>
             ))}
           </div>
           <p className="placeholder-note">
-            未装/停用/卸载后入口立即消失，不留空洞；插件运行时注入未生效前，启用插件也不会在各处出现入口。
+            未装/停用/卸载后入口立即消失，不留空洞。
           </p>
         </FoldSection>
 
@@ -156,7 +156,7 @@ export function TokenspecPage({ parentTab }: { parentTab?: "messages" | "contact
             <li>加载状态：骨架屏占位，不跳版。</li>
             <li>错误状态：说清失败原因、已输入内容保留、给重试入口（如局域网 Ollama 无响应）。</li>
             <li>Toast 轻提示：2.2 秒自动消失，不打断操作。</li>
-            <li>抽屉形态标注：菜单/表单类走统一底部 Sheet；附件/表情面板与设置分组为内联展开形态（一屏原则保留），与抽屉互斥、关闭即不可见。</li>
+            <li>菜单与表单从底部抽屉打开；附件、表情面板与设置分组在页面内展开。</li>
           </ul>
         </FoldSection>
 

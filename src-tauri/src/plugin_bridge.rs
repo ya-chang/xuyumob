@@ -60,8 +60,31 @@ pub fn plugin_set_enabled(state: State<'_, AppState>, id: String, enabled: bool)
     xuyu_engine::plugin::set_enabled(db.conn(), &id, enabled).map_err(|e| e.to_string())
 }
 
+/// 资产消费守卫：只读 DB 已登记、已启用、类型匹配且（带签名时）验签通过的插件。
+/// 防按任意 id 直读插件目录（含未登记残留/被篡改包）注入主题/提示词/表情。
+fn guard_asset(state: &AppState, id: &str, kind: &str) -> Result<(), String> {
+    let db = crate::state::lock_recover(&state.db);
+    let installed = xuyu_engine::plugin::list_installed(db.conn(), &root_of(state))
+        .map_err(|e| e.to_string())?;
+    let hit = installed
+        .iter()
+        .find(|p| p.manifest.id == id)
+        .ok_or_else(|| "插件未安装".to_string())?;
+    if !hit.enabled {
+        return Err("插件未启用".to_string());
+    }
+    if hit.manifest.kind != kind {
+        return Err("插件类型不匹配".to_string());
+    }
+    if !hit.manifest.signature.is_empty() && !hit.verified {
+        return Err("插件签名校验失败，已拒绝加载".to_string());
+    }
+    Ok(())
+}
+
 #[tauri::command]
 pub fn plugin_emoji_images(state: State<'_, AppState>, id: String) -> Result<Vec<(String, String)>, String> {
+    guard_asset(&state, &id, "emoji")?;
     xuyu_engine::plugin::emoji_images(&root_of(&state), &id).map_err(|e| e.to_string())
 }
 
@@ -70,6 +93,7 @@ pub fn plugin_prompt_entries(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<Vec<(String, String)>, String> {
+    guard_asset(&state, &id, "prompt")?;
     xuyu_engine::plugin::prompt_entries(&root_of(&state), &id).map_err(|e| e.to_string())
 }
 
@@ -78,6 +102,7 @@ pub fn plugin_theme_variables(
     state: State<'_, AppState>,
     id: String,
 ) -> Result<serde_json::Value, String> {
+    guard_asset(&state, &id, "theme")?;
     xuyu_engine::plugin::theme_variables(&root_of(&state), &id).map_err(|e| e.to_string())
 }
 
@@ -112,8 +137,11 @@ pub fn message_send_emoji(
     friend_id: String,
     data_url: String,
 ) -> Result<String, String> {
-    if !data_url.starts_with("data:image/") {
-        return Err("表情内容必须是图片 data URL".to_string());
+    let ok_mime = ["data:image/png;base64,", "data:image/jpeg;base64,", "data:image/webp;base64,", "data:image/gif;base64,"]
+        .iter()
+        .any(|p| data_url.starts_with(p));
+    if !ok_mime {
+        return Err("表情内容必须是 PNG/JPEG/WebP/GIF 图片 data URL".to_string());
     }
     if data_url.len() > 8 * 1024 * 1024 {
         return Err("表情图片过大（上限 8MB）".to_string());

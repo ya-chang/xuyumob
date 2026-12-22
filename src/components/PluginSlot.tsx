@@ -130,7 +130,10 @@ function tabbarShown(pluginId: string): boolean {
 }
 
 interface SlotItem {
+  /** testid 用稳定标识（插件id:标签） */
   key: string;
+  /** React key：同插件同标签多条目时仍唯一 */
+  uid: string;
   plugin: InstalledPluginInfo;
   entry: PluginUiEntry;
 }
@@ -176,7 +179,39 @@ function runAction(action: string): boolean {
 }
 
 function broadcastPluginsChanged(): void {
+  // 变更广播使在途共享加载失效：广播后发起的 reload 必须重新取数，
+  // 不能搭上变更前那次请求的旧结果。
+  sharedLoad = null;
   window.dispatchEvent(new CustomEvent("xuyu-plugins-changed"));
+}
+
+/**
+ * 共享在途加载：同一页多个挂点（聊天页 4 个、底栏+顶栏+我的页入口…）
+ * 同时挂载/收到广播时，只发一次 plugin_list + 一轮偏好回填，
+ * 旧实现每挂点各发一遍（list + 每插件 2 次 settingGet）。
+ * 只合并在途请求、不做结果缓存：请求落定后下一次挂载仍重新取数。
+ */
+let sharedLoad: Promise<InstalledPluginInfo[]> | null = null;
+function loadPluginsShared(): Promise<InstalledPluginInfo[]> {
+  if (!sharedLoad) {
+    const p = (async () => {
+      const list = await pluginApi.list();
+      await loadPluginPrefs(list);
+      return list;
+    })();
+    sharedLoad = p;
+    void p.catch(() => undefined).finally(() => {
+      if (sharedLoad === p) sharedLoad = null;
+    });
+  }
+  return sharedLoad;
+}
+// 插件中心等外部派发的变更事件同样使在途加载失效（本监听注册于模块加载期，
+// 先于各挂点 mount 时注册的 reload 监听执行，reload 不会搭上旧请求）。
+if (typeof window !== "undefined") {
+  window.addEventListener("xuyu-plugins-changed", () => {
+    sharedLoad = null;
+  });
 }
 
 /** 显示扩展位标注（定版插件中心开关）：开=空槽虚线占位+slot 名（核对用）；
@@ -474,10 +509,8 @@ export function PluginSlot({
   useEffect(() => {
     let alive = true;
     const reload = () => {
-      void Promise.resolve()
-        .then(() => pluginApi.list())
-        .then(async (list) => {
-          await loadPluginPrefs(list);
+      void loadPluginsShared()
+        .then((list) => {
           if (!alive) return;
           const out: SlotItem[] = [];
           for (const p of list) {
@@ -486,11 +519,11 @@ export function PluginSlot({
             if (!pluginScopeAllows(id, effectivePluginScope(p), friendId)) continue;
             if (id === "tabbar.slot" && !tabbarShown(p.id)) continue;
             const ui = p.manifest?.ui ?? [];
-            for (const e of ui) {
+            ui.forEach((e, idx) => {
               if (e.slot === id && e.label) {
-                out.push({ key: `${p.id}:${e.label}`, plugin: p, entry: e });
+                out.push({ key: `${p.id}:${e.label}`, uid: `${p.id}:${id}:${idx}`, plugin: p, entry: e });
               }
-            }
+            });
           }
           setItems(out);
           setLoaded(true);
@@ -568,7 +601,7 @@ export function PluginSlot({
       case "tabbar.slot":
         // Tab 形：与内置四 Tab 完全一致（图标 23 + 标签），不加角标
         return (
-          <button key={item.key} {...common} className="tab-item" aria-label={`${entry.label}（插件）`}>
+          <button key={item.uid} {...common} className="tab-item" aria-label={`${entry.label}（插件）`}>
             <Icon name={icon} size={23} />
             <span className="tab-item__label">{entry.label}</span>
           </button>
@@ -576,14 +609,14 @@ export function PluginSlot({
       case "topbar.slot":
         // 顶栏纯图标钮（四主页顶栏右侧，最多 1 个）
         return (
-          <button key={item.key} {...common} className="icon-button" aria-label={`${entry.label}（插件）`} title={entry.label}>
+          <button key={item.uid} {...common} className="icon-button" aria-label={`${entry.label}（插件）`} title={entry.label}>
             <Icon name={icon} size={21} />
           </button>
         );
       case "chat.attach":
         // 附件面板网格格：与内置 7 项同形，无小字
         return (
-          <button key={item.key} {...common} className="chat-attach-panel__item">
+          <button key={item.uid} {...common} className="chat-attach-panel__item">
             <span className="chat-attach-panel__ic">
               <Icon name={icon} size={22} />
             </span>
@@ -592,7 +625,7 @@ export function PluginSlot({
         );
       case "chat.emoji":
         return (
-          <button key={item.key} {...common} className="chat-emoji-pack__item" aria-label={entry.label}>
+          <button key={item.uid} {...common} className="chat-emoji-pack__item" aria-label={entry.label}>
             <Icon name={icon} size={28} />
             <span>{entry.label}</span>
           </button>
@@ -600,7 +633,7 @@ export function PluginSlot({
       case "mine.entries":
         // 我的页入口行：插件名 + 描述 + 版本，点按进详情
         return (
-          <button key={item.key} {...common} className="list-row plugin-slot__row"
+          <button key={item.uid} {...common} className="list-row plugin-slot__row"
             style={{ width: "100%" }}>
             <span style={{ flex: 1, minWidth: 0, textAlign: "left" }}>
               {plugin.name}
@@ -614,7 +647,7 @@ export function PluginSlot({
         // 菜单行形（message.actions / chat.settings / friend.detail / moments.compose /
         // settings.plugins / market.*）：图标块 + 标签，与内置菜单项一致
         return (
-          <button key={item.key} {...common} className="ghost-button plugin-slot__item">
+          <button key={item.uid} {...common} className="ghost-button plugin-slot__item">
             <span className="chat-menu-item__ic">
               <Icon name={icon} size={20} />
             </span>
@@ -630,7 +663,7 @@ export function PluginSlot({
       <section data-plugin-slot={id} data-testid={`plugin-slot-${id}`}>
         <h3 className="section-title">插件入口</h3>
         {visible.map((item) => (
-          <PluginEntryBoundary key={item.key} pluginId={item.plugin.id} onRollback={rollback}>
+          <PluginEntryBoundary key={item.uid} pluginId={item.plugin.id} onRollback={rollback}>
             {entryButton(item)}
           </PluginEntryBoundary>
         ))}
@@ -708,7 +741,7 @@ export function PluginSlot({
   return (
     <>
       {visible.map((item) => (
-        <PluginEntryBoundary key={item.key} pluginId={item.plugin.id} onRollback={rollback}>
+        <PluginEntryBoundary key={item.uid} pluginId={item.plugin.id} onRollback={rollback}>
           {entryButton(item)}
         </PluginEntryBoundary>
       ))}

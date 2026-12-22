@@ -191,6 +191,21 @@ pub fn keystore_store(
     secret: String,
 ) -> Result<SecretStatus, String> {
     validate_key_ref(&key_ref).map_err(|e| e.to_string())?;
+    // 命名空间限制：只允许 provider:<id>，防任意 ref 覆盖其他用途的密钥。
+    let ns_ok = key_ref
+        .strip_prefix("provider:")
+        .map(|id| {
+            !id.is_empty()
+                && id.len() <= 128
+                && id.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.'))
+        })
+        .unwrap_or(false);
+    if !ns_ok {
+        return Err("key_ref 命名空间非法（仅 provider:<id>）".to_string());
+    }
+    if secret.len() > 8192 {
+        return Err("API Key 过长".to_string());
+    }
     let backend = keystore_bridge::backend()?;
     backend.put(&key_ref, &secret).map_err(|e| e.to_string())?;
     let status = status_of(backend.as_ref(), &key_ref).map_err(|e| e.to_string())?;

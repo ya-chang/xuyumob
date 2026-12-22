@@ -34,6 +34,7 @@ import { chatBgCssAsync, onChatBgChanged } from "../lib/theme";
 import { displayName } from "../lib/display";
 import { formatTokens } from "../lib/num";
 import { PluginSlot } from "../components/PluginSlot";
+import { avatarColor } from "./TabPages";
 import {
   isRestingEnabled,
   normalizeRestReply,
@@ -107,13 +108,7 @@ function InlineIcon({ kind, size = 22 }: { kind: "mic" | "camera" | "file" | "pi
   return <Icon name={kind} size={size} />;
 }
 
-/** Demo 头像：彩色底 + 白首字（36 圆角 10）。无头像图时按显示名哈希取克制色板，自己固定 Demo「我」色。 */
-const AVA_COLORS = ["#5f7186", "#6f7d6a", "#7d7461", "#6a5f7d", "#5f7d7a", "#7d6a5f", "#476b9c", "#5d6e5a"];
-function avatarColor(name: string): string {
-  let h = 0;
-  for (const ch of name) h = (h * 31 + (ch.codePointAt(0) ?? 0)) >>> 0;
-  return AVA_COLORS[h % AVA_COLORS.length];
-}
+/** Demo 头像：彩色底 + 白首字（36 圆角 10）。取色与列表同源（TabPages.avatarColor），同名同色。 */
 function MsgAvatarPlaceholder({ name, mine }: { name: string; mine?: boolean }): ReactElement {
   return (
     <span
@@ -2532,7 +2527,7 @@ export function ChatPage({
                 aria-pressed={locationText === loc} onClick={() => setLocationText(loc)}>{loc}</button>
             ))}
           </div>
-          <input className="text-input" data-testid="location-input" value={locationText} maxLength={60}
+          <input className="text-input" data-testid="location-input" aria-label="地点名称" value={locationText} maxLength={60}
             placeholder="地点名称" autoComplete="off" onChange={(e) => setLocationText(e.target.value)} />
           <div className="leave-actions">
             <button type="button" className="primary-button" data-testid="location-send"
@@ -2561,7 +2556,7 @@ export function ChatPage({
               {/* 对账口径：后端 personaTokens 含提示词包块，故人设行拆净人设（persona−pack），
                   提示词包单列但已计入三项合计的人设项、不重复加；思考不发送、不计入合计；
                   三项合计=人设（含包）+记忆+历史，与后端 total 同口径。 */}
-              <li>人设与世界设定（估算）：{ctxUsage ? `${formatTokens(Math.max(0, ctxUsage.personaTokens - init.promptPackTokens))} Token` : "加载中…"}{ctxUsage && init.promptPackTokens > 0 ? `（净人设，已扣除下方提示词包；人设项合计 ${formatTokens(ctxUsage.personaTokens)} Token）` : ""}</li>
+              <li>人设与世界设定（估算）：{ctxUsage ? `${formatTokens(Math.max(0, ctxUsage.personaTokens - (ctxUsage.promptPackTokens ?? 0)))} Token` : "加载中…"}{ctxUsage && (ctxUsage.promptPackTokens ?? 0) > 0 ? `（净人设，已扣除下方提示词包；人设项合计 ${formatTokens(ctxUsage.personaTokens)} Token）` : ""}</li>
               <li>记忆注入（估算，上限 {formatTokens(MEMORY_INJECT_CAP)}，仅记忆三层）：{ctxUsage ? `${formatTokens(ctxUsage.memoryTokens)} Token` : "加载中…"}{memStats ? `（本轮注入约 ${formatTokens(memStats.lastInjectTokens)}）` : ""}</li>
               <li>提示词包（已启用 {packList.length} 个）：约 {formatTokens(init.promptPackTokens)} Token（已计入上方人设项与三项合计，不重复加；不占记忆的 {formatTokens(MEMORY_INJECT_CAP)}）</li>
               <li>对话历史与摘要（估算，与发送同窗口）：{ctxUsage ? `${formatTokens(ctxUsage.historyTokens)} Token` : "加载中…"}</li>
@@ -2632,13 +2627,13 @@ export function ChatPage({
               <li>对话摘要：{memStats ? `${memStats.summaryCount} 条` : "加载中…"}；每轮注入上限 {formatTokens(MEMORY_INJECT_CAP)} Token · 只算记忆三层；本轮注入量（估算）{memStats ? `约 ${formatTokens(memStats.lastInjectTokens)} Token` : "加载中…"}</li>
             </ul>
             <p className="sheet__hint">
-              不占这 {formatTokens(MEMORY_INJECT_CAP)} 的：人设与世界设定、已启用提示词包、最近 15 轮对话与摘要。
+              不占这 {formatTokens(MEMORY_INJECT_CAP)} 的：人设与世界设定、已启用提示词包、最近 15 条对话与摘要。
               超限时先裁临时状态、再裁活跃命中的低权重条，核心锚点最后裁；单条记忆最长 120 字。
               锚点为核心锚点层（长期保留），下方可查看 / 添加 / 删除 / 清空，全部走后端记忆接口。
             </p>
             <div className="anchor-ops" data-testid="memory-anchor-ops">
               <div className="chat-search-row">
-                <input className="text-input chat-search-row__input" data-testid="memory-anchor-input"
+                <input className="text-input chat-search-row__input" data-testid="memory-anchor-input" aria-label="手动添加一条记忆锚点"
                   value={anchorInput} maxLength={120} placeholder="手动添加一条锚点（最长 120 字）" autoComplete="off"
                   onChange={(e) => setAnchorInput(e.target.value)} />
                 <button type="button" className="primary-button" data-testid="memory-anchor-add"
@@ -2713,11 +2708,11 @@ export function ChatPage({
               onClick={() => setPackFormOpen((v) => !v)}>{packFormOpen ? "收起新建" : "新建提示词包"}</button>
             {packFormOpen ? (
               <div className="pack-form" data-testid="db-pack-form">
-                <input className="text-input" data-testid="db-pack-name" placeholder="名称（如：说话风格）" maxLength={30}
+                <input className="text-input" data-testid="db-pack-name" aria-label="提示词包名称" placeholder="名称（如：说话风格）" maxLength={30}
                   value={packForm.name} onChange={(e) => setPackForm({ ...packForm, name: e.target.value })} />
-                <textarea className="text-input" data-testid="db-pack-content" placeholder="提示词内容" maxLength={2000}
+                <textarea className="text-input" data-testid="db-pack-content" aria-label="提示词包内容" placeholder="提示词内容" maxLength={2000}
                   value={packForm.content} onChange={(e) => setPackForm({ ...packForm, content: e.target.value })} />
-                <select data-testid="db-pack-scope" value={packForm.scope}
+                <select data-testid="db-pack-scope" aria-label="提示词包适用范围" value={packForm.scope}
                   onChange={(e) => setPackForm({ ...packForm, scope: e.target.value })}>
                   <option value="global">全局（所有朋友）</option>
                   <option value="friend">仅本朋友</option>
@@ -2750,7 +2745,7 @@ export function ChatPage({
         <Sheet onClose={() => setSearchOpen(false)} title={<>查找聊天记录</>} tall>
             <p className="sheet__hint">与{friendDisplay}的聊天记录 · 点按定位</p>
             <div className="chat-search-row">
-              <input className="text-input chat-search-row__input" data-testid="chat-search-input"
+              <input className="text-input chat-search-row__input" data-testid="chat-search-input" aria-label="查找聊天记录"
                 value={searchQuery} placeholder={`查找与${friendDisplay}的聊天记录`} autoComplete="off"
                 onChange={(e) => setSearchQuery(e.target.value)}
                 onKeyDown={(e) => { if (e.key === "Enter") void runSearch(); }} />

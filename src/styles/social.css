@@ -1538,7 +1538,7 @@
   border-radius: var(--r-pill);
   background: var(--accent-soft);
   color: var(--accent);
-  font-size: 10px;
+  font-size: calc(10px * var(--font-scale, 1));
   font-weight: var(--fw-medium);
   vertical-align: 2px;
 }
@@ -1578,7 +1578,7 @@
   border: 3px solid var(--bg);
   border-radius: 20px;
   object-fit: cover;
-  font-size: 30px;
+  font-size: calc(30px * var(--font-scale, 1));
   font-weight: var(--fw-semibold);
 }
 [data-testid="secondary-P06"] .detail-cover__avatar--placeholder {
@@ -1592,7 +1592,7 @@
   align-items: center;
   gap: var(--sp-2);
   margin: var(--sp-3) 0 0;
-  font-size: 20px;
+  font-size: calc(20px * var(--font-scale, 1));
   font-weight: var(--fw-semibold);
   line-height: var(--lh-title);
   color: var(--ink);
@@ -1624,7 +1624,7 @@
   border-radius: var(--r-pill);
   background: var(--accent-soft);
   color: var(--accent);
-  font-size: 10px;
+  font-size: calc(10px * var(--font-scale, 1));
   font-weight: var(--fw-medium);
 }
 [data-testid="secondary-P06"] .detail-actions:not(.detail-actions--switches) {
@@ -1837,7 +1837,7 @@
   border-radius: 10px;
   background: var(--accent);
   color: var(--accent-ink);
-  font-size: 16px;
+  font-size: calc(16px * var(--font-scale, 1));
   font-weight: var(--fw-semibold);
 }
 [data-testid="secondary-P08"] .template-card__name {
@@ -2078,7 +2078,7 @@
   border-radius: var(--r-pill);
   background: var(--surface-2);
   color: var(--ink-2);
-  font-size: 10px;
+  font-size: calc(10px * var(--font-scale, 1));
   font-weight: var(--fw-medium);
 }
 [data-testid="moment-detail-page"] .moment-social {
@@ -2356,7 +2356,7 @@
   border-radius: var(--r-pill);
   background: var(--accent-soft);
   color: var(--accent);
-  font-size: 10px;
+  font-size: calc(10px * var(--font-scale, 1));
   font-weight: var(--fw-medium);
 }
 
@@ -2406,12 +2406,12 @@
   border-radius: 20px;
   background: var(--accent);
   color: var(--accent-ink);
-  font-size: 30px;
+  font-size: calc(30px * var(--font-scale, 1));
   font-weight: var(--fw-semibold);
 }
 [data-testid="secondary-P15"] .about-hero__name {
   margin-top: var(--sp-3);
-  font-size: 19px;
+  font-size: calc(19px * var(--font-scale, 1));
   font-weight: var(--fw-semibold);
   color: var(--ink);
 }
@@ -2532,7 +2532,7 @@
 .onboarding__body--steps .state-illustration { display: none; }
 .onboarding__title {
   margin: 0 0 var(--sp-3);
-  font-size: 20px;
+  font-size: calc(20px * var(--font-scale, 1));
   font-weight: var(--fw-semibold);
   line-height: var(--lh-title);
   color: var(--ink);
@@ -2783,7 +2783,7 @@ img.avatar { display: block; }
   min-width: 0;
   padding: 0 10px;
   gap: 4px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale, 1));
   line-height: 1;
   white-space: nowrap;
 }
@@ -2925,19 +2925,19 @@ img.avatar { display: block; }
 .app-shell .tab-panel .moment-card__text { margin-top: 2px; line-height: 1.55; }
 .app-shell .tab-panel .moment-card__meta {
   margin-top: 4px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale, 1));
   line-height: 1.4;
 }
 .app-shell .tab-panel .moment-card__time,
-.app-shell .tab-panel .moment-card__location { font-size: 12px; }
+.app-shell .tab-panel .moment-card__location { font-size: calc(12px * var(--font-scale, 1)); }
 .app-shell .tab-panel .moment-card__detail {
   min-height: 24px;
   padding: 0 2px;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale, 1));
 }
 .secondary-page .moment-card { padding: var(--sp-4) 0; }
 .secondary-page .moment-card__text { margin-top: 2px; line-height: 1.55; }
-.secondary-page .moment-card__location { margin-top: 4px; font-size: 12px; }
+.secondary-page .moment-card__location { margin-top: 4px; font-size: calc(12px * var(--font-scale, 1)); }
 
 /* —— 朋友详情头修复轮：真机头像被压成横条、封面塌陷/滚动重叠跳动 ——
    p06-profile 是 flex 纵列，子项默认可收缩：内容超一屏时安卓 WebView 会
@@ -3132,7 +3132,7 @@ img.avatar { display: block; }
   height: 20px;
   min-height: 20px;
   padding: 0;
-  font-size: 10px;
+  font-size: calc(10px * var(--font-scale, 1));
   color: var(--ink-3);
   border-radius: var(--r-pill);
 }
@@ -3554,7 +3554,7 @@ img, video { max-width: 100%; }
   min-height: 28px;
   padding: 2px 8px;
   margin-left: auto;
-  font-size: 12px;
+  font-size: calc(12px * var(--font-scale, 1));
   color: var(--ink-3);
 }
 .moment-card__meta .moment-like--on { color: var(--danger); }
@@ -3660,7 +3660,7 @@ img, video { max-width: 100%; }
   border-radius: var(--r-md, 12px); background: transparent; color: var(--ink-3);
   font-size: var(--fs-cap); cursor: pointer;
 }
-.plugin-slot-mark code { font-size: 11px; color: var(--ink-3); }
+.plugin-slot-mark code { font-size: calc(11px * var(--font-scale, 1)); color: var(--ink-3); }
 .plugin-slot-mark--chat-attach { flex-direction: column; justify-content: center; min-height: 76px; }
 .plugin-slot-mark--tabbar-slot { flex-direction: column; gap: 2px; border: none; }
 .plugin-slot-mark--topbar-slot { width: 44px; justify-content: center; border-radius: 50%; }
@@ -3742,4 +3742,33 @@ img, video { max-width: 100%; }
 [data-testid="conversation-action-sheet"] .leave-actions > button,
 [data-testid="contacts-action-sheet"] .leave-actions > button {
   background-image: linear-gradient(to right, transparent 40px, var(--line) 40px);
+}
+
+/* ===== 前端审计A：触控热区扩展（视觉尺寸守定版，热区补到 ≥44）+ 键盘焦点 =====
+   demo chip 36 / 发送 38 / 头像 36 / 字母索引 20 为视觉尺寸，不放大本体；
+   用 ::after 向外扩热区。字母索引只向左扩（纵向相邻字母不抢点）。 */
+.friend-chip, .identity-chip, .contacts-manage-btn, .model-hint__action,
+.moments-cover__action, .moment-like, .moment-card__detail,
+.token-card__budget-toggle, .chat-page .send-button,
+.chat-page .msg-avatar-btn, .chat-page .chat-ctxbar {
+  position: relative;
+}
+.friend-chip::after, .identity-chip::after, .contacts-manage-btn::after,
+.model-hint__action::after, .moments-cover__action::after,
+.moment-like::after, .token-card__budget-toggle::after {
+  content: ""; position: absolute; inset: -4px 0;
+}
+.moment-card__detail::after { content: ""; position: absolute; inset: -10px -8px; }
+.chat-page .send-button::after, .chat-page .msg-avatar-btn::after {
+  content: ""; position: absolute; inset: -4px;
+}
+.chat-page .chat-ctxbar::after { content: ""; position: absolute; inset: -8px 0; }
+.alpha-index__item { position: relative; }
+.alpha-index__item::after { content: ""; position: absolute; inset: 0 0 0 -16px; }
+/* 文本输入 outline 被全站关（防 WebView 矩形描边），但 range/checkbox/select
+   的键盘焦点必须可见：用 box-shadow 环，不受 outline:none !important 影响 */
+input[type="range"]:focus-visible, input[type="checkbox"]:focus-visible,
+select:focus-visible {
+  box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
+  border-radius: var(--r-sm);
 }

@@ -319,7 +319,13 @@ pub fn moment_delete(state: State<'_, AppState>, id: String) -> Result<bool, Str
 /// P14 清空全部数据（危险区）：删库内业务数据 + 动态图片文件 + 密钥库 Key。
 /// 保留 schema；应用回到首次使用状态（示例朋友由 init 逻辑重新预置）。
 #[tauri::command]
-pub fn data_wipe_all(state: State<'_, AppState>) -> Result<(), String> {
+pub async fn data_wipe_all(state: State<'_, AppState>) -> Result<(), String> {
+    // 先递增纪元、停在途生成并等引擎管线停下，防清空后被旧回复写回。
+    state
+        .data_epoch
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    crate::chat_bridge::cancel_all_jobs(&state);
+    let _gen_guard = state.gen_lock.lock().await;
     {
         let db = crate::state::lock_recover(&state.db);
         xuyu_engine::db::ops::wipe_all_data(db.conn()).map_err(|e| e.to_string())?;
@@ -330,10 +336,19 @@ pub fn data_wipe_all(state: State<'_, AppState>) -> Result<(), String> {
         "chat-bg", "emotions", "updates", "logs",
     ] {
         let dir = state.data_dir.join(sub);
-        if dir.exists() {
-            if let Err(e) = std::fs::remove_dir_all(&dir) {
-                failures.push(format!("{sub}: {e}"));
+        match std::fs::symlink_metadata(&dir) {
+            Ok(m) if m.file_type().is_symlink() => {
+                // 符号链接只删链接本身，绝不递归删目标。
+                if let Err(e) = std::fs::remove_file(&dir) {
+                    failures.push(format!("{sub}: {e}"));
+                }
             }
+            Ok(_) => {
+                if let Err(e) = std::fs::remove_dir_all(&dir) {
+                    failures.push(format!("{sub}: {e}"));
+                }
+            }
+            Err(_) => {}
         }
     }
     match crate::keystore_bridge::backend() {
@@ -344,7 +359,20 @@ pub fn data_wipe_all(state: State<'_, AppState>) -> Result<(), String> {
         }
         Err(e) => failures.push(format!("keystore: {e}")),
     }
-    state.engine.memory.invalidate_all();
+    // 坏库证据文件一并清（清空全部数据口径）。
+    if let Ok(rd) = std::fs::read_dir(&state.data_dir) {
+        for entry in rd.flatten() {
+            let name = entry.file_name().to_string_lossy().to_string();
+            if name.starts_with("xuyu.db.corrupt-")
+                && entry.file_type().map(|t| t.is_file() && !t.is_symlink()).unwrap_or(false)
+            {
+                if let Err(e) = std::fs::remove_file(entry.path()) {
+                    failures.push(format!("{name}: {e}"));
+                }
+            }
+        }
+    }
+    state.engine.invalidate_all();
     if failures.is_empty() {
         Ok(())
     } else {

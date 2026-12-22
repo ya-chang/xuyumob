@@ -21,6 +21,9 @@ pub struct ChatRequest {
     pub max_tokens: Option<u64>,
     pub api_key: Option<String>,
     pub base_url: Option<String>,
+    /// 私网 http 是否经用户显式勾选（壳层从 provider meta 传入；引擎不再
+    /// 按 host 私网与否自作主张放行——旧实现是同义反复，等于没复检）。
+    pub allow_private_http: bool,
     pub sampling: SamplingParams,
 }
 
@@ -29,6 +32,8 @@ fn round2(value: f64) -> f64 {
 }
 
 // normalize_base_url 复用 providers.rs 同一份实现（兼容完整端点粘贴），勿再复制。
+use crate::providers::normalize_base_url_allow;
+#[cfg(test)]
 use crate::providers::normalize_base_url;
 
 fn endpoint(request: &ChatRequest) -> Result<(String, String), String> {
@@ -40,18 +45,17 @@ fn endpoint(request: &ChatRequest) -> Result<(String, String), String> {
         .clone()
         .filter(|value| !value.is_empty())
         .ok_or_else(|| "缺少服务商 baseUrl（请先在模型服务页完成绑定）".to_string())?;
-    // 引擎层复检地址安全：公网 http 一律拒绝（Key 不得明文上路），
-    // 私网 http（局域网 Ollama，用户已在壳层勾选确认）放行。
-    let schemed = crate::providers::ensure_scheme(&base, true);
-    let allow_private = url::Url::parse(&schemed)
-        .ok()
-        .and_then(|u| u.host_str().map(|h| crate::providers::is_private_host(h)))
-        .unwrap_or(false);
-    crate::providers::check_base_url(&schemed, allow_private)
+    // 引擎层复检地址安全：公网 http 一律拒绝（Key 不得明文上路）；
+    // 私网 http 仅当壳层传入用户显式勾选（allow_private_http）才放行。
+    let schemed = crate::providers::ensure_scheme(&base, request.allow_private_http);
+    crate::providers::check_base_url(&schemed, request.allow_private_http)
         .map_err(|e| format!("服务商地址不安全：{}", e.detail()))?;
     let api_key = request.api_key.clone().filter(|value| !value.is_empty()).unwrap_or_default();
     Ok((
-        format!("{}/chat/completions", normalize_base_url(&base)),
+        format!(
+            "{}/chat/completions",
+            normalize_base_url_allow(&base, request.allow_private_http)
+        ),
         api_key,
     ))
 }
@@ -99,11 +103,18 @@ fn client(url: &str) -> Result<Client, String> {
 }
 
 /// 错误响应体封顶读取 + 截断回显（整份 text() 既耗内存又把服务商回显原样落库）。
-async fn error_body(resp: reqwest::Response) -> String {
+async fn error_body(resp: reqwest::Response, api_key: &str) -> String {
     let bytes = crate::providers::read_body_capped(resp, 8192)
         .await
         .unwrap_or_default();
-    String::from_utf8_lossy(&bytes).chars().take(500).collect()
+    let text = String::from_utf8_lossy(&bytes).into_owned();
+    // 服务商可能在错误体里回显 Key：先按本请求 Key 精确替换，再走通用脱敏。
+    let text = if api_key.len() >= 4 {
+        text.replace(api_key, "***")
+    } else {
+        text
+    };
+    crate::providers::redact_secrets(&text).chars().take(500).collect()
 }
 
 #[derive(Debug, Clone, Default, Serialize, PartialEq)]
@@ -293,7 +304,7 @@ pub async fn chat_stream(
 
     if !response.status().is_success() {
         let status = response.status();
-        let text = error_body(response).await;
+        let text = error_body(response, &api_key).await;
         // 降级重试一次（M3 审计⑫收窄）：只对参数类 400（如不认 stream_options）降级；
         // 401 鉴权 / 429 限流 / 上下文过长一律不重试，避免放大错误与重复请求。
         let lower = text.to_ascii_lowercase();
@@ -306,7 +317,7 @@ pub async fn chat_stream(
                 .map_err(|error| format!("API 调用失败: {}", error))?;
             if !response.status().is_success() {
                 let status = response.status();
-                let text = error_body(response).await;
+                let text = error_body(response, &api_key).await;
                 return Err(format!("API 调用失败: {} {}", status, text));
             }
         } else {
@@ -419,7 +430,7 @@ pub async fn chat(request: &ChatRequest) -> Result<(String, Option<TokenUsage>),
 
     if !response.status().is_success() {
         let status = response.status();
-        let text = error_body(response).await;
+        let text = error_body(response, &api_key).await;
         return Err(format!("API 调用失败: {} {}", status, text));
     }
     let raw = crate::providers::read_body_capped(response, 8 * 1024 * 1024)
@@ -457,6 +468,7 @@ mod tests {
             max_tokens: Some(128),
             api_key: Some("k".to_string()),
             base_url: Some("http://127.0.0.1:9".to_string()),
+            allow_private_http: true,
             sampling: SamplingParams {
                 temperature: 0.7,
                 top_p: 0.9,
@@ -572,6 +584,7 @@ mod tests {
             max_tokens: Some(64),
             api_key: Some("test".to_string()),
             base_url: Some(format!("http://{}", address)),
+            allow_private_http: true,
             sampling: SamplingParams {
                 temperature: 0.7,
                 top_p: 0.9,
@@ -686,6 +699,7 @@ mod tests {
             max_tokens: Some(64),
             api_key: Some("test".to_string()),
             base_url: Some(format!("http://{}", address)),
+            allow_private_http: true,
             sampling: SamplingParams {
                 temperature: 0.7,
                 top_p: 0.9,

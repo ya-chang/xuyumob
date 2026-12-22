@@ -239,7 +239,14 @@ function emptySchedule(): ScheduleInput {
 
 function safeParse<T>(raw: string, fallback: T): T {
   try {
-    return JSON.parse(raw) as T;
+    const v: unknown = JSON.parse(raw);
+    // 形状守卫：存量/导入数据可能是 "null"、数字、对象冒充数组等，
+    // 直接当 T 用会在水合处崩（persona.fields / tags.map）。形状不符回落。
+    if (Array.isArray(fallback)) return (Array.isArray(v) ? v : fallback) as T;
+    if (fallback != null && typeof fallback === "object") {
+      return (v != null && typeof v === "object" && !Array.isArray(v) ? v : fallback) as T;
+    }
+    return v as T;
   } catch {
     return fallback;
   }
@@ -253,10 +260,15 @@ function hydrateBinding(raw: string | null): ModelBinding | null {
     if (raw && !raw.trim().startsWith("{")) return { providerId: raw, model: null, contextWindow: null };
     return null;
   }
+  const providerId = String(v.providerId ?? v.provider_id ?? "");
+  if (!providerId) return null;
+  const windowRaw = v.contextWindow ?? v.context_window;
+  const windowNum = windowRaw == null ? null : Number(windowRaw);
   return {
-    providerId: String(v.providerId ?? v.provider_id ?? ""),
+    providerId,
     model: v.model == null ? null : String(v.model),
-    contextWindow: v.contextWindow == null && v.context_window == null ? null : Number(v.contextWindow ?? v.context_window),
+    // 非法窗口值（NaN/≤0）归一为未知，不让 NaN 污染占用条与预算比较
+    contextWindow: windowNum != null && Number.isFinite(windowNum) && windowNum > 0 ? windowNum : null,
   };
 }
 
@@ -287,6 +299,13 @@ function hydrateFriend(raw: FriendFullRaw): FriendFull {
     updatedAt: raw.updatedAt,
   };
 }
+
+/**
+ * 记忆注入上限（Token）：只计记忆三层（核心锚点/活跃上下文/临时状态，
+ * 含滚动摘要），不含人设、世界书、提示词包、历史与摘要之外的注入。
+ * 与 Rust engine::memory::TOKEN_BUDGET 同值；前端唯一口径，页面勿再写死 600。
+ */
+export const MEMORY_INJECT_CAP = 600;
 
 /** 人设粗略 Token 估算（与 Rust rough_tokens 同口径；仅 UI 标注「粗略估算」，T5B 不落库）。 */
 export function roughTokens(text: string): number {
@@ -360,7 +379,7 @@ export const api = {
     if (!raw) return null;
     return {
       full: hydrateFriend(raw.full),
-      lorebook: raw.lorebook.map((e) => ({ ...e, id: e.id ?? null })),
+      lorebook: (raw.lorebook ?? []).map((e) => ({ ...e, id: e.id ?? null })),
       modelBinding: hydrateBinding(raw.full.modelBinding),
     };
   },
@@ -371,7 +390,7 @@ export const api = {
     );
     return {
       full: hydrateFriend(raw.full),
-      lorebook: raw.lorebook.map((e) => ({ ...e, id: e.id ?? null })),
+      lorebook: (raw.lorebook ?? []).map((e) => ({ ...e, id: e.id ?? null })),
       modelBinding: hydrateBinding(raw.full.modelBinding),
     };
   },
@@ -384,7 +403,7 @@ export const api = {
     );
     return {
       full: hydrateFriend(raw.full),
-      lorebook: raw.lorebook.map((e) => ({ ...e, id: e.id ?? null })),
+      lorebook: (raw.lorebook ?? []).map((e) => ({ ...e, id: e.id ?? null })),
       modelBinding: hydrateBinding(raw.full.modelBinding),
     };
   },
@@ -802,9 +821,13 @@ export interface MemoryEntryView {
   createdAt: number;
 }
 
-/** M9⑤：上下文分层用量。totalTokens = 人设 + 记忆 + 历史（与发送真实输入对账）；
+/** M9⑤：上下文分层用量（全部为本地粗估，只作占比参考、不计量）。
+ * totalTokens = 人设 + 记忆 + 历史三项估算之和——注意它不含发送时另行注入的
+ * 系统规则段、当前时间、触发世界书、情绪提示与引用段，故系统性小于上一轮
+ * 真实 usage 输入，UI 必须标注「估算」且不得拿它当真实占用（真实占用只认 usage）。
  * thinkingTokens 为历史思考、发送不进 prompt，单列仅供参考不计 total；
- * promptPackTokens 为提示词包自动注入块，是 personaTokens 的子集（已含在内）。 */
+ * promptPackTokens 为提示词包自动注入块，是 personaTokens 的子集（已含在内，
+ * 展示净人设时应扣本字段而非 chat_init 的同名字段，两次取数时点不同会串数）。 */
 export interface ContextUsageView {
   personaTokens: number;
   memoryTokens: number;

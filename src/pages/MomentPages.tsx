@@ -650,7 +650,7 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
               })}
             </ul>
             <div className="moment-comment-input">
-              <input className="text-input" data-testid="moment-comment-text" value={commentText} maxLength={200}
+              <input className="text-input" data-testid="moment-comment-text" aria-label="写评论" value={commentText} maxLength={200}
                 placeholder="写评论…" autoComplete="off" onChange={(e) => setCommentText(e.target.value)} />
               <button type="button" className="primary-button" data-testid="moment-comment-send"
                 disabled={!commentText.trim() || commentText.length > 200 || commentBusy}
@@ -878,7 +878,7 @@ export function MomentListPage({ author }: { parentTab?: string; author: string 
                   key={m.id}
                   className="moment-card"
                   testId={`moment-list-${m.id}`}
-                  ariaLabel={`${authorDisplay(m, authorMap)}的动态`}
+                  nested
                   onClick={() => navigate(`/moment/${m.id}`)}
                   onLongPress={() => setMenuFor(m)}
                 >
@@ -948,7 +948,7 @@ export function MomentListPage({ author }: { parentTab?: string; author: string 
                     >
                       <Icon name="heart" size={16} /> {social?.likeCount ?? 0}
                     </button>
-                    <span className="moment-card__detail">详情</span>
+                    <button type="button" className="moment-card__detail" data-testid={`moment-list-detail-${m.id}`} onClick={(e) => { e.stopPropagation(); navigate(`/moment/${m.id}`); }}>详情</button>
                   </div>
                 </LongPressable>
               );

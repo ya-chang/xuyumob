@@ -52,6 +52,14 @@ pub async fn update_download(
     apk_url: String,
     sha256: String,
 ) -> Result<UpdateDownloadView, String> {
+    // 不只信前端传参：重新拉清单并要求 apk_url/sha256 与清单一致，
+    // 防任意白名单域名文件被当更新包下载。
+    let manifest = update::fetch_manifest(MANIFEST_URLS)
+        .await
+        .map_err(|e| e.to_string())?;
+    if manifest.apk_url != apk_url || !manifest.sha256.eq_ignore_ascii_case(&sha256) {
+        return Err("更新包与最新清单不一致，请重新检查更新".to_string());
+    }
     let dir = state.data_dir.join("updates");
     let (path, size) = update::download_apk(&apk_url, &dir, &sha256)
         .await
@@ -71,10 +79,14 @@ fn validate_apk_path(state: &State<'_, AppState>, apk_path: &str) -> Result<Stri
         .map_err(|_| "更新目录不存在，请先下载更新包".to_string())?;
     let canonical = std::fs::canonicalize(apk_path)
         .map_err(|_| "更新包文件不存在".to_string())?;
-    if !canonical.starts_with(&canonical_dir) {
+    if canonical.parent() != Some(canonical_dir.as_path()) {
         return Err("更新包路径非法（仅接受应用更新目录内的文件）".to_string());
     }
-    if canonical.extension().map(|e| e != "apk").unwrap_or(true) {
+    if canonical
+        .extension()
+        .map(|e| !e.eq_ignore_ascii_case("apk"))
+        .unwrap_or(true)
+    {
         return Err("更新包必须是 .apk 文件".to_string());
     }
     Ok(canonical.to_string_lossy().to_string())

@@ -7,11 +7,14 @@ use std::path::{Path, PathBuf};
 /// 纯文件名校验：不含路径分量、`..`、盘符与反斜杠。
 pub fn safe_asset_name(name: &str) -> bool {
     !name.is_empty()
+        && name != "."
+        && name != ".."
+        && name.len() <= 255
         && !name.contains("..")
         && !name.contains('/')
         && !name.contains('\\')
         && !name.contains(':')
-        && !name.contains('\0')
+        && !name.chars().any(|c| c.is_control())
 }
 
 /// 校验并拼接：名字非法或拼接后跳出 base 目录一律 None（调用方回退/跳过该资产）。
@@ -50,11 +53,38 @@ pub fn safe_join_rel(base: &Path, rel: &str) -> Option<PathBuf> {
             other => norm.push(other),
         }
     }
-    if norm.starts_with(base) {
+    // 必须严格位于 base 之下：rel="." / "a/.." 规范化后等于 base 本身，
+    // 返回目录会让读/写资产的调用方拿到目录而非文件。
+    if norm != base && norm.starts_with(base) {
         Some(norm)
     } else {
         None
     }
+}
+
+/// 写入前检查 base 到 target 之间已存在的每一级组件都不是 symlink：
+/// 词法规范化挡不住预置链接（moments/sub -> /etc），写入会跟随出数据目录。
+/// target 本身已存在且为 symlink 时同样拒绝。
+pub fn ensure_no_symlink_components(base: &Path, target: &Path) -> bool {
+    if std::fs::symlink_metadata(base)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return false;
+    }
+    let Ok(rel) = target.strip_prefix(base) else {
+        return false;
+    };
+    let mut cur = base.to_path_buf();
+    for comp in rel.components() {
+        cur.push(comp);
+        match std::fs::symlink_metadata(&cur) {
+            Ok(m) if m.file_type().is_symlink() => return false,
+            Ok(_) => {}
+            Err(_) => break, // 后续组件尚不存在，无链接可跟随
+        }
+    }
+    true
 }
 
 #[cfg(test)]

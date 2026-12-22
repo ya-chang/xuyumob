@@ -55,18 +55,42 @@ export function loadTheme(): ThemeConfig {
     "#8a5cf6": "#6a5f8d", "#e5484d": "#8d6a5f", "#e8833a": "#8d6a5f", "#d24a9c": "#6a5f8d",
   };
   if (legacyAccent[cfg.accent]) cfg.accent = legacyAccent[cfg.accent];
+  // 形状校验：导入备份/localStorage 坏值不许把 NaN/任意字符串写进 CSS 变量
+  if (cfg.dark !== "system" && cfg.dark !== "light" && cfg.dark !== "dark") cfg.dark = DEFAULT_THEME.dark;
+  if (!/^#[0-9a-f]{6}$/i.test(cfg.accent ?? "")) cfg.accent = DEFAULT_THEME.accent;
+  cfg.smooth = Number.isFinite(cfg.smooth) ? Math.min(100, Math.max(0, cfg.smooth)) : DEFAULT_THEME.smooth;
+  cfg.fontScale = Number.isFinite(cfg.fontScale)
+    ? Math.min(130, Math.max(85, cfg.fontScale))
+    : DEFAULT_THEME.fontScale;
+  if (typeof cfg.chatBg !== "string") cfg.chatBg = null;
+  if (cfg.cssVars != null && (typeof cfg.cssVars !== "object" || Array.isArray(cfg.cssVars))) {
+    cfg.cssVars = undefined;
+  }
   return cfg;
 }
 
+let mirrorTimer: ReturnType<typeof setTimeout> | null = null;
+let mirrorPending: string | null = null;
+
 export function saveTheme(cfg: ThemeConfig): void {
+  const json = JSON.stringify(cfg);
   try {
-    localStorage.setItem(KEY, JSON.stringify(cfg));
+    localStorage.setItem(KEY, json);
   } catch {
     // 存储满忽略：外观不阻塞主流程
   }
-  // M5 修复轮 P1-33：主题进备份——同步镜像到 settings 表（备份导出含 settings，
-  // 恢复后由启动回填补齐 localStorage；旧主题只存 localStorage 不进备份）。
-  void api.settingSet("xuyu.theme", JSON.stringify(cfg)).catch(() => undefined);
+  // M5 修复轮 P1-33：主题进备份——镜像到 settings 表（备份导出含 settings，
+  // 恢复后由启动回填补齐 localStorage）。滑杆拖动会高频调用，镜像尾随合并
+  // 250ms 只落最后一份（localStorage 已同步保存，冷启动不丢当前外观）。
+  mirrorPending = json;
+  if (mirrorTimer == null) {
+    mirrorTimer = setTimeout(() => {
+      mirrorTimer = null;
+      const pending = mirrorPending;
+      mirrorPending = null;
+      if (pending != null) void api.settingSet("xuyu.theme", pending).catch(() => undefined);
+    }, 250);
+  }
   applyTheme(cfg);
 }
 
@@ -86,7 +110,10 @@ let appliedPackVars: string[] = [];
 export function bgToCss(raw: string | null | undefined): string | null {
   if (!raw) return null;
   if (raw.startsWith("bgfile:")) return null;
-  return `url(${raw})`;
+  // 只接受本地图片 data URL：导入备份里塞的 http 外链背景会让每次打开聊天
+  // 都向第三方发请求（隐私/流量），一律拒绝；引号转义防 SVG data URL 撑破 url()。
+  if (!/^data:image\//i.test(raw)) return null;
+  return `url("${raw.replace(/\\/g, "\\\\").replace(/"/g, '\\"').replace(/[\r\n]/g, "")}")`;
 }
 
 /** 背景原始值 → CSS url() 值（异步版：bgfile: 走 data URL 回读）。 */
@@ -97,12 +124,12 @@ export async function bgToCssAsync(raw: string | null | undefined): Promise<stri
       const v = raw.slice(7);
       const key = (v.split(/[\\/]/).pop() ?? "global").replace(/\.img$/, "") || "global";
       const dataUrl = await themeBgLoad(key === "global" ? null : key);
-      return dataUrl ? `url(${dataUrl})` : null;
+      return bgToCss(dataUrl);
     } catch {
       return null;
     }
   }
-  return `url(${raw})`;
+  return bgToCss(raw);
 }
 
 /** 背景变更订阅（P1-29）：设置页改背景后，聊天页即时重取 data URL。 */
@@ -132,6 +159,10 @@ function isDarkNow(cfg: ThemeConfig): boolean {
   }
 }
 
+let lastBgRaw: string | null | undefined;
+let bgApplyGen = 0;
+let lastAppearanceDark: boolean | null = null;
+
 /** 全局应用主题：只写变量，不写死视觉常量（02 P10 固定规则）。 */
 export function applyTheme(cfg: ThemeConfig): void {
   const root = document.documentElement;
@@ -143,15 +174,28 @@ export function applyTheme(cfg: ThemeConfig): void {
       root.style.removeProperty(k);
     }
   } else {
-    root.style.setProperty("--accent", cfg.accent);
+    // 深色下浅色强调色对比度不足（墨灰仅2.15:1）：预设色给 light-dark 双值，深色档提亮至≥4.5:1
+    const darkAccent: Record<string, string> = {
+      "#5f7d6a": "#9db8a8", "#8d6a5f": "#c4a294", "#6a5f8d": "#a99cc4", "#4a4f55": "#a8adb3",
+    };
+    const dark = darkAccent[cfg.accent.toLowerCase()];
+    const accentVal = dark ? `light-dark(${cfg.accent}, ${dark})` : cfg.accent;
+    root.style.setProperty("--accent", accentVal);
     root.style.setProperty("--accent-soft", hexToRgba(cfg.accent, 0.12));
-    root.style.setProperty("--color-accent", cfg.accent);
+    root.style.setProperty("--color-accent", accentVal);
     root.style.setProperty("--color-accent-soft", hexToRgba(cfg.accent, 0.12));
   }
 
   // P11 主题包变量叠加（五段白名单已校验；后应用覆盖用户手调，停用即移除）
   // M4 审计④：先清上一次主题包写入的变量，防旧包变量残留叠加。
-  const nextVars = cfg.cssVars ?? {};
+  const nextVars: Record<string, string> = {};
+  for (const [k, v] of Object.entries(cfg.cssVars ?? {})) {
+    // 只接受 --自定义属性名 + 无 url()/expression/分号花括号的值，
+    // 防备份回填的变量值带外链背景或撑破声明（主题包正常值是颜色/尺寸）。
+    if (!/^--[a-zA-Z0-9-]+$/.test(k) || typeof v !== "string") continue;
+    if (/url\s*\(|expression\s*\(|javascript:|;|{|}|<|>/i.test(v)) continue;
+    nextVars[k] = v;
+  }
   for (const key of appliedPackVars) {
     if (!(key in nextVars)) root.style.removeProperty(key);
   }
@@ -161,7 +205,8 @@ export function applyTheme(cfg: ThemeConfig): void {
   appliedPackVars = Object.keys(nextVars);
 
   // 圆滑程度：smooth=0 直角倾向，50 为默认，100 最圆滑；全局圆角变量同比缩放。
-  const f = 0.35 + (cfg.smooth / 100) * 1.3;
+  const smooth = Number.isFinite(cfg.smooth) ? Math.min(100, Math.max(0, cfg.smooth)) : DEFAULT_THEME.smooth;
+  const f = 0.35 + (smooth / 100) * 1.3;
   // 基准圆角对齐 Demo 8/12/16/24（smooth=50 时 f=1，与 tokens.css 一致）
   root.style.setProperty("--radius-xs", `${Math.round(8 * f)}px`);
   root.style.setProperty("--radius-sm", `${Math.round(12 * f)}px`);
@@ -173,7 +218,7 @@ export function applyTheme(cfg: ThemeConfig): void {
   // 字号单一口径：--font-scale 是唯一应用字号倍率，tokens.css 的 --fs-* 阶梯
   // 与 --font-* 别名全部由它乘算；系统字号（WebView textZoom）在其外叠加。
   // 旧版在此逐个写死 --font-xs/sm/md/lg/title 固定 px，与 --fs-* 双轨不一致，已移除并清残留。
-  const s = Math.min(130, Math.max(85, cfg.fontScale)) / 100;
+  const s = (Number.isFinite(cfg.fontScale) ? Math.min(130, Math.max(85, cfg.fontScale)) : 100) / 100;
   root.style.setProperty("--font-scale", String(s));
   for (const k of ["--font-xs", "--font-sm", "--font-md", "--font-lg", "--font-title",
     "--font-size-font-xs", "--font-size-font-sm", "--font-size-font-md", "--font-size-font-lg", "--font-size-font-title"]) {
@@ -185,16 +230,27 @@ export function applyTheme(cfg: ThemeConfig): void {
   const inlineCss = bgToCss(cfg.chatBg);
   if (inlineCss) {
     root.style.setProperty("--chat-bg-image", inlineCss);
-  } else {
+  } else if (!cfg.chatBg?.startsWith("bgfile:")) {
     root.style.removeProperty("--chat-bg-image");
   }
-  void bgToCssAsync(cfg.chatBg).then((css) => {
-    if (css) root.style.setProperty("--chat-bg-image", css);
-    else if (!inlineCss) root.style.removeProperty("--chat-bg-image");
-  });
+  // bgfile 回读是整图 data URL：同背景重复 applyTheme（滑杆/字号）不重读；
+  // 代次守卫防旧背景异步回读覆盖新背景。
+  if (cfg.chatBg !== lastBgRaw) {
+    lastBgRaw = cfg.chatBg;
+    const gen = ++bgApplyGen;
+    void bgToCssAsync(cfg.chatBg).then((css) => {
+      if (gen !== bgApplyGen) return;
+      if (css) root.style.setProperty("--chat-bg-image", css);
+      else if (!inlineCss) root.style.removeProperty("--chat-bg-image");
+    });
+  }
 
-  // M4 审计④：状态栏 / 导航栏图标明暗随深色（失败不阻塞外观）。
-  void systemSetAppearance(isDarkNow(cfg)).catch(() => undefined);
+  // M4 审计④：状态栏 / 导航栏图标明暗随深色（失败不阻塞外观）；同值不重复 invoke。
+  const dark = isDarkNow(cfg);
+  if (dark !== lastAppearanceDark) {
+    lastAppearanceDark = dark;
+    void systemSetAppearance(dark).catch(() => undefined);
+  }
 }
 
 /* —— M8 双层扩展（06 Demo 插件扩展位规格栏）——

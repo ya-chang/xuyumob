@@ -264,7 +264,7 @@ img {
   border-radius: var(--r-pill);
   background: var(--badge-bg);
   color: var(--badge-ink);
-  font-size: 10px;
+  font-size: calc(10px * var(--font-scale, 1));
   font-variant-numeric: tabular-nums;
   line-height: 1;
   display: flex;
