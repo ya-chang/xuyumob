@@ -1129,6 +1129,9 @@ pub fn chat_messages(
             }
         }
     }
+    // 1.0.12：list_chat_messages 为 DESC 分页序（新→旧），出桥前翻转为时间正序，
+    // 前端按数组序渲染时新回复恒在底部（真机实锤：新回复出现在列表最上方）。
+    rows.reverse();
     Ok(rows)
 }
 

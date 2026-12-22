@@ -221,7 +221,7 @@ describe("ChatPage", () => {
 });
 
 describe("M3 审计④⑥ 回归", () => {
-  it("分条回复仅组末气泡显示一次「服务商未返回用量」，不逐条重复", async () => {
+  it("1.0.12：无用量不显示「服务商未返回用量」噪声；分条头像只组首一次", async () => {
     chatApiMock.messages.mockResolvedValue([
       { id: "u1", friendId: "f1", conversationId: "c1", role: "user", content: "在吗", status: "done", replyGroupId: "g0", usageInput: null, usageOutput: null, usageTotal: null, usageSource: null, model: null, meta: null, createdAt: 1 },
       { id: "a1", friendId: "f1", conversationId: "c1", role: "assistant", content: "第一条", status: "done", replyGroupId: "g1", usageInput: null, usageOutput: null, usageTotal: null, usageSource: null, model: "m", meta: null, createdAt: 2 },
@@ -230,8 +230,10 @@ describe("M3 审计④⑥ 回归", () => {
     ]);
     render(<ChatPage parentTab="messages" friendId="f1" />);
     await screen.findByTestId("msg-a3");
-    const marks = screen.getAllByText("服务商未返回用量");
-    expect(marks).toHaveLength(1); // 只在组末气泡显示一次（审计④）
+    expect(screen.queryByText("服务商未返回用量")).toBeNull(); // 无用量默认不显示
+    expect(screen.getByTestId("msg-avatar-a1")).toBeTruthy(); // 组首头像
+    expect(screen.queryByTestId("msg-avatar-a2")).toBeNull(); // 组内不重复头像
+    expect(screen.queryByTestId("msg-avatar-a3")).toBeNull();
   });
 
   it("上翻后 finished 不拉回：nearBottom=false 时不触发滚动（审计⑥）", async () => {

@@ -3772,3 +3772,17 @@ select:focus-visible {
   box-shadow: 0 0 0 2px var(--bg), 0 0 0 4px var(--accent);
   border-radius: var(--r-sm);
 }
+
+/* ===== 1.0.12 动态封面：接缝根治 + 编辑钮不常驻 =====
+   接缝来源：多层叠加的 ::after 渐变 scrim（shell 全幅 glass 渐变 + 本文件底部 56px scrim）
+   与封面图叠出灰白带；有封面图时底图渐变垫底也会在图边缘透出。全部去掉：
+   封面只显示图片本身，名字可读性靠 text-shadow（已有）。 */
+.app-shell .tab-panel .moments-cover::after { content: none; background: none; }
+.moments-cover::after { content: none; background: none; }
+.app-shell .tab-panel .moments-cover__bg { background: var(--surface-2); }
+.app-shell .tab-panel .moments-cover__bg:has(.moments-cover__img) { background: transparent; }
+.app-shell .tab-panel .moments-cover__img { object-position: center; }
+/* 编辑态才出现的按钮靠左下，不压右下昵称/头像（昵称 max-width 已限 52%） */
+.moments-cover__actions { left: var(--page-x); right: auto; bottom: 12px; max-width: calc(100% - 120px); }
+.moments-cover { cursor: pointer; -webkit-tap-highlight-color: transparent; }
+.moments-cover:focus:not(:focus-visible) { outline: none; }

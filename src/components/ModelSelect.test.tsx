@@ -34,8 +34,8 @@ describe("ModelSelect 自绘模型下拉", () => {
     await userEvent.click(screen.getByTestId("model-toggle"));
     expect(screen.getByTestId("model-panel").textContent).toContain("共 98 个模型");
     expect(screen.getAllByTestId("model-option")).toHaveLength(98);
-    expect(screen.getByTestId("model-panel").textContent).toContain("deepseek");
-    expect(screen.getByTestId("model-panel").textContent).toContain("openai");
+    expect(screen.getByTestId("model-panel").textContent).toContain("DeepSeek");
+    expect(screen.getByTestId("model-panel").textContent).toContain("OpenAI");
 
     await userEvent.type(screen.getByTestId("model"), "gpt-7");
     const opts = screen.getAllByTestId("model-option");
@@ -43,6 +43,23 @@ describe("ModelSelect 自绘模型下拉", () => {
     await userEvent.click(opts[0]);
     expect((screen.getByTestId("model") as HTMLInputElement).value).toBe("openai/gpt-7");
     expect(screen.queryByTestId("model-panel")).toBeNull();
+  });
+
+  it("1.0.12：裸模型名按厂商分组，不全归「其他」", async () => {
+    function Bare() {
+      const [value, setValue] = useState("");
+      return (
+        <ModelSelect value={value} testId="bare" onChange={setValue}
+          options={["MiniMax-M1", "gpt-5", "claude-sonnet-4", "deepseek-chat", "qwen3-max", "glm-4.6", "kimi-k2", "doubao-seed-1", "llama-4", "mistral-large", "some-unknown-model"]} />
+      );
+    }
+    render(<Bare />);
+    await userEvent.click(screen.getByTestId("bare-toggle"));
+    const panel = screen.getByTestId("bare-panel").textContent ?? "";
+    for (const g of ["MiniMax", "OpenAI", "Claude", "DeepSeek", "通义千问 Qwen", "GLM 智谱", "Kimi 月之暗面", "豆包 Doubao", "Llama", "Mistral", "其他"]) {
+      expect(panel).toContain(g);
+    }
+    expect(panel.indexOf("其他")).toBeGreaterThan(panel.indexOf("MiniMax")); // 其他在最后
   });
 
   it("无匹配时提示可手动输入，手动值保留", async () => {

@@ -14,6 +14,45 @@ interface ModelSelectProps {
 
 const RENDER_CAP = 200;
 
+/** 1.0.12：按厂商真分组——先看「/」前前缀，再看模型名关键词；识别不了才进「其他」。
+ *  中转站模型多为裸名（MiniMax-M1/gpt-5/claude-…），旧逻辑只认「/」导致 98 个全归其他。 */
+const VENDOR_RULES: Array<{ label: string; test: RegExp }> = [
+  { label: "OpenAI", test: /(^|[/_-])(gpt|o1|o3|o4|chatgpt|openai|codex|text-embedding|dall-e|whisper|tts-)/ },
+  { label: "Claude", test: /claude|anthropic/ },
+  { label: "Gemini", test: /gemini|gemma|google/ },
+  { label: "DeepSeek", test: /deepseek/ },
+  { label: "通义千问 Qwen", test: /qwen|qwq|qvq|tongyi/ },
+  { label: "GLM 智谱", test: /(^|[/_-])glm|chatglm|zhipu/ },
+  { label: "MiniMax", test: /minimax|abab/ },
+  { label: "Kimi 月之暗面", test: /kimi|moonshot/ },
+  { label: "豆包 Doubao", test: /doubao|seed-|bytedance|volcengine|ark-/ },
+  { label: "Llama", test: /llama|meta-llama/ },
+  { label: "Mistral", test: /mistral|mixtral|codestral|ministral/ },
+  { label: "Grok", test: /grok|xai/ },
+  { label: "文心 ERNIE", test: /ernie|wenxin|baidu/ },
+  { label: "混元 Hunyuan", test: /hunyuan|tencent/ },
+  { label: "讯飞星火", test: /spark|iflytek|xinghuo/ },
+  { label: "阶跃 Step", test: /(^|[/_-])step-|stepfun/ },
+  { label: "百川 Baichuan", test: /baichuan/ },
+  { label: "零一 Yi", test: /(^|[/_-])yi-|01-ai/ },
+  { label: "Cohere", test: /command-|cohere|embed-(english|multilingual)/ },
+  { label: "Perplexity", test: /sonar|perplexity|pplx/ },
+];
+const VENDOR_ORDER = new Map(VENDOR_RULES.map((r, i) => [r.label, i]));
+
+export function modelGroupOf(model: string): string {
+  const m = model.toLowerCase();
+  for (const rule of VENDOR_RULES) {
+    if (rule.test.test(m)) return rule.label;
+  }
+  // 带「/」且前缀像厂商名（非纯数字/版本）时用前缀兜底分组
+  if (m.includes("/")) {
+    const prefix = m.slice(0, m.indexOf("/")).trim();
+    if (prefix && !/^\d/.test(prefix)) return prefix;
+  }
+  return "其他";
+}
+
 export function ModelSelect({ value, options, onChange, testId, placeholder }: ModelSelectProps) {
   const [open, setOpen] = useState(false);
   // filter=null 表示刚打开下拉、显示全部；打字后按输入过滤
@@ -32,12 +71,16 @@ export function ModelSelect({ value, options, onChange, testId, placeholder }: M
   const groups = useMemo(() => {
     const map = new Map<string, Array<{ model: string; idx: number }>>();
     filtered.slice(0, RENDER_CAP).forEach((m, idx) => {
-      const key = m.includes("/") ? m.slice(0, m.indexOf("/")) : "其他";
+      const key = modelGroupOf(m);
       const arr = map.get(key) ?? [];
       arr.push({ model: m, idx });
       map.set(key, arr);
     });
-    return Array.from(map.entries());
+    // 已知厂商按规则序、未知前缀居中、「其他」永远最后
+    return Array.from(map.entries()).sort(([a], [b]) => {
+      const rank = (k: string) => (k === "其他" ? 999 : VENDOR_ORDER.get(k) ?? 500);
+      return rank(a) - rank(b) || a.localeCompare(b);
+    });
   }, [filtered]);
   const visibleCount = Math.min(filtered.length, RENDER_CAP);
 

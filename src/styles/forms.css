@@ -1672,3 +1672,12 @@ input[type="range"].field__input {
 [data-testid="p11-detail"] .form-actions { flex-wrap: wrap; }
 /* 关于页版本两行行高 */
 .about-hero__version { line-height: 1.6; }
+
+/* 1.0.12 新建抽屉密度：四行收紧一屏舒适（原行高过大），图标块/字号统一 */
+.sheet .plus-sheet-actions > button {
+  min-height: 52px; padding: 6px 0 6px 46px; gap: 0;
+  font-size: var(--fs-body); line-height: 1.35;
+}
+.sheet .plus-sheet-actions > button::before { width: 32px; height: 32px; border-radius: 9px; }
+.sheet .plus-sheet-actions > button > .icon { left: 7px; width: 18px; height: 18px; }
+.sheet .plus-sheet-actions .menu-item__hint { font-size: var(--fs-cap); line-height: 1.4; margin-top: 0; }

@@ -64,6 +64,10 @@ export function useKeyboardWatcher(): void {
     const update = () => {
       if (disposed || typeof window === "undefined") return;
       const vv = window.visualViewport;
+      // 1.0.12：壳高跟随 visualViewport 实测高度，顶栏恒在可视区顶部；
+      // WebView 聚焦平移（offsetTop/scrollY）立即归零，内容不进状态栏区
+      if (vv) root.style.setProperty("--app-height", `${Math.round(vv.height)}px`);
+      if (window.scrollY !== 0 || (vv && vv.offsetTop !== 0)) window.scrollTo(0, 0);
       const viewportKb = vv ? Math.max(0, window.innerHeight - vv.height - vv.offsetTop) : 0;
       const keyboard = Math.max(viewportKb, nativeIme);
       root.style.setProperty("--keyboard-inset", `${Math.round(keyboard)}px`);

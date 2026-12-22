@@ -15,6 +15,9 @@ html,
 body,
 #root {
   height: 100%;
+  /* 1.0.12：文档层不滚动——键盘弹起时 WebView 聚焦平移不得把顶栏顶进状态栏；
+     滚动只发生在各页内部容器（page-scroll/chat-scroll/sheet） */
+  overflow: hidden;
 }
 
 html {
@@ -55,6 +58,11 @@ button {
   font: inherit;
   color: inherit;
   cursor: pointer;
+  /* 1.0.12：清 UA 默认边框/底色——无边框类按钮（如插件入口 list-row）真机出现粗黑框的根因 */
+  border: none;
+  background: transparent;
+  -webkit-appearance: none;
+  appearance: none;
   /* 清 UA padding：防 picker 类按钮图片内缩露容器底色（各按钮类自带 padding） */
   padding: 0;
 }
@@ -71,7 +79,9 @@ img {
   display: flex;
   flex-direction: column;
   height: 100%;
-  height: 100dvh;
+  /* 1.0.12：高度单一事实来源 --app-height（visualViewport 实测，键盘动画中同步），
+     不再 100dvh 与 adjustResize 双重收缩造成重影/顶栏消失 */
+  height: var(--app-height, 100dvh);
   width: 100%;
   max-width: min(560px, 100vw);
   margin-inline: auto;
@@ -682,3 +692,7 @@ body .segmented__item { overflow-wrap: anywhere; }
 @media (prefers-reduced-motion: reduce) {
   .sheet, .sheet-mask { animation: none; }
 }
+
+/* 1.0.12：触摸 focus 不留描边（粗黑框同类根治）；键盘导航保留克制焦点环 */
+:focus:not(:focus-visible) { outline: none; }
+button:focus:not(:focus-visible) { outline: none; box-shadow: none; }

@@ -268,6 +268,22 @@ function writePatSuffix(friendId: string, suffix: string): void {
 // ---------------------------------------------------------------------------
 
 /** 审计④（M3）：判断第 i 条是否其回复组（replyGroupId）的组末行——「服务商未返回用量」只在组末显示一次。 */
+/** 1.0.12：消息永远时间正序（后端 DESC 分页返回，前端再按 createdAt/rowId 升序兜底，
+ *  新回复恒在底部；同毫秒用 rowId 定序，乐观行 rowId=0 靠 createdAt 排）。 */
+function sortRowsAsc<T extends { createdAt: number; rowId: number }>(rows: T[]): T[] {
+  return [...rows].sort((a, b) => a.createdAt - b.createdAt || a.rowId - b.rowId);
+}
+
+/** 分条回复头像只在组首显示一次（组内后续行用等宽占位保持气泡对齐）。 */
+function isGroupFirst(arr: Bubble[], i: number): boolean {
+  const g = arr[i].row.replyGroupId;
+  if (!g) return true;
+  for (let j = 0; j < i; j++) {
+    if (arr[j].row.replyGroupId === g) return false;
+  }
+  return true;
+}
+
 function isGroupLast(arr: Bubble[], i: number): boolean {
   const g = arr[i].row.replyGroupId;
   if (!g) return true;
@@ -290,6 +306,7 @@ interface MessageBubbleProps {
   friendName: string;
   showThinking: boolean;
   isGroupLast: boolean;
+  isGroupFirst: boolean;
   timeShown: boolean;
   quoteView: QuoteView | null;
   onLongPress: (row: ChatMessageRow) => void;
@@ -311,6 +328,7 @@ const MessageBubble = memo(function MessageBubble({
   friendName,
   showThinking,
   isGroupLast,
+  isGroupFirst,
   timeShown,
   quoteView,
   onLongPress,
@@ -416,6 +434,7 @@ const MessageBubble = memo(function MessageBubble({
         onLongPress(row);
       }}
     >
+      {isGroupFirst ? (
       <button
         type="button"
         className="msg-avatar-btn"
@@ -430,6 +449,9 @@ const MessageBubble = memo(function MessageBubble({
           <MsgAvatarPlaceholder name={friendName} mine={mine} />
         )}
       </button>
+      ) : (
+        <span className="msg-avatar-spacer" aria-hidden="true" />
+      )}
       <div className="msg-bubble-wrap">
         {row.contentType === "emoji" ? quoteEl : null}
         {bubble.thinking && showThinking ? (
@@ -549,9 +571,7 @@ const MessageBubble = memo(function MessageBubble({
               ) : null}
             </>
           ) : null}
-          {!mine && isGroupLast && showUsage && row.usageTotal == null && row.usageSource == null && row.status === "done" ? (
-            <span className="msg-usage-missing">服务商未返回用量</span>
-          ) : null}
+          {/* 1.0.12：无用量不显示文案（每轮噪声）；详情抽屉里仍说明来源 */}
           {/* M5 修复轮 P1-14：真实解析的缓存命中量展示（服务商未返回则不显示，不估算） */}
           {!mine && isGroupLast && showUsage && row.status === "done" && row.usageTotal != null ? (
             <button type="button" className="msg-usage" data-testid={`msg-usage-${row.id}`}
@@ -583,6 +603,7 @@ const MessageBubble = memo(function MessageBubble({
   a.friendName === b.friendName &&
   a.showThinking === b.showThinking &&
   a.isGroupLast === b.isGroupLast &&
+  a.isGroupFirst === b.isGroupFirst &&
   a.timeShown === b.timeShown &&
   a.showUsage === b.showUsage &&
   a.memoKey === b.memoKey &&
@@ -995,7 +1016,7 @@ export function ChatPage({
     }
     const rows = await chatApi.messages(friendId, 100);
     if (seq !== loadSeqRef.current) return;
-    setBubbles(rows.map(toBubble));
+    setBubbles(sortRowsAsc(rows).map(toBubble));
     setHasMore(rows.length >= 100);
     setBusy(view.generating);
     // 草稿恢复（审计⑧：切页/杀进程后回来仍保留；发送成功后端清空）。
@@ -1501,13 +1522,13 @@ export function ChatPage({
         return [];
       }
       setHasMore(rows.length >= 50);
-      setBubbles((prev) => [...rows.map(toBubble), ...prev]);
+      setBubbles((prev) => [...sortRowsAsc(rows).map(toBubble), ...prev]);
       // 定版：手动加载保持阅读位置不跳动
       requestAnimationFrame(() => {
         const el = scrollRef.current;
         if (el) el.scrollTop = prevTop + (el.scrollHeight - prevHeight);
       });
-      return rows;
+      return sortRowsAsc(rows);
     } catch {
       showToast("加载更早消息失败，请重试");
       return [];
@@ -1867,6 +1888,7 @@ export function ChatPage({
                 onTombstoneClick={() => showToast("原消息已删除")}
                 showThinking={showThinkingOn}
                 isGroupLast={isGroupLast(bubbles, i)}
+                isGroupFirst={isGroupFirst(bubbles, i)}
                 timeShown={showTime}
                 quoteView={quoteView}
                 onLongPress={(row) => setMenuFor(row)}
@@ -1888,8 +1910,17 @@ export function ChatPage({
           );
         })}
         {streamReasoning ? (
-          <div className="msg-thinking msg-thinking--streaming" aria-live="polite" role="status">
-            <p className="msg-thinking__body">思考中…{streamReasoning.slice(-80)}</p>
+          <div className="msg-row msg-row--friend" aria-live="polite" role="status">
+            {init.avatar ? (
+              <img src={init.avatar} alt="" className="msg-avatar" onError={hideBrokenImg} />
+            ) : (
+              <MsgAvatarPlaceholder name={friendDisplay} />
+            )}
+            <div className="msg-bubble-wrap">
+              <div className="msg-thinking msg-thinking--streaming">
+                <p className="msg-thinking__body">思考中…{streamReasoning.slice(-80)}</p>
+              </div>
+            </div>
           </div>
         ) : null}
         {streamBubbles.length > 0 ? (

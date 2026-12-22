@@ -145,7 +145,7 @@ function PlusSheet({ testPrefix, onClose }: { testPrefix: string; onClose: () =>
   const go = (fn: () => void) => () => { onClose(); fn(); };
   return (
     <Sheet onClose={onClose} testId={`${testPrefix}-plus-sheet`} title={<>新建</>}>
-      <div className="leave-actions">
+      <div className="leave-actions plus-sheet-actions">
         <button type="button" className="ghost-button" data-testid={`${testPrefix}-plus-new-friend`}
           onClick={go(() => { navHint.friendPageTab = "blank"; navigate("/friend-new"); })}>
           <Icon name="user" size={19} />
@@ -154,7 +154,7 @@ function PlusSheet({ testPrefix, onClose }: { testPrefix: string; onClose: () =>
         </button>
         <button type="button" className="ghost-button" data-testid={`${testPrefix}-plus-template`}
           onClick={go(() => { navHint.friendPageTab = "template"; navigate("/friend-new"); })}>
-          <Icon name="square" size={19} />
+          <Icon name="copy" size={19} />
           从模板开始
           <small className="menu-item__hint">书店店主、夜班电台主持等</small>
         </button>
@@ -1596,6 +1596,8 @@ function MomentsTab() {
   // 动态封面背景（可换、本地持久化）：settings 表 moments.cover 为准，
   // localStorage 镜像兜底（无后端预览环境）；空 = 默认蓝灰渐变。
   const [cover, setCover] = useState<string | null>(null);
+  // 1.0.12：换封面/默认默认不常驻，点封面才进编辑态（再点收起）
+  const [coverEditing, setCoverEditing] = useState(false);
   const [coverCropFile, setCoverCropFile] = useState<File | null>(null);
   const [loadMoreBusy, setLoadMoreBusy] = useState(false);
   const coverInputRef = useRef<HTMLInputElement>(null);
@@ -1702,7 +1704,18 @@ function MomentsTab() {
           }
         />
         {/* 定版 Demo 封面：210 渐变 + 右下名字/64 头像压边，随流滚动 */}
-        <div className="moments-cover" data-testid="moments-cover">
+        <div
+          className={`moments-cover${coverEditing ? " moments-cover--editing" : ""}`}
+          data-testid="moments-cover"
+          role="button"
+          tabIndex={0}
+          aria-label={coverEditing ? "收起封面编辑" : "点按编辑动态封面"}
+          aria-expanded={coverEditing}
+          onClick={() => setCoverEditing((v) => !v)}
+          onKeyDown={(e) => {
+            if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setCoverEditing((v) => !v); }
+          }}
+        >
           {/* 封面用 img 绝对铺满而非 background-image：真机出现过 background
               纵向平铺重复、顶部一道接缝横带；img + object-fit:cover 完整显示无接缝，
               渐变垫底，破图隐藏露渐变不塌陷 */}
@@ -1711,7 +1724,8 @@ function MomentsTab() {
               <img src={cover} alt="" className="moments-cover__img" onError={hideBrokenImg} />
             ) : null}
           </div>
-          <div className="moments-cover__actions">
+          {coverEditing ? (
+          <div className="moments-cover__actions" onClick={(e) => e.stopPropagation()}>
             <button
               type="button"
               className="moments-cover__action"
@@ -1735,6 +1749,7 @@ function MomentsTab() {
               </button>
             ) : null}
           </div>
+          ) : null}
           <input
             ref={coverInputRef}
             type="file"

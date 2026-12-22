@@ -1585,3 +1585,27 @@
 .chat-page .chiprow button[aria-pressed="true"] {
   background: var(--accent); color: var(--accent-ink); font-weight: 600;
 }
+
+/* ===== 1.0.12 真机截图修复 ===== */
+/* 思考折叠行与正文同组：无独立气泡底/胶囊，小字灰行贴气泡上方；展开单层浅灰区 */
+.chat-page .msg-thinking { align-self: flex-start; max-width: 100%; }
+.chat-page .msg-thinking__toggle {
+  background: transparent; border: none; border-radius: 0;
+  padding: 2px 4px; min-height: 24px; font-size: var(--fs-cap); color: var(--ink-3);
+}
+.chat-page .msg-thinking__body {
+  margin: 2px 0 4px 4px; max-width: 100%;
+  background: rgba(127, 140, 155, 0.10); border: none; border-radius: var(--r-sm);
+  padding: 8px 10px; font-size: var(--fs-sub);
+}
+.chat-page .msg-thinking--streaming .msg-thinking__body { margin: 0; }
+/* 分条组内后续行头像占位（与 36 头像等宽，气泡左缘对齐） */
+.chat-page .msg-avatar-spacer { width: 36px; flex-shrink: 0; }
+/* 上下文条降噪：2px 细轨、10px 淡字、不占一行高度感（功能保留，点按进详情） */
+.chat-page .chat-ctxbar { padding: 4px var(--page-x) 0; }
+.chat-page .chat-ctxbar__track { height: 2px; background: var(--line); opacity: 0.7; }
+.chat-page .chat-ctxbar__fill { opacity: 0.55; }
+.chat-page .chat-ctxbar__cap {
+  margin-top: 2px; font-size: calc(10px * var(--font-scale, 1));
+  color: var(--ink-3); opacity: 0.75; line-height: 1.3;
+}
