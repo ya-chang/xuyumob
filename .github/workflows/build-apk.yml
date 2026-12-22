@@ -17,11 +17,17 @@ jobs:
         with: { targets: aarch64-linux-android }
       - uses: Swatinem/rust-cache@v2
         with: { workspaces: src-tauri }
-      - name: CI signing
+      - name: Release signing from Secrets
+        env:
+          KEYSTORE_B64: ${{ secrets.XUYU_KEYSTORE_B64 }}
+          STORE_PASSWORD: ${{ secrets.XUYU_STORE_PASSWORD }}
+          KEY_ALIAS: ${{ secrets.XUYU_KEY_ALIAS }}
+          KEY_PASSWORD: ${{ secrets.XUYU_KEY_PASSWORD }}
         run: |
-          keytool -genkeypair -keystore $RUNNER_TEMP/ci.keystore -alias ci -keyalg RSA -keysize 2048 -validity 3650 -storepass ci123456 -keypass ci123456 -dname "CN=Xuyu CI"
-          printf 'storeFile=%s\nstorePassword=ci123456\nkeyAlias=ci\nkeyPassword=ci123456\n' "$RUNNER_TEMP/ci.keystore" > $RUNNER_TEMP/keystore.properties
+          if [ -z "$KEYSTORE_B64" ]; then echo "::error::missing secret"; exit 1; fi
+          echo "$KEYSTORE_B64" | base64 -d > $RUNNER_TEMP/release.keystore
+          printf 'storeFile=%s\nstorePassword=%s\nkeyAlias=%s\nkeyPassword=%s\n' "$RUNNER_TEMP/release.keystore" "$STORE_PASSWORD" "$KEY_ALIAS" "$KEY_PASSWORD" > $RUNNER_TEMP/keystore.properties
           echo "XUYU_KEYSTORE_PROPERTIES=$RUNNER_TEMP/keystore.properties" >> $GITHUB_ENV
       - run: bash scripts/ci-build.sh
       - uses: actions/upload-artifact@v4
-        with: { name: xuyu-arm64-apk, path: dist/xuyu-arm64.apk }
+        with: { name: xuyu-arm64.apk, path: dist/xuyu-arm64.apk, archive: false }
