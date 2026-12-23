@@ -24,11 +24,11 @@ import { displayName } from "../lib/display";
 import { FILE_LIMITS, fileTooLarge } from "../lib/file-limit";
 import type { FriendListItem } from "../lib/api";
 
-/** 官方市场 registry 三源降级（强制 https）：官网主源 → CDN 备源 → GitHub Release 备源。 */
+/** 官方市场 registry 三源降级（强制 https）：官网主源 → CDN 备源 → GitHub 仓库根备源。 */
 const REGISTRY_SOURCES = [
   "https://xuyu.lxi.be/plugins/registry.json",
   "https://cdn.xuyu.lxi.be/plugins/registry.json",
-  "https://github.com/ya-chang/xuyumob/releases/latest/download/plugins-registry.json",
+  "https://raw.githubusercontent.com/ya-chang/xuyumob/main/plugins-registry.json",
 ];
 const CACHE_KEY = "xuyu.plugins.registryCache";
 const PACK_KEY = "xuyu.theme.packId";
@@ -225,8 +225,8 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
       setMarketSource(res.source_url);
       setMarketAt(Date.now());
       localStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), sourceUrl: res.source_url, items: list }));
-    } catch (e) {
-      // 市场失败：显示缓存 + 重试，不白屏（L5A）
+    } catch {
+      // 市场失败：显示缓存 + 重试，不白屏（L5A）；错误原文含 URL，不直出给用户
       try {
         const cache = JSON.parse(localStorage.getItem(CACHE_KEY) ?? "null") as {
           at: number;
@@ -237,12 +237,12 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
           setMarket(cache.items);
           setMarketSource(cache.sourceUrl + "（缓存）");
           setMarketAt(cache.at);
-          setMarketError(`市场连接失败：${String(e)}。已显示上次缓存列表，可点重试。`);
+          setMarketError("市场连接失败，已显示上次缓存列表，可点重试。");
         } else {
-          setMarketError(`市场连接失败：${String(e)}。可点重试，或使用「本地导入」安装 .xuyu-plugin。`);
+          setMarketError("市场连接失败，可点重试，或使用「本地导入」安装 .xuyu-plugin。");
         }
       } catch {
-        setMarketError(`市场连接失败：${String(e)}`);
+        setMarketError("市场连接失败，可点重试。");
       }
     } finally {
       setMarketBusy(false);

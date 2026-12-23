@@ -24,6 +24,15 @@ const socialApiMock = vi.hoisted(() => ({
   meProfileGet: vi.fn().mockResolvedValue(null),
 }));
 
+const apiMock = vi.hoisted(() => ({
+  friendGet: vi.fn().mockResolvedValue({
+    full: { name: "小雨", avatarPath: null, schedule: { start: "23:00", end: "07:00", enabled: true, restReply: "normal", patSuffix: "" } },
+  }),
+  friendSave: vi.fn().mockResolvedValue({}),
+  settingSet: vi.fn().mockResolvedValue(undefined),
+  settingGet: vi.fn().mockResolvedValue(null),
+}));
+
 const pluginApiMock = vi.hoisted(() => ({
   list: vi.fn().mockResolvedValue([]),
   promptEntries: vi.fn().mockResolvedValue([]),
@@ -69,14 +78,7 @@ vi.mock("../lib/api", () => ({
     memoryAnchorClear: vi.fn().mockResolvedValue(0),
     sendAttachment: vi.fn().mockResolvedValue({ id: "x1" }),
   },
-  api: {
-    friendGet: vi.fn().mockResolvedValue({
-      full: { name: "小雨", avatarPath: null, schedule: { start: "23:00", end: "07:00", enabled: true, restReply: "normal", patSuffix: "" } },
-    }),
-    friendSave: vi.fn().mockResolvedValue({}),
-    settingSet: vi.fn().mockResolvedValue(undefined),
-    settingGet: vi.fn().mockResolvedValue(null),
-  },
+  api: apiMock,
 }));
 
 vi.mock("../lib/router", () => ({
@@ -358,14 +360,36 @@ describe("定版：顶栏状态点 / 头像直达 / 引用 / 作息开关 / 插�
     expect(navigate).toHaveBeenCalledWith("/friend/f1");
   });
 
-  it("头像单击直达详情，无拍一拍（1.0.16 简洁）", async () => {
+  it("头像双击拍一拍（后缀生效不跳转），单击等 280ms 进详情（1.0.19 恢复）", async () => {
+    chatApiMock.init.mockResolvedValue(baseInit({ patSuffix: "的脑袋" }));
     chatApiMock.messages.mockResolvedValue([row({ id: "a1", content: "在吗" })]);
     render(<ChatPage parentTab="messages" friendId="f1" />);
     const avatar = await screen.findByTestId("msg-avatar-a1");
-    expect(avatar.getAttribute("aria-label")).not.toContain("拍一拍");
-    fireEvent.click(avatar); // 无 280ms 双击守卫，立即跳转
-    expect(navigate).toHaveBeenCalledWith("/friend/f1");
-    expect(screen.queryByText(/你拍了拍/)).toBeNull();
+    expect(avatar.getAttribute("aria-label")).toContain("双击拍一拍");
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(avatar);
+      fireEvent.click(avatar); // 280ms 内第二下 → 拍一拍，不跳转
+      expect(screen.getByTestId("msg-pat").textContent).toBe("你拍了拍小雨的脑袋");
+      act(() => { vi.advanceTimersByTime(400); });
+      expect(navigate).not.toHaveBeenCalledWith("/friend/f1");
+      fireEvent.click(avatar); // 单击：280ms 内不跳转，超时才进详情
+      act(() => { vi.advanceTimersByTime(279); });
+      expect(navigate).not.toHaveBeenCalledWith("/friend/f1");
+      act(() => { vi.advanceTimersByTime(1); });
+      expect(navigate).toHaveBeenCalledWith("/friend/f1");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("拍一拍空后缀只显示名字（不拼默认词）", async () => {
+    chatApiMock.messages.mockResolvedValue([row({ id: "a1", content: "在吗" })]);
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    const avatar = await screen.findByTestId("msg-avatar-a1");
+    fireEvent.click(avatar);
+    fireEvent.click(avatar);
+    expect(screen.getByTestId("msg-pat").textContent).toBe("你拍了拍小雨");
   });
 
   it("长按 450ms 开菜单并清选区，空消息预览兜底（1.0.16 长按修复）", async () => {
@@ -471,7 +495,7 @@ describe("定版：顶栏状态点 / 头像直达 / 引用 / 作息开关 / 插�
     fireEvent.click(screen.getByTestId("chat-more"));
     await screen.findByTestId("chat-schedule-toggle");
     expect(container.querySelector('[data-plugin-slot="chat.settings"]')).toBeTruthy();
-    // 1.0.16：拍一拍后缀入口已删；提示词包在高级区默认折叠
+    // 聊天设置内无拍一拍后缀入口（后缀在朋友详情/编辑资料设置）；提示词包在高级区默认折叠
     expect(screen.queryByTestId("chat-pat-suffix")).toBeNull();
     expect(screen.queryByTestId("chat-setting-packs")).toBeNull();
     fireEvent.click(screen.getByTestId("chat-settings-advanced-toggle"));
@@ -621,13 +645,28 @@ describe("定版收口：上限/阈值/面板/抽屉/语音/自己头像", () =>
     await waitFor(() => expect(socialApiMock.conversationClear).toHaveBeenCalledWith("f1"), { timeout: 3000 });
   });
 
-  it("自己头像单击进我的，无拍一拍自己", async () => {
+  it("自己头像双击拍自己（me.pat_suffix 生效），单击等 280ms 进我的", async () => {
+    apiMock.settingGet.mockImplementation(async (key: string) => (key === "me.pat_suffix" ? "的肩膀" : null));
     chatApiMock.messages.mockResolvedValue([row({ id: "u1", role: "user", content: "在吗" })]);
     render(<ChatPage parentTab="messages" friendId="f1" />);
     const avatar = await screen.findByTestId("msg-avatar-u1");
-    fireEvent.click(avatar);
-    expect(navigate).toHaveBeenCalledWith("/me");
-    expect(screen.queryByText(/你拍了拍/)).toBeNull();
+    await waitFor(() => expect(apiMock.settingGet).toHaveBeenCalledWith("me.pat_suffix"));
+    await act(async () => {}); // 等 me.pat_suffix 落 state 再双击
+    expect(avatar.getAttribute("aria-label")).toContain("双击拍一拍自己");
+    vi.useFakeTimers();
+    try {
+      fireEvent.click(avatar);
+      fireEvent.click(avatar);
+      expect(screen.getByTestId("msg-pat").textContent).toBe("你拍了拍自己的肩膀");
+      act(() => { vi.advanceTimersByTime(400); });
+      expect(navigate).not.toHaveBeenCalledWith("/me");
+      fireEvent.click(avatar);
+      act(() => { vi.advanceTimersByTime(280); });
+      expect(navigate).toHaveBeenCalledWith("/me");
+    } finally {
+      vi.useRealTimers();
+      apiMock.settingGet.mockResolvedValue(null);
+    }
   });
 
   it("空态有下一步指引", async () => {

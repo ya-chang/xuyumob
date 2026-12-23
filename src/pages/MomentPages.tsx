@@ -11,6 +11,7 @@ import { compressImage } from "../lib/image";
 import { forceLeave, goBack, navigate, setLeaveGuard, useNav, type LeaveIntent } from "../lib/router";
 import { Avatar, LongPressable } from "../components/Avatar";
 import { MomentPreview } from "../components/MomentPreview";
+import { PageSkeleton } from "../components/PageSkeleton";
 
 export { MomentPreview } from "../components/MomentPreview";
 import { hideBrokenImg } from "../lib/img-fallback";
@@ -833,7 +834,7 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
             </button>
           </div>
         ) : (
-          <div className="state-card skeleton" role="status">加载中…</div>
+          <PageSkeleton variant="moment-detail" testId="moment-detail-loading" />
         )}
       </div>
 

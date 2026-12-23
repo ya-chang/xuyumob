@@ -1,6 +1,7 @@
 import { HoldConfirmButton } from "../components/HoldConfirm";
 import { Sheet } from "../components/Sheet";
 import { SegmentedThumb } from "../components/SegmentedThumb";
+import { PageSkeleton } from "../components/PageSkeleton";
 import { useToast } from "../hooks/useToast";
 // P06 朋友详情完整版（M2-B：封面头 / 关系数据 / 专属模型 / ···菜单）。
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -514,10 +515,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
           </button>
         </header>
         {state === "loading" ? (
-          <div className="skeleton-list" data-testid="p06-loading">
-            <div className="skeleton-row" />
-            <div className="skeleton-row" />
-          </div>
+          <PageSkeleton variant="friend-detail" testId="p06-loading" />
         ) : null}
 
         {state === "error" ? (

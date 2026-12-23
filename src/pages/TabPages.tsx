@@ -25,6 +25,7 @@ import { SETTING_KEYS } from "../lib/api";
 import { hideBrokenImg } from "../lib/img-fallback";
 import { Avatar, LongPressable } from "../components/Avatar";
 import { MomentPreview } from "../components/MomentPreview";
+import { PageSkeleton, type PageSkeletonVariant } from "../components/PageSkeleton";
 import {
   MomentCard,
   MomentCommentBar,
@@ -70,23 +71,10 @@ const tabDataCache: {
   me: { profile: MeProfile | null; stats: GlobalStats | null } | null;
 } = { messages: null, contacts: null, moments: null, me: null };
 
-function TabSkeleton({ tab, rows = 6 }: { tab: string; rows?: number }) {
-  return (
-    <div className="page-skeleton tab-skeleton skeleton" data-testid={`tab-skeleton-${tab}`}
-      role="status" aria-label="加载中" aria-busy="true">
-      <div className="page-skeleton__card" aria-hidden="true">
-        {Array.from({ length: rows }, (_, i) => (
-          <div key={i} className="page-skeleton__row">
-            <span className="page-skeleton__avatar" />
-            <span className="page-skeleton__lines">
-              <span className="page-skeleton__line" />
-              <span className="page-skeleton__line page-skeleton__line--wide" />
-            </span>
-          </div>
-        ))}
-      </div>
-    </div>
-  );
+function TabSkeleton({ tab }: { tab: PageSkeletonVariant }) {
+  // 同构骨架：消息=会话行、通讯录=分组朋友行、动态=条目卡、我的=资料+Token 卡；
+  // 缓存先渲染时不挂骨架，首次加载靠 CSS 150ms 延迟防短闪。
+  return <PageSkeleton variant={tab} testId={`tab-skeleton-${tab}`} className="tab-skeleton" />;
 }
 
 // 摘要类型文案（M3 审计⑨）：图片/语音/表情/红包/转账按 kind 占位显示，
@@ -1449,7 +1437,7 @@ function MomentsTab() {
           />
         </div>
         {!loaded && moments.length === 0 ? (
-          <TabSkeleton tab="moments" rows={4} />
+          <TabSkeleton tab="moments" />
         ) : loaded && loadError && moments.length === 0 ? (
           <div className="state-card" data-testid="moments-load-error">
             <p className="state-card__title">动态没加载出来</p>
@@ -1701,7 +1689,7 @@ function MeTab() {
             <div className="page-scroll" data-testid="scroll-me" data-scroll-key="me">
         <PageHeader title="我的" testId="header-me" right={<PluginSlot id="topbar.slot" />} />
         {!profile && !stats && !statsError ? (
-          <TabSkeleton tab="me" rows={3} />
+          <TabSkeleton tab="me" />
         ) : (
         <>
         <div

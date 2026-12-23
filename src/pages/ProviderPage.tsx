@@ -1,6 +1,7 @@
 import { HoldConfirmButton } from "../components/HoldConfirm";
 import { Sheet } from "../components/Sheet";
 import { SegmentedThumb } from "../components/SegmentedThumb";
+import { PageSkeleton } from "../components/PageSkeleton";
 import { useToast } from "../hooks/useToast";
 // P12 模型服务页（S2 2L：N1A N2A N3A N4A N5B N6A N7A）。
 // 打开页面零请求零 Token：只读本地 DB（服务商/设置），测试连接是用户主动动作。
@@ -466,11 +467,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
         ) : null}
 
         {state === "loading" ? (
-          <div className="skeleton-list" data-testid="p12-loading" aria-label="加载中">
-            {[0, 1, 2].map((i) => (
-              <div className="skeleton-row" key={`skeleton-${i}`} />
-            ))}
-          </div>
+          <PageSkeleton variant="provider" testId="p12-loading" />
         ) : null}
 
         {state === "error" ? (

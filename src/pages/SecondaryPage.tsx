@@ -1,6 +1,7 @@
 import { Suspense, lazy, useEffect, useState, type ReactElement } from "react";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
+import { PageSkeleton, skeletonVariantForPage } from "../components/PageSkeleton";
 import { goBack, type Route } from "../lib/router";
 
 // 二级页全部 React.lazy 代码分割——首屏只打 Tab 主页与壳；
@@ -70,40 +71,10 @@ interface SecondaryPageProps {
   route: SecondaryRoute;
 }
 
-/** 同构骨架：与目标页同骨架（顶栏真实渲染 + 正文灰块），纯白底发丝线，
- * 不出现「加载中」纯文字；灰块微光动画见 shell.css .page-skeleton。 */
+/** 同构骨架：按 pageId 对应目标页真实布局（PageSkeleton variant），
+ * 顶栏真实渲染、正文原位占位，不出现「加载中」纯文字。 */
 function SkeletonBody({ pageId }: { pageId: string }): ReactElement {
-  if (pageId === "P05") {
-    // 聊天页：左右气泡行 + 底部输入胶囊
-    return (
-      <div className="page-skeleton page-skeleton--chat" aria-hidden="true">
-        <div className="page-skeleton__msgs">
-          <span className="page-skeleton__bubble page-skeleton__bubble--other" />
-          <span className="page-skeleton__bubble page-skeleton__bubble--self" />
-          <span className="page-skeleton__bubble page-skeleton__bubble--other page-skeleton__bubble--short" />
-        </div>
-        <span className="page-skeleton__composer" />
-      </div>
-    );
-  }
-  // 列表/设置类二级页：分组卡 + 行（头像圆 + 双行灰条）
-  return (
-    <div className="page-skeleton" aria-hidden="true">
-      {[3, 2, 2].map((rows, g) => (
-        <div className="page-skeleton__card" key={g}>
-          {Array.from({ length: rows }, (_, i) => (
-            <div className="page-skeleton__row" key={i}>
-              <span className="page-skeleton__avatar" />
-              <span className="page-skeleton__lines">
-                <span className="page-skeleton__line page-skeleton__line--wide" />
-                <span className="page-skeleton__line" />
-              </span>
-            </div>
-          ))}
-        </div>
-      ))}
-    </div>
-  );
+  return <PageSkeleton variant={skeletonVariantForPage(pageId)} />;
 }
 
 /** 懒加载回退：真实页头 + 延迟骨架，返回路径与标题口径与真实页一致。

@@ -8,6 +8,7 @@ import { api, socialApi, type MeProfile } from "../lib/api";
 import { ImageCropper } from "../components/ImageCropper";
 import { forceLeave, goBack, setLeaveGuard, type LeaveIntent } from "../lib/router";
 import { Avatar } from "../components/Avatar";
+import { PageSkeleton } from "../components/PageSkeleton";
 
 /**
  * P04 编辑资料（J5A：独立二级页，昵称/头像/签名，本地保存零 Token）。
@@ -125,10 +126,7 @@ export function MeEditPage(): ReactElement {
             </button>
           </div>
         ) : !loaded ? (
-          <div className="skeleton-list" data-testid="me-edit-loading" aria-label="加载中">
-            <div className="skeleton-row" />
-            <div className="skeleton-row" />
-          </div>
+          <PageSkeleton variant="me-edit" testId="me-edit-loading" />
         ) : (
           <>
             <label className="me-avatar-edit">

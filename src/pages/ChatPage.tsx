@@ -1,6 +1,7 @@
 import { HoldConfirmButton } from "../components/HoldConfirm";
 import { Sheet } from "../components/Sheet";
 import { SelectSheet } from "../components/SelectSheet";
+import { PageSkeleton } from "../components/PageSkeleton";
 import { useToast } from "../hooks/useToast";
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { ReactElement } from "react";
@@ -301,7 +302,8 @@ interface MessageBubbleProps {
   quoteView: QuoteView | null;
   onLongPress: (row: ChatMessageRow) => void;
   onRetry: (row: ChatMessageRow) => void;
-  onAvatarDetail: () => void;
+  /** 头像点按：父级 280ms 双击守卫分流（双击拍一拍 / 单击超时进详情） */
+  onAvatarTap: () => void;
   onQuoteClick: (bubble: Bubble) => void;
   onTombstoneClick: () => void;
   onUsageClick: (row: ChatMessageRow) => void;
@@ -323,7 +325,7 @@ const MessageBubble = memo(function MessageBubble({
   quoteView,
   onLongPress,
   onRetry,
-  onAvatarDetail,
+  onAvatarTap,
   onQuoteClick,
   onTombstoneClick,
   onUsageClick,
@@ -350,7 +352,7 @@ const MessageBubble = memo(function MessageBubble({
   const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const pressStart = useRef<{ x: number; y: number } | null>(null);
   const clearPress = () => { if (pressTimer.current) clearTimeout(pressTimer.current); pressTimer.current = null; };
-  // 1.0.16 简洁：拍一拍已删，头像单击直达详情（无 280ms 双击守卫拖慢）
+  // 拍一拍恢复（1.0.19）：双击守卫在父级共享（跨气泡同头像也算双击）
 
   // 引用块内嵌气泡（Demo .bub .quoted）；表情消息无气泡底，引用块置于其上
   const quoteEl = quoteView?.kind === "tombstone" ? (
@@ -410,9 +412,9 @@ const MessageBubble = memo(function MessageBubble({
         type="button"
         className="msg-avatar-btn pressable"
         data-testid={`msg-avatar-${row.id}`}
-        aria-label={mine ? "我的头像：打开我的" : "朋友头像：看详情"}
+        aria-label={mine ? "我的头像：单击打开我的，双击拍一拍自己" : "朋友头像：单击看详情，双击拍一拍"}
         onPointerDown={(e) => e.stopPropagation()}
-        onClick={onAvatarDetail}
+        onClick={onAvatarTap}
       >
         {(mine ? myAvatar : friendAvatar) ? (
           <img src={(mine ? myAvatar : friendAvatar) as string} alt="" className="msg-avatar" onError={hideBrokenImg} />
@@ -639,6 +641,14 @@ export function ChatPage({
     friendIdProp || (nav.route as { friendId?: string }).friendId || "friend-1";
 
   const [init, setInit] = useState<ChatInitView | null>(null);
+  // 拍一拍（1.0.19 恢复）：系统行本地呈现；朋友后缀以后端 chat_init 为准，
+  // 本地镜像先行即时呈现、init 返回精确校准；自己后缀读全局 me.pat_suffix。
+  const [patLines, setPatLines] = useState<Array<{ id: number; text: string }>>([]);
+  const [patSuffix, setPatSuffix] = useState<string>(() => {
+    try { return localStorage.getItem(`xuyu.chat.patSuffix.${friendId}`) ?? ""; } catch { return ""; }
+  });
+  const [selfPatSuffix, setSelfPatSuffix] = useState("");
+  const avatarTapRef = useRef<{ key: string; timer: ReturnType<typeof setTimeout> } | null>(null);
   const [bubbles, setBubbles] = useState<Bubble[]>([]);
   const [hasMore, setHasMore] = useState(false);
   const [streamBubbles, setStreamBubbles] = useState<string[]>([]);
@@ -808,6 +818,9 @@ export function ChatPage({
     }
     setRecOn(false); setRecSecs(0);
     // 切朋友重读即时值（后端校准在 load 的 init 返回后）
+    setPatLines([]); // 拍一拍系统行每角色隔离，切人不串行
+    try { setPatSuffix(localStorage.getItem(`xuyu.chat.patSuffix.${friendId}`) ?? ""); } catch { setPatSuffix(""); }
+    if (avatarTapRef.current) { clearTimeout(avatarTapRef.current.timer); avatarTapRef.current = null; }
     setScheduleOnState(scheduleOnOverride(friendId) ?? true);
     setRestModeState(restReplyOverride(friendId) ?? "normal");
     setSettingsAdvancedOpen(false);
@@ -841,7 +854,7 @@ export function ChatPage({
             end: s.end,
             enabled: patch.enabled ?? s.enabled ?? true,
             restReply: patch.restReply ?? s.restReply ?? "normal",
-            patSuffix: s.patSuffix ?? "", // 1.0.16 拍一拍入口删，字段原样透传零迁移
+            patSuffix: s.patSuffix ?? "", // 拍一拍后缀原样透传（聊天页消费），零迁移
           },
         });
         return true;
@@ -959,6 +972,9 @@ export function ChatPage({
     if (seq !== loadSeqRef.current) return;
     setInit(view);
     setShowThinkingOn(view.showThinking);
+    // 拍一拍后缀以后端为准精确校准（空后缀只显示名字，不拼默认词）
+    setPatSuffix(view.patSuffix ?? "");
+    try { localStorage.setItem(`xuyu.chat.patSuffix.${friendId}`, view.patSuffix ?? ""); } catch { /* 镜像失败不影响 */ }
     // 作息以后端为准；存量 localStorage 显式值与后端不一致时以存量为准并回写
     // 后端迁移（旧版编辑页只写 localStorage），之后双源收敛、镜像同步。
     {
@@ -1014,9 +1030,13 @@ export function ChatPage({
   useEffect(() => {
     let alive = true;
     void socialApi.meProfileGet?.().then((me) => { if (alive) setMyAvatar(me?.avatar ?? null); }).catch(() => undefined);
+    void api.settingGet("me.pat_suffix").then((v) => { if (alive) setSelfPatSuffix(v ?? ""); }).catch(() => undefined);
     void socialApi.relationStats?.(friendId).then((st) => { if (alive) setMemoryCount(st?.memoryCount ?? null); }).catch(() => undefined);
     return () => { alive = false; };
   }, [friendId]);
+  useEffect(() => () => {
+    if (avatarTapRef.current) clearTimeout(avatarTapRef.current.timer);
+  }, []);
   // Esc 关输入面板（抽屉由 Sheet 自带 Esc）；离开页面停语音
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => { if (e.key === "Escape") setPanel("none"); };
@@ -1791,21 +1811,31 @@ export function ChatPage({
   }, [bubbles]);
 
   if (!init) {
+    // 同构骨架：顶栏+气泡+输入胶囊原位占位（与 lazy fallback 同形状，不二次闪变）
     return (
       <div className="page chat-page" data-testid="page-chat">
-        <div className="chat-empty" role="status">
-          {loadError ? (
-            <>
-              <p className="chat-empty__hint">加载失败，聊天记录还在本机</p>
-              <button type="button" className="ghost-button pressable" data-testid="chat-load-retry"
-                onClick={() => { setLoadError(false); void load().catch(() => setLoadError(true)); }}>
-                重新加载
-              </button>
-            </>
-          ) : (
-            <p className="chat-empty__hint">加载中…</p>
+        <header className="chat-topbar">
+          <button type="button" className="icon-button pressable" aria-label="返回" onClick={() => goBack("messages")}>
+            <Icon name="chevron-left" size={22} />
+          </button>
+          {loadError ? <span className="chat-topbar__name">聊天</span> : (
+            <span className="iso-sk__line" style={{ width: 72, height: 14 }} aria-hidden="true" />
           )}
-        </div>
+          <span className="icon-button" aria-hidden="true" />
+        </header>
+        {loadError ? (
+          <div className="chat-empty" role="status">
+            <p className="chat-empty__hint">加载失败，聊天记录还在本机</p>
+            <button type="button" className="ghost-button pressable" data-testid="chat-load-retry"
+              onClick={() => { setLoadError(false); void load().catch(() => setLoadError(true)); }}>
+              重新加载
+            </button>
+          </div>
+        ) : (
+          <div className="chat-skeleton-wrap">
+            <PageSkeleton variant="chat" testId="chat-loading" />
+          </div>
+        )}
       </div>
     );
   }
@@ -1817,6 +1847,32 @@ export function ChatPage({
   });
   // 状态只用点：休息中灰点，其余绿点（关作息恒绿；enabled 读后端校准值）
   const resting = isRestingEnabled(scheduleOn, { wakeStart: init.wakeStart, wakeEnd: init.wakeEnd }, now);
+
+  // 拍一拍：双击头像追加居中系统行（后缀设置生效，空后缀只显示名字）；
+  // 单击等 280ms 无第二下才进详情/我的。守卫共享，跨气泡点同一头像也算双击。
+  const doPat = (mine: boolean) => {
+    const text = mine ? `你拍了拍自己${selfPatSuffix}` : `你拍了拍${friendDisplay}${patSuffix}`;
+    setPatLines((prev) => [...prev.slice(-2), { id: Date.now() + Math.random(), text }]);
+    scrollToBottom(true);
+  };
+  const handleAvatarTap = (mine: boolean) => {
+    const key = mine ? "self" : friendId;
+    const pending = avatarTapRef.current;
+    if (pending && pending.key === key) {
+      clearTimeout(pending.timer);
+      avatarTapRef.current = null;
+      doPat(mine);
+      return;
+    }
+    if (pending) clearTimeout(pending.timer);
+    avatarTapRef.current = {
+      key,
+      timer: setTimeout(() => {
+        avatarTapRef.current = null;
+        navigate(mine ? "/me" : `/friend/${friendId}`);
+      }, 280),
+    };
+  };
 
   return (
     <div className="page chat-page" data-testid="page-chat">
@@ -1911,7 +1967,7 @@ export function ChatPage({
                 bubble={b}
                 friendAvatar={init.avatar}
                 myAvatar={myAvatar}
-                memoKey={`${busy}`}
+                memoKey={`${busy}|${patSuffix}|${selfPatSuffix}`}
                 friendName={friendDisplay}
                 showUsage={init.showTokenUsage}
                 onUsageClick={(row) => { setPanel("none"); setTurnUsageFor(row); }}
@@ -1930,7 +1986,7 @@ export function ChatPage({
                 quoteView={quoteView}
                 onLongPress={(row) => { setMenuFor(row); setMenuMergedIds(ids); }}
                 onRetry={(row) => void retry(row)}
-                onAvatarDetail={() => navigate(b.row.role === "user" ? "/me" : `/friend/${friendId}`)}
+                onAvatarTap={() => handleAvatarTap(b.row.role === "user")}
                 onQuoteClick={(bubble) => {
                   if (bubble.quote) {
                     void jumpToQuote(bubble.row.id, bubble.quote.text, bubble.quote.id);
@@ -2000,6 +2056,9 @@ export function ChatPage({
             </div>
           </div>
         ) : null}
+        {patLines.map((line) => (
+          <div key={line.id} className="msg-pat" role="status" data-testid="msg-pat">{line.text}</div>
+        ))}
       </div>
 
       {!nearBottom ? (

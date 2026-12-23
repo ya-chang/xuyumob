@@ -1,6 +1,7 @@
 import { HoldConfirmButton } from "../components/HoldConfirm";
 import { Sheet } from "../components/Sheet";
 import { SegmentedThumb } from "../components/SegmentedThumb";
+import { PageSkeleton } from "../components/PageSkeleton";
 // P07 朋友编辑页（F1A/F2B/F3C/F4A/F5A/F6B/F7A）：新建与编辑共用。
 // 手动保存；有未保存修改时任何返回（页内返回/系统返回键/侧滑）都先弹三选一弹窗。
 import { useEffect, useMemo, useRef, useState } from "react";
@@ -479,10 +480,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
           }
         />
         {!loaded ? (
-          <div className="skeleton-list" data-testid="p07-loading" aria-label="加载中">
-            <div className="skeleton-row" />
-            <div className="skeleton-row" />
-          </div>
+          <PageSkeleton variant="friend-form" testId="p07-loading" />
         ) : null}
         {saveError ? (
           <div className="form-error" role="alert" data-testid="p07-save-error">
