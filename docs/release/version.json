@@ -1,8 +1,8 @@
 {
-  "version": "1.0.15",
-  "versionCode": 1000025,
-  "apkUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.15/xuyu-1.0.15-arm64.apk",
+  "version": "1.0.16",
+  "versionCode": 1000026,
+  "apkUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.16/xuyu-1.0.16-arm64.apk",
   "sha256": "",
   "minSystem": "Android 10 (API 29)",
-  "releaseNotes": "絮语 Xuyu 移动端 1.0.15：新建抽屉五项左对齐定版（新增导入人设文件，md/txt 上传直接变朋友）、动态浮动条点赞原地变取消不再双影闪烁、新应用图标。sha256 上传 Release 后回填。"
+  "releaseNotes": "絮语 Xuyu 移动端 1.0.16：全局新视觉（苹果分组卡+毛玻璃顶底栏+直角微圆）+18动效、功能简洁三批（合并入口/直接剔除/收高级区）、长按蓝手柄修复。sha256 上传 Release 后回填。"
 }
