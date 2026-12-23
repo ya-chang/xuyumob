@@ -1,7 +1,7 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "絮语",
-  "version": "1.0.21",
+  "version": "1.0.22",
   "identifier": "app.xuyu.mobile",
   "build": {
     "beforeDevCommand": "npm run dev:vite",

@@ -81,10 +81,20 @@
 
   /* —— 别名层（旧名 → Demo 新值，勿删） —— */
   --surface-3: var(--line);
-  --glass: rgba(255, 255, 255, 0.86);
+  /* —— 1.0.22 主题玻璃（主题包 variables.json 可覆盖，见 plugin.rs 白名单）——
+     默认值=现视觉：--glass 不透明 surface（底栏/输入胶囊现底色）、
+     --glass-search=surface-2（搜索现底色）、--bubble-other 现值不动；
+     只有主题包把它们改成半透明时，shell/chat 的 backdrop blur 才显形，
+     默认零视觉变化。--glass-cover 保留旧 --glass 半透值给动态封面渐变。 */
+  --glass: var(--surface);
   --glass-strong: rgba(255, 255, 255, 0.93);
   --glass-border: var(--line);
   --glass-blur: 18px;
+  --glass-search: var(--surface-2);
+  --glass-search-border: transparent;
+  --glass-shadow: 0 2px 14px rgba(28, 30, 33, 0.05); /* 输入胶囊现柔影 */
+  --glass-cover: rgba(255, 255, 255, 0.86);
+  --bubble-blur: 0px; /* AI 气泡模糊：默认 0（不逐气泡开 backdrop），玻璃包设如 12px */
   --mask: rgba(12, 13, 15, 0.45);
 
   --text: var(--ink);
@@ -250,8 +260,9 @@
   --warn: #e8a93d; /* 深底 8.62:1 */
   --danger: #e07a76; /* 深底 6.12:1 */
 
-  --glass: rgba(29, 31, 34, 0.86);
+  /* --glass 默认 var(--surface) 随深色 surface 自动跟随，此处不覆盖 */
   --glass-strong: rgba(29, 31, 34, 0.93);
+  --glass-cover: rgba(29, 31, 34, 0.86);
   --mask: rgba(0, 0, 0, 0.55);
   --ok-soft: rgba(46, 158, 91, 0.16);
   --idle-soft: rgba(107, 114, 123, 0.22);
@@ -284,8 +295,8 @@
   --ok: #4cc38a; /* 深底 8.04:1 */
   --warn: #e8a93d; /* 深底 8.62:1 */
   --danger: #e07a76; /* 深底 6.12:1 */
-    --glass: rgba(29, 31, 34, 0.86);
     --glass-strong: rgba(29, 31, 34, 0.93);
+    --glass-cover: rgba(29, 31, 34, 0.86);
     --mask: rgba(0, 0, 0, 0.55);
     --ok-soft: rgba(46, 158, 91, 0.16);
     --idle-soft: rgba(107, 114, 123, 0.22);
@@ -311,6 +322,24 @@
 [data-theme="light"] { color-scheme: light; }
 [data-theme="dark"] { color-scheme: dark; }
 [data-theme="system"] { color-scheme: light dark; }
+
+/* —— 玻璃回退（1.0.22）：无 backdrop-filter 或用户要求降低透明度时，
+   玻璃面强制回不透明现值（!important 压主题包内联变量），
+   纯色底 + 浅 hairline，无黑边、无半透糊字。克制灰白，不加彩色光晕。 */
+@supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
+  :root {
+    --glass: var(--surface) !important;
+    --glass-search: var(--surface-2) !important;
+    --bubble-other: var(--surface-2) !important;
+  }
+}
+@media (prefers-reduced-transparency: reduce) {
+  :root {
+    --glass: var(--surface) !important;
+    --glass-search: var(--surface-2) !important;
+    --bubble-other: var(--surface-2) !important;
+  }
+}
 
 /* 全局 reduced-motion：压时长 */
 @media (prefers-reduced-motion: reduce) {

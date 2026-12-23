@@ -538,6 +538,68 @@ pub async fn friend_pack_import(
     Ok(report)
 }
 
+/// 1.0.22 分片上传版单朋友包预览（流式，>512MB 不全量进内存）：
+/// 复用 backup_bridge 的分片上传 .part（backup_upload_begin/chunk/abort），
+/// 预览走引擎文件版流式路径；文件保留供随后导入。
+#[tauri::command]
+pub fn friend_pack_preview_upload(
+    state: State<'_, AppState>,
+    upload_id: String,
+    password: Option<String>,
+) -> Result<xuyu_engine::backup::FriendPackPreview, String> {
+    let path = crate::backup_bridge::upload_path(&state, &upload_id)?;
+    if !path.is_file() {
+        return Err("上传不存在或已失效，请重新选择文件".to_string());
+    }
+    xuyu_engine::backup::preview_friend_pack_file(&path, password.as_deref(), &state.data_dir)
+        .map_err(|e| e.to_string())
+}
+
+/// 1.0.22 分片上传版单朋友包导入（流式落库 + 进度事件）：
+/// 成功后删 .part，失败保留（可改密码/模式重试，前端放弃时 abort）。
+#[tauri::command]
+pub async fn friend_pack_import_upload(
+    app: AppHandle,
+    state: State<'_, AppState>,
+    upload_id: String,
+    password: Option<String>,
+    mode: String,
+) -> Result<xuyu_engine::backup::ImportReport, String> {
+    let path = crate::backup_bridge::upload_path(&state, &upload_id)?;
+    if !path.is_file() {
+        return Err("上传不存在或已失效，请重新选择文件".to_string());
+    }
+    let import_mode = match mode.as_str() {
+        "merge" => xuyu_engine::backup::ImportMode::Merge,
+        "overwrite" => xuyu_engine::backup::ImportMode::Overwrite,
+        other => return Err(format!("不支持的导入模式：{other}")),
+    };
+    state
+        .data_epoch
+        .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+    crate::chat_bridge::cancel_all_jobs(&state);
+    let _gen_guard = state.gen_lock.lock().await;
+    let mut on_progress = |p: &xuyu_engine::backup::BackupProgress| {
+        let _ = app.emit("backup://import-progress", p);
+    };
+    let report = {
+        let db = crate::state::lock_recover(&state.db);
+        xuyu_engine::backup::import_friend_pack_file_with_progress(
+            db.conn(),
+            &state.data_dir,
+            &path,
+            password.as_deref(),
+            import_mode,
+            env!("CARGO_PKG_VERSION"),
+            Some(&mut on_progress),
+        )
+        .map_err(|e| e.to_string())?
+    };
+    state.engine.invalidate_all();
+    let _ = std::fs::remove_file(&path);
+    Ok(report)
+}
+
 // ---------------------------------------------------------------------------
 // 测试（行为用例主体在 xuyu-engine m9_ops/tests，此处冒烟桥接面）
 // ---------------------------------------------------------------------------

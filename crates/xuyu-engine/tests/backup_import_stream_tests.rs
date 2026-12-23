@@ -3,8 +3,9 @@
 
 use std::io::Write as _;
 use xuyu_engine::backup::{
-    export_backup_encrypted_to_writer, export_backup_to_writer, import_backup_file,
-    preview_backup_file, BackupSections, ImportMode,
+    export_backup_encrypted_to_writer, export_backup_to_writer, export_friend_pack_to_writer,
+    import_backup_file, import_friend_pack_file, preview_backup_file, preview_friend_pack_file,
+    write_zip_deflated, BackupSections, FriendPackSections, ImportMode,
 };
 use xuyu_engine::db::Database;
 
@@ -317,4 +318,196 @@ fn large_table_import_defers_and_restores_indexes_and_fts() {
         )
         .unwrap();
     assert_eq!(hits, 1);
+}
+
+// ---------------------------------------------------------------------------
+// 1.0.22 单朋友包流式导入：旧字节版 512MB 封顶，自产大包导不回来；
+// 文件版逐行解析/分批落库，范围与碰撞校验口径不变。
+// ---------------------------------------------------------------------------
+
+fn export_friend_to_file(
+    db: &Database,
+    dir: &std::path::Path,
+    name: &str,
+    pwd: Option<&str>,
+) -> std::path::PathBuf {
+    let path = dir.join(name);
+    let mut f = std::fs::File::create(&path).unwrap();
+    export_friend_pack_to_writer(
+        db.conn(),
+        dir,
+        "f1",
+        &FriendPackSections::default(),
+        "test",
+        pwd,
+        false,
+        &mut f,
+        None,
+    )
+    .unwrap();
+    f.flush().unwrap();
+    path
+}
+
+#[test]
+fn friend_pack_file_preview_and_import_large_messages() {
+    // 25000 条跨批次且触发索引/FTS 延后（≥20000）。
+    let dir = tempfile::tempdir().unwrap();
+    let src = fresh_db(dir.path());
+    seed(src.conn(), 25_000);
+    let pack = export_friend_to_file(&src, dir.path(), "friend.xuyu", None);
+
+    let preview = preview_friend_pack_file(&pack, None, dir.path()).unwrap();
+    assert_eq!(preview.friend_name, "小絮");
+    assert_eq!(preview.counts.get("messages"), Some(&25_000));
+    assert!(!preview.encrypted);
+
+    let dst_dir = tempfile::tempdir().unwrap();
+    let dst = fresh_db(dst_dir.path());
+    let report = import_friend_pack_file(
+        dst.conn(),
+        dst_dir.path(),
+        &pack,
+        None,
+        ImportMode::Overwrite,
+        "test",
+    )
+    .unwrap();
+    assert_eq!(report.imported.get("messages"), Some(&25_000));
+    assert!(report.snapshot_path.is_some());
+    assert!(report.file_errors.is_empty(), "{:?}", report.file_errors);
+    let hits: i64 = dst
+        .conn()
+        .query_row(
+            "SELECT count(*) FROM messages_fts WHERE messages_fts MATCH '流式逐行'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(hits, 25_000, "延后重建后 FTS 全量可查");
+}
+
+#[test]
+fn friend_pack_file_encrypted_roundtrip_and_wrong_password() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = fresh_db(dir.path());
+    seed(src.conn(), 120);
+    let pack = export_friend_to_file(&src, dir.path(), "friend-enc.xuyu", Some("密码123"));
+
+    let preview = preview_friend_pack_file(&pack, Some("密码123"), dir.path()).unwrap();
+    assert!(preview.encrypted);
+    assert_eq!(preview.counts.get("messages"), Some(&120));
+    assert!(preview_friend_pack_file(&pack, Some("错密码"), dir.path()).is_err());
+    assert!(preview_friend_pack_file(&pack, None, dir.path()).is_err());
+
+    let dst_dir = tempfile::tempdir().unwrap();
+    let dst = fresh_db(dst_dir.path());
+    let report = import_friend_pack_file(
+        dst.conn(),
+        dst_dir.path(),
+        &pack,
+        Some("密码123"),
+        ImportMode::Merge,
+        "test",
+    )
+    .unwrap();
+    assert_eq!(report.imported.get("messages"), Some(&120));
+}
+
+#[test]
+fn friend_pack_file_rejects_out_of_scope_and_zip_bomb() {
+    let dir = tempfile::tempdir().unwrap();
+    let manifest = serde_json::json!({
+        "format": "xuyu-friend-pack",
+        "formatVersion": 1,
+        "friendId": "f1",
+        "friendName": "小絮",
+        "createdAt": 1,
+        "appVersion": "test",
+    })
+    .to_string()
+    .into_bytes();
+    // 夹带 providers 表（全局数据劫持）整包拒绝。
+    let evil = write_zip_deflated(&[
+        ("manifest.json".to_string(), manifest.clone()),
+        ("providers.json".to_string(), b"[]".to_vec()),
+    ]);
+    let evil_path = dir.path().join("evil.xuyu");
+    std::fs::write(&evil_path, &evil).unwrap();
+    let err = preview_friend_pack_file(&evil_path, None, dir.path()).unwrap_err();
+    assert!(err.to_string().contains("providers"), "{err}");
+
+    // 他人行（friend_id 不符）整包拒绝。
+    let other = write_zip_deflated(&[
+        ("manifest.json".to_string(), manifest.clone()),
+        (
+            "messages.json".to_string(),
+            br#"[{"id":"m1","friend_id":"other","conversation_id":"c1","role":"user","content":"x","status":"done","created_at":1,"updated_at":1}]"#
+                .to_vec(),
+        ),
+    ]);
+    let other_path = dir.path().join("other.xuyu");
+    std::fs::write(&other_path, &other).unwrap();
+    let err = preview_friend_pack_file(&other_path, None, dir.path()).unwrap_err();
+    assert!(err.to_string().contains("不属于该朋友"), "{err}");
+
+    // zip 炸弹：中央目录声明解压总量超 32GB 上限，解压前即拒绝。
+    let mut bomb = write_zip_deflated(&[
+        ("manifest.json".to_string(), manifest),
+        ("messages.json".to_string(), b"[]".to_vec()),
+    ]);
+    // 定位 messages.json 中央目录记录，改声明 usize 为 40GB（本地头同步改，
+    // 让拒绝理由落在总量上限而非本地头不一致）。
+    let name = b"messages.json";
+    let mut patched = 0;
+    let mut i = 0;
+    while i + 4 < bomb.len() {
+        if &bomb[i..i + 4] == [0x50, 0x4b, 0x01, 0x02] {
+            let name_len = u16::from_le_bytes([bomb[i + 28], bomb[i + 29]]) as usize;
+            if &bomb[i + 46..i + 46 + name_len] == name {
+                bomb[i + 24..i + 28].copy_from_slice(&u32::MAX.to_le_bytes());
+                patched += 1;
+            }
+        }
+        if &bomb[i..i + 4] == [0x50, 0x4b, 0x03, 0x04] {
+            let name_len = u16::from_le_bytes([bomb[i + 26], bomb[i + 27]]) as usize;
+            if &bomb[i + 30..i + 30 + name_len] == name {
+                bomb[i + 22..i + 26].copy_from_slice(&u32::MAX.to_le_bytes());
+                patched += 1;
+            }
+        }
+        i += 1;
+    }
+    assert_eq!(patched, 2);
+    let bomb_path = dir.path().join("bomb.xuyu");
+    std::fs::write(&bomb_path, &bomb).unwrap();
+    assert!(
+        preview_friend_pack_file(&bomb_path, None, dir.path()).is_err(),
+        "声明解压量超限的炸弹包必须拒绝"
+    );
+}
+
+/// 百万级自产包验证（手动跑：cargo test -- --ignored friend_pack_million）。
+/// 常规 CI 不跑（种子+导出+快照+导入数分钟、数百 MB 临时盘）。
+#[test]
+#[ignore]
+fn friend_pack_million_messages_file_import() {
+    let dir = tempfile::tempdir().unwrap();
+    let src = fresh_db(dir.path());
+    seed(src.conn(), 1_000_000);
+    let pack = export_friend_to_file(&src, dir.path(), "million.xuyu", None);
+    let preview = preview_friend_pack_file(&pack, None, dir.path()).unwrap();
+    assert_eq!(preview.counts.get("messages"), Some(&1_000_000));
+    let dst_dir = tempfile::tempdir().unwrap();
+    let dst = fresh_db(dst_dir.path());
+    let report = import_friend_pack_file(
+        dst.conn(),
+        dst_dir.path(),
+        &pack,
+        None,
+        ImportMode::Overwrite,
+        "test",
+    )
+    .unwrap();
+    assert_eq!(report.imported.get("messages"), Some(&1_000_000));
 }

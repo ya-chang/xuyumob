@@ -3,7 +3,7 @@ import { Sheet } from "../components/Sheet";
 import { SegmentedThumb } from "../components/SegmentedThumb";
 import { useToast } from "../hooks/useToast";
 // P11 插件中心（M3，L1A–L7A 全 A）：五分类页签 / 紧凑行卡片 / 搜索 / 本地导入 /
-// 详情先看权限再装 / 启停卸载更新红点 / registry 三源降级 + 缓存 + 重试不白屏 /
+// 详情先看权限再装 / 启停卸载更新红点 / registry 两源降级 + 缓存 + 重试不白屏 /
 // 包校验回滚（Rust 侧 manifest/zip-slip/上限/sha256）/ 浏览零 Token。
 import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactElement } from "react";
@@ -25,11 +25,12 @@ import { autoUpdateAllowed, pluginTrust, trustDetailText, TRUST_BADGE, type Plug
 import { FILE_LIMITS, fileTooLarge } from "../lib/file-limit";
 import type { FriendListItem } from "../lib/api";
 
-/** 官方市场 registry 三源降级（强制 https）：官网主源 → CDN 备源 → GitHub 仓库根备源。 */
+/** 官方市场 registry 两源降级（强制 https，1.0.22）：
+ *  GitHub 仓库根 raw 第一（实测可达），官网 /plugins/ 第二；
+ *  cdn.xuyu.lxi.be 为死源（空回复，每次刷新白等超时）已移除。 */
 const REGISTRY_SOURCES = [
-  "https://xuyu.lxi.be/plugins/registry.json",
-  "https://cdn.xuyu.lxi.be/plugins/registry.json",
   "https://raw.githubusercontent.com/ya-chang/xuyumob/main/plugins-registry.json",
+  "https://xuyu.lxi.be/plugins/registry.json",
 ];
 const CACHE_KEY = "xuyu.plugins.registryCache";
 const PACK_KEY = "xuyu.theme.packId";
@@ -131,7 +132,7 @@ function packOrder(): string[] {
   }
 }
 
-/** 主题包启停联动外观（P10 同源）：只写五段白名单变量。
+/** 主题包启停联动外观（P10 同源）：只写白名单变量（Rust 侧校验）。
  *  M5 修复轮 P1-33：多主题包同启用——每包独立保存变量并按启用顺序合并
  *  （后启用覆盖先启用，停用只移除该包的变量）；旧单槽实现同启用互相覆盖、停用全清。 */
 async function syncThemePack(id: string, enabled: boolean): Promise<void> {
@@ -226,9 +227,9 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
       const items = (res.items as MarketItem[] | { items?: MarketItem[] }) ?? [];
       const list = Array.isArray(items) ? items : (items.items ?? []);
       setMarket(list);
-      setMarketSource(res.source_url);
+      setMarketSource(res.sourceUrl);
       setMarketAt(Date.now());
-      localStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), sourceUrl: res.source_url, items: list }));
+      localStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), sourceUrl: res.sourceUrl, items: list }));
     } catch {
       // 市场失败：显示缓存 + 重试，不白屏（L5A）；错误原文含 URL，不直出给用户
       try {
@@ -677,7 +678,11 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
             </h3>
             {visibleMarket.length === 0 && !marketError ? (
               <div className="empty-block" data-testid="p11-market-empty">
-                <p>{market.length === 0 ? "市场未联网拉取，点下方刷新（手动，零 Token）。" : "没有匹配的插件。"}</p>
+                <p>{market.length === 0
+                  ? marketAt
+                    ? "已刷新，市场暂无插件，可稍后再来，或用「本地导入」安装 .xuyu-plugin。"
+                    : "市场未联网拉取，点下方刷新（手动，零 Token）。"
+                  : "没有匹配的插件。"}</p>
                 <button type="button" className="ghost-button" disabled={marketBusy} onClick={() => void loadMarket()}>
                   刷新市场（手动，零 Token）
                 </button>

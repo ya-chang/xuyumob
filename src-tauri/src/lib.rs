@@ -158,6 +158,8 @@ pub fn run() {
             m9_bridge::friend_pack_export,
             m9_bridge::friend_pack_preview,
             m9_bridge::friend_pack_import,
+            m9_bridge::friend_pack_preview_upload,
+            m9_bridge::friend_pack_import_upload,
         ])
         .run(tauri::generate_context!())
         .expect("error while running 絮语 Xuyu Mobile");

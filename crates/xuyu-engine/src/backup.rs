@@ -29,7 +29,8 @@ use crate::error::EngineError;
 #[path = "backup_stream.rs"]
 mod stream_import;
 pub use stream_import::{
-    import_backup_file, import_backup_file_with_progress, preview_backup_file,
+    import_backup_file, import_backup_file_with_progress, import_friend_pack_file,
+    import_friend_pack_file_with_progress, preview_backup_file, preview_friend_pack_file,
     STREAM_MAX_ENTRIES, STREAM_MAX_SINGLE_FILE, STREAM_MAX_TOTAL_UNCOMPRESSED,
 };
 

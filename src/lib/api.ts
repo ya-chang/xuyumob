@@ -944,7 +944,8 @@ export const pluginApi = {
   promptEntries: (id: string) => invoke<[string, string][]>("plugin_prompt_entries", { id }),
   themeVariables: (id: string) => invoke<Record<string, string>>("plugin_theme_variables", { id }),
   registryFetch: (urls: string[]) =>
-    invoke<{ source_url: string; items: unknown }>("plugin_registry_fetch", { urls }),
+    // 桥层 RegistryResult 带 serde camelCase，实际字段 sourceUrl（1.0.22 修：旧读 source_url 恒 undefined）
+    invoke<{ sourceUrl: string; items: unknown }>("plugin_registry_fetch", { urls }),
   download: (url: string, expectSha256: string) =>
     invoke<string>("plugin_download", { url, expectSha256 }),
   sendEmoji: (friendId: string, dataUrl: string) =>
@@ -1238,6 +1239,13 @@ export const m9Api = {
     invoke<FriendPackPreviewView>("friend_pack_preview", { b64, password: password ?? null }),
   friendPackImport: (b64: string, password: string | null, mode: "merge" | "overwrite") =>
     invoke<BackupImportReport>("friend_pack_import", { b64, password, mode }),
+  /** 1.0.22 分片上传版单朋友包预览/导入（流式，>512MB 不全量进内存）：
+   *  先 uploadBackupFile 分片上传拿 uploadId，再走文件版命令；导入成功后端删 .part，
+   *  失败保留可重试，放弃时 backupApi.abortUpload 清理。 */
+  friendPackPreviewUpload: (uploadId: string, password?: string | null) =>
+    invoke<FriendPackPreviewView>("friend_pack_preview_upload", { uploadId, password: password ?? null }),
+  friendPackImportUpload: (uploadId: string, password: string | null, mode: "merge" | "overwrite") =>
+    invoke<BackupImportReport>("friend_pack_import_upload", { uploadId, password, mode }),
 };
 // ---------------------------------------------------------------------------
 // P13 数据备份（M4）：全量导出/预览/导入/自动备份/快照回滚；Key 永不进备份（O4B）

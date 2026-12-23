@@ -157,7 +157,7 @@ const MOCK_INJECT = `(() => {
     ],
     plugin_prompt_entries: [["低压力安慰", "先回应情绪，再轻声询问需要。"]],
     plugin_emoji_images: [],
-    plugin_registry_fetch: { source_url: "https://example.com", items: [] },
+    plugin_registry_fetch: { sourceUrl: "https://example.com", items: [] },
     app_lock_set_config: { ok: true },
     app_lock_auth: { ok: true },
     app_notify_post: { ok: true },

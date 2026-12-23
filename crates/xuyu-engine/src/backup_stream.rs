@@ -1596,3 +1596,773 @@ fn stream_entry_to_file(
     })?;
     Ok(true)
 }
+
+// ---------------------------------------------------------------------------
+// 单朋友包（.xuyu）流式预览/导入（1.0.22）
+//
+// 旧路径 parse_friend_pack 整包进内存且 512MB 封顶：导出是流式的，
+// 单朋友百万条消息导出的包自己却导不回来。文件版与全量备份同口径：
+// zip 中央目录限额（条目 ≤100k / 单文件 ≤16GB / 解压总量 ≤32GB，
+// VerifyingReader 按声明大小封顶防声明造假）、表 JSON 逐行解析千行一批、
+// 主键去重与 id 碰撞走 SQLite TEMP 表（不堆百万 id 进内存）、
+// 图片流式落盘、XUYUENC3 分块解密。范围校验与旧版一致：只允许该朋友
+// 相关表/行，providers/settings 等全局数据整包拒绝。
+// ---------------------------------------------------------------------------
+
+/// 朋友包图片/情绪文件解压总量封顶（图片本是压缩格式，超此量级即异常包）。
+const FRIEND_FILES_MAX_TOTAL: u64 = 4 * 1024 * 1024 * 1024;
+/// 通用 JSON 朋友包文件版上限（JSON 无分片结构，超限请改用 .xuyu 包）。
+const FRIEND_JSON_MAX: u64 = 512 * 1024 * 1024;
+
+struct FriendPass1 {
+    manifest: Value,
+    friend_id: String,
+    counts: BTreeMap<String, u64>,
+    present_tables: Vec<&'static str>,
+    referenced_images: HashSet<String>,
+    image_entries: Vec<String>,
+    emotion_entries: Vec<String>,
+}
+
+fn friend_manifest(zip: &ZipFile) -> Result<Value, EngineError> {
+    let entry = zip
+        .find("manifest.json")
+        .ok_or_else(|| err("数据包缺少 manifest.json"))?;
+    if entry.usize_ > MANIFEST_MAX {
+        return Err(err("数据包 manifest 过大，整包已拒绝"));
+    }
+    let mut reader = VerifyingReader::new(zip.open_entry(entry)?, entry.usize_);
+    let mut raw = Vec::with_capacity(entry.usize_ as usize);
+    reader
+        .read_to_end(&mut raw)
+        .map_err(|e| err(format!("数据包解压失败: {e}")))?;
+    reader.verify(entry, None)?;
+    let manifest: Value =
+        serde_json::from_slice(&raw).map_err(|_| err("数据包 manifest.json 格式错误"))?;
+    if manifest.get("format").and_then(|v| v.as_str()) != Some(super::FRIEND_PACK_FORMAT) {
+        return Err(err("不是絮语单朋友数据包（format 不匹配）"));
+    }
+    match manifest.get("formatVersion").and_then(|v| v.as_i64()) {
+        Some(v) if (0..=super::FRIEND_PACK_FORMAT_VERSION).contains(&v) => {}
+        _ => return Err(err("数据包 formatVersion 非法或过新，整包已拒绝")),
+    }
+    Ok(manifest)
+}
+
+/// 逐行范围校验（与 validate_friend_pack_scope 同口径，流式版）：
+/// 非 friends 表每行 friend_id 必须就是该朋友；评论/点赞归属包内动态；
+/// moments 作者类型、prompt_packs 专属范围、带 id 表 id 非空。
+fn validate_friend_row(
+    table: &str,
+    row: &Value,
+    friend_id: &str,
+    pack_moment_ids: &HashSet<String>,
+) -> Result<(), EngineError> {
+    let obj = row
+        .as_object()
+        .ok_or_else(|| err(format!("{table} 行必须是对象，整包已拒绝")))?;
+    if table == "friends" {
+        return Ok(());
+    }
+    if table == "moment_comments" || table == "moment_likes" {
+        let mid = obj.get("moment_id").and_then(|v| v.as_str()).unwrap_or("");
+        if !pack_moment_ids.contains(mid) {
+            return Err(err(format!(
+                "单朋友数据包 {table} 含不属于包内动态的行，整包已拒绝、现有数据未改动"
+            )));
+        }
+        let actor = obj
+            .get("author_friend_id")
+            .or_else(|| obj.get("liker_friend_id"))
+            .and_then(|v| v.as_str());
+        if let Some(a) = actor {
+            if a != friend_id {
+                return Err(err(format!(
+                    "单朋友数据包 {table} 含其他朋友的行，整包已拒绝"
+                )));
+            }
+        }
+        let kind = obj
+            .get("author_kind")
+            .or_else(|| obj.get("liker_kind"))
+            .and_then(|v| v.as_str())
+            .unwrap_or("me");
+        let kind_ok = match kind {
+            "me" => actor.is_none(),
+            "friend" => actor == Some(friend_id),
+            _ => false,
+        };
+        if !kind_ok {
+            return Err(err(format!(
+                "单朋友数据包 {table} 作者类型与归属不一致，整包已拒绝"
+            )));
+        }
+    } else if obj.get("friend_id").and_then(|v| v.as_str()) != Some(friend_id) {
+        return Err(err(format!(
+            "单朋友数据包 {table} 含不属于该朋友的行，整包已拒绝、现有数据未改动"
+        )));
+    }
+    if table == "moments" && obj.get("author_type").and_then(|v| v.as_str()) != Some("friend") {
+        return Err(err("单朋友数据包动态作者类型非法，整包已拒绝"));
+    }
+    if table == "prompt_packs" && obj.get("scope").and_then(|v| v.as_str()) != Some("friend") {
+        return Err(err("单朋友数据包只允许专属提示词包，整包已拒绝"));
+    }
+    if table != "memory_raw" && table != "lorebook_triggers" && table != "moment_likes" {
+        if obj
+            .get("id")
+            .and_then(|v| v.as_str())
+            .filter(|s| !s.is_empty())
+            .is_none()
+        {
+            return Err(err(format!("{table} 行缺少 id，整包已拒绝")));
+        }
+    }
+    Ok(())
+}
+
+/// 第一遍：manifest/条目分类/逐行范围+语义校验/计数/主键去重（TEMP 表）/
+/// 动态 id 与引用图片收集。conn 非空 = 导入模式（另做 id 碰撞校验）。
+/// TEMP 表百万行插入包一层事务，避免逐行 autocommit 拖慢大包校验；
+/// 校验失败回滚（TEMP 表随后由调用方 DROP，不触碰正式数据）。
+fn friend_pass1(
+    zip: &ZipFile,
+    conn: Option<&rusqlite::Connection>,
+) -> Result<FriendPass1, EngineError> {
+    let wrap_txn = conn.map(|c| c.is_autocommit()).unwrap_or(false);
+    if wrap_txn {
+        conn.unwrap()
+            .execute_batch("BEGIN")
+            .map_err(|e| err(e.to_string()))?;
+    }
+    let result = friend_pass1_inner(zip, conn);
+    if wrap_txn {
+        let conn = conn.unwrap();
+        match &result {
+            Ok(_) => {
+                conn.execute_batch("COMMIT")
+                    .map_err(|e| err(e.to_string()))?;
+            }
+            Err(_) => {
+                let _ = conn.execute_batch("ROLLBACK");
+            }
+        }
+    }
+    result
+}
+
+fn friend_pass1_inner(
+    zip: &ZipFile,
+    conn: Option<&rusqlite::Connection>,
+) -> Result<FriendPass1, EngineError> {
+    let manifest = friend_manifest(zip)?;
+    let allowed = super::friend_pack_tables(&super::FriendPackSections::default());
+    let mut image_entries: Vec<String> = Vec::new();
+    let mut emotion_entries: Vec<String> = Vec::new();
+    let mut files_total: u64 = 0;
+    for entry in &zip.entries {
+        if entry.name == "manifest.json" {
+            continue;
+        }
+        if let Some(rest) = entry.name.strip_prefix("images/") {
+            files_total = files_total.saturating_add(entry.usize_);
+            image_entries.push(rest.to_string());
+        } else if let Some(rest) = entry.name.strip_prefix("emotions/") {
+            files_total = files_total.saturating_add(entry.usize_);
+            emotion_entries.push(rest.to_string());
+        } else if let Some(table) = entry.name.strip_suffix(".json") {
+            if table.contains('/') || !allowed.contains(&table) {
+                return Err(err(format!(
+                    "单朋友数据包不允许包含 {table} 表（仅限该朋友的人设/聊天/记忆/动态），整包已拒绝、现有数据未改动"
+                )));
+            }
+        } else {
+            return Err(err(format!("数据包含未知文件：{}，整包已拒绝", entry.name)));
+        }
+    }
+    if files_total > FRIEND_FILES_MAX_TOTAL {
+        return Err(err("数据包图片文件总量过大，整包已拒绝"));
+    }
+
+    // friend_id：manifest 优先；缺失时读 friends 表首行（自产包两者都有且一致，
+    // 一致性在逐行校验时核对）。
+    let manifest_fid: Option<String> = match manifest.get("friendId") {
+        None => None,
+        Some(Value::String(s)) if !s.is_empty() => Some(s.clone()),
+        Some(_) => return Err(err("数据包 manifest.friendId 无效，整包已拒绝")),
+    };
+
+    if let Some(conn) = conn {
+        conn.execute_batch(
+            "CREATE TEMP TABLE IF NOT EXISTS _xuyu_pack_ids \
+             (tbl TEXT NOT NULL, pk TEXT NOT NULL, ref_id TEXT, \
+              PRIMARY KEY (tbl, pk)) WITHOUT ROWID; \
+             DELETE FROM _xuyu_pack_ids;",
+        )
+        .map_err(|e| err(e.to_string()))?;
+    }
+
+    let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+    let mut present_tables: Vec<&'static str> = Vec::new();
+    let mut pack_moment_ids: HashSet<String> = HashSet::new();
+    let mut referenced_images: HashSet<String> = HashSet::new();
+    let mut friend_id: Option<String> = manifest_fid.clone();
+    let mut friend_rows: u64 = 0;
+
+    // 按外键依赖序处理（friends→…→moments→评论/点赞），评论校验时
+    // 包内动态集合已齐。
+    for table in &allowed {
+        let Some(entry) = zip.find(&format!("{table}.json")) else {
+            continue;
+        };
+        present_tables.push(table);
+        let reader = VerifyingReader::new(zip.open_entry(entry)?, entry.usize_);
+        let mut rows = JsonArrayRows::new(reader);
+        let mut count: u64 = 0;
+        let mut batch: Vec<Value> = Vec::with_capacity(ROW_BATCH);
+        let mut first_keys: Option<std::collections::BTreeSet<String>> = None;
+        let mut id_stmt = match conn {
+            Some(conn) => Some(
+                conn.prepare("INSERT INTO _xuyu_pack_ids (tbl, pk, ref_id) VALUES (?1, ?2, ?3)")
+                    .map_err(|e| err(e.to_string()))?,
+            ),
+            None => None,
+        };
+        loop {
+            let row = match rows.next_row() {
+                Ok(Some(r)) => r,
+                Ok(None) => break,
+                Err(e) => return Err(err(format!("{table}.json {e}"))),
+            };
+            count += 1;
+            let obj = row
+                .as_object()
+                .ok_or_else(|| err(format!("{table}.json 第 {count} 行必须是对象，整包已拒绝")))?;
+            let keys: std::collections::BTreeSet<String> = obj.keys().cloned().collect();
+            match &first_keys {
+                None => first_keys = Some(keys),
+                Some(fk) if *fk != keys => {
+                    return Err(err(format!(
+                        "{table}.json 第 {count} 行字段与首行不一致，整包已拒绝、现有数据未改动"
+                    )));
+                }
+                _ => {}
+            }
+            if *table == "friends" {
+                friend_rows += 1;
+                if friend_rows > 1 {
+                    return Err(err("单朋友数据包包含多位朋友，整包已拒绝、现有数据未改动"));
+                }
+                let id = obj
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .ok_or_else(|| err("数据包 friends 行缺少 id，整包已拒绝"))?;
+                if let Some(mfid) = &manifest_fid {
+                    if mfid != id {
+                        return Err(err(
+                            "数据包 manifest.friendId 与 friends 行不一致，整包已拒绝、现有数据未改动",
+                        ));
+                    }
+                }
+                friend_id = Some(id.to_string());
+            }
+            // friend_id 未定（无 manifest.friendId 且 friends 表在后——
+            // 处理序保证 friends 最先，故此处未定只可能是无 friends 行）
+            let fid = friend_id
+                .as_deref()
+                .ok_or_else(|| err("数据包缺少 friendId，无法校验归属，整包已拒绝"))?;
+            validate_friend_row(table, &row, fid, &pack_moment_ids)?;
+            if *table == "moments" {
+                if let Some(id) = obj.get("id").and_then(|v| v.as_str()) {
+                    pack_moment_ids.insert(id.to_string());
+                }
+                if let Some(imgs) = obj.get("images").and_then(|v| v.as_str()) {
+                    if let Ok(names) = serde_json::from_str::<Vec<String>>(imgs) {
+                        referenced_images.extend(names);
+                    }
+                }
+            }
+            if let Some(stmt) = id_stmt.as_mut() {
+                let pk = if obj.contains_key("id") {
+                    obj.get("id").and_then(|v| v.as_str()).map(str::to_string)
+                } else if obj.contains_key("key") {
+                    obj.get("key").and_then(|v| v.as_str()).map(str::to_string)
+                } else {
+                    Some(row.to_string())
+                };
+                let pk = pk
+                    .filter(|pk| {
+                        !pk.is_empty() && pk.len() <= 512 && !pk.chars().any(|c| c.is_control())
+                    })
+                    .ok_or_else(|| {
+                        err(format!("{table}.json 第 {count} 行主键无效，整包已拒绝"))
+                    })?;
+                // ref_id：messages/summaries 的 conversation_id、
+                // lorebook_triggers 的 entry_id（碰撞校验用）。
+                let ref_id = match *table {
+                    "messages" | "summaries" => obj
+                        .get("conversation_id")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string),
+                    "lorebook_triggers" => obj
+                        .get("entry_id")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string),
+                    "moment_comments" => obj
+                        .get("moment_id")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_string),
+                    _ => None,
+                };
+                stmt.execute(rusqlite::params![table, pk, ref_id])
+                    .map_err(|_| err(format!("{table}.json 含重复主键行，整包已拒绝")))?;
+            }
+            batch.push(row);
+            if batch.len() >= ROW_BATCH {
+                validate_import_rows(table, &batch)?;
+                batch.clear();
+            }
+        }
+        if !batch.is_empty() {
+            validate_import_rows(table, &batch)?;
+        }
+        drop(id_stmt);
+        let mut reader = rows.into_inner();
+        drain(&mut reader)?;
+        reader.verify(entry, None)?;
+        if count > 0 {
+            counts.insert(table.to_string(), count);
+        }
+    }
+
+    let friend_id =
+        friend_id.ok_or_else(|| err("数据包缺少 friendId，无法校验归属，整包已拒绝"))?;
+
+    // 图片/情绪条目 CRC 校验（落盘在导入文件阶段再验一次）。
+    for entry in &zip.entries {
+        if entry.name.starts_with("images/") || entry.name.starts_with("emotions/") {
+            let mut reader = VerifyingReader::new(zip.open_entry(entry)?, entry.usize_);
+            drain(&mut reader)?;
+            reader.verify(entry, None)?;
+        }
+    }
+
+    if let Some(conn) = conn {
+        friend_check_collisions(conn, &friend_id, &present_tables)?;
+    }
+
+    Ok(FriendPass1 {
+        manifest,
+        friend_id,
+        counts,
+        present_tables,
+        referenced_images,
+        image_entries,
+        emotion_entries,
+    })
+}
+
+/// id 碰撞校验（流式版，TEMP 表 JOIN 代替逐行查询）：
+/// 包内行 id 若已存在于本地且属于其他朋友，merge 覆盖会改写他人数据。
+fn friend_check_collisions(
+    conn: &rusqlite::Connection,
+    friend_id: &str,
+    present_tables: &[&'static str],
+) -> Result<(), EngineError> {
+    let reject = |table: &str| {
+        err(format!(
+            "单朋友数据包 {table} 行 id 与本地其他朋友的数据冲突，整包已拒绝、现有数据未改动"
+        ))
+    };
+    let exists = |sql: &str, params: &[&dyn rusqlite::ToSql]| -> Result<bool, EngineError> {
+        conn.query_row(sql, params, |r| r.get::<_, i64>(0))
+            .map(|n| n > 0)
+            .map_err(|e| err(e.to_string()))
+    };
+    for table in present_tables {
+        match *table {
+            "friends" | "memory_raw" | "moment_likes" => {}
+            "moment_comments" => {
+                // 评论 id 已存在且所属动态不在包内动态集合即碰撞
+                // （包内动态 id 在 _xuyu_pack_ids 的 moments 分区）。
+                if exists(
+                    "SELECT count(*) FROM _xuyu_pack_ids p \
+                     JOIN moment_comments mc ON mc.id = p.pk \
+                     WHERE p.tbl = 'moment_comments' AND mc.moment_id NOT IN \
+                       (SELECT pk FROM _xuyu_pack_ids WHERE tbl = 'moments')",
+                    &[],
+                )? {
+                    return Err(reject(table));
+                }
+            }
+            "lorebook_triggers" => {
+                if exists(
+                    "SELECT count(*) FROM _xuyu_pack_ids p \
+                     JOIN lorebook_entries le ON le.id = p.ref_id \
+                     WHERE p.tbl = 'lorebook_triggers' \
+                       AND (le.friend_id IS NULL OR le.friend_id <> ?1)",
+                    &[&friend_id as &dyn rusqlite::ToSql],
+                )? {
+                    return Err(reject(table));
+                }
+            }
+            _ => {
+                if exists(
+                    &format!(
+                        "SELECT count(*) FROM _xuyu_pack_ids p \
+                         JOIN {table} t ON t.id = p.pk \
+                         WHERE p.tbl = ?1 \
+                           AND (t.friend_id IS NULL OR t.friend_id <> ?2)"
+                    ),
+                    &[
+                        table as &dyn rusqlite::ToSql,
+                        &friend_id as &dyn rusqlite::ToSql,
+                    ],
+                )? {
+                    return Err(reject(table));
+                }
+                if matches!(*table, "messages" | "summaries")
+                    && exists(
+                        "SELECT count(*) FROM _xuyu_pack_ids p \
+                         JOIN conversations c ON c.id = p.ref_id \
+                         WHERE p.tbl = ?1 \
+                           AND (c.friend_id IS NULL OR c.friend_id <> ?2)",
+                        &[
+                            table as &dyn rusqlite::ToSql,
+                            &friend_id as &dyn rusqlite::ToSql,
+                        ],
+                    )?
+                {
+                    return Err(reject(table));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+fn friend_pack_is_json(path: &Path) -> bool {
+    use std::io::Read as _;
+    let Ok(mut f) = std::fs::File::open(path) else {
+        return false;
+    };
+    let mut buf = [0u8; 64];
+    let n = f.read(&mut buf).unwrap_or(0);
+    buf[..n]
+        .iter()
+        .find(|b| !b.is_ascii_whitespace())
+        .map(|b| *b == b'{')
+        .unwrap_or(false)
+}
+
+/// 文件版单朋友包预览：流式计数 + 范围校验，不全量读包（>512MB 可预览）。
+pub fn preview_friend_pack_file(
+    path: &Path,
+    password: Option<&str>,
+    tmp_dir: &Path,
+) -> Result<super::FriendPackPreview, EngineError> {
+    let encrypted = {
+        let mut magic = [0u8; 8];
+        let n = std::fs::File::open(path)
+            .and_then(|mut f| f.read(&mut magic))
+            .unwrap_or(0);
+        super::is_encrypted(&magic[..n])
+    };
+    if !encrypted && friend_pack_is_json(path) {
+        let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        if len > FRIEND_JSON_MAX {
+            return Err(err(
+                "通用 JSON 数据包过大无法流式导入，请改用 .xuyu 数据包导出后导入",
+            ));
+        }
+        let bytes = std::fs::read(path).map_err(|e| err(format!("数据包读取失败: {e}")))?;
+        return super::preview_friend_pack(&bytes, password);
+    }
+    match open_pack_file(path, password, tmp_dir)? {
+        OpenedPack::LegacyBytes(ref bytes) => super::preview_friend_pack(bytes, None),
+        OpenedPack::File { ref path, .. } => {
+            let zip = ZipFile::open(path)?;
+            let p1 = friend_pass1(&zip, None)?;
+            Ok(super::FriendPackPreview {
+                format: super::FRIEND_PACK_FORMAT.to_string(),
+                friend_name: p1
+                    .manifest
+                    .get("friendName")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("未知")
+                    .to_string(),
+                counts: p1
+                    .counts
+                    .iter()
+                    .map(|(k, v)| (k.clone(), *v as usize))
+                    .collect(),
+                image_files: p1.image_entries.len(),
+                created_at: p1
+                    .manifest
+                    .get("createdAt")
+                    .and_then(|v| v.as_i64())
+                    .unwrap_or(0),
+                app_version: p1
+                    .manifest
+                    .get("appVersion")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("未知")
+                    .to_string(),
+                encrypted,
+            })
+        }
+    }
+}
+
+/// 文件版单朋友包导入：第一遍全校验（范围/语义/主键/碰撞）→ 快照 →
+/// 事务内分批落库（大表延后索引/FTS）→ 图片流式落盘。
+/// 百万条 messages 的自产包可导入，内存与包大小无关。
+pub fn import_friend_pack_file(
+    conn: &rusqlite::Connection,
+    data_dir: &Path,
+    path: &Path,
+    password: Option<&str>,
+    mode: ImportMode,
+    app_version: &str,
+) -> Result<ImportReport, EngineError> {
+    import_friend_pack_file_with_progress(conn, data_dir, path, password, mode, app_version, None)
+}
+
+#[allow(clippy::too_many_arguments)]
+pub fn import_friend_pack_file_with_progress(
+    conn: &rusqlite::Connection,
+    data_dir: &Path,
+    path: &Path,
+    password: Option<&str>,
+    mode: ImportMode,
+    app_version: &str,
+    mut progress: Option<&mut dyn FnMut(&BackupProgress)>,
+) -> Result<ImportReport, EngineError> {
+    let is_enc = {
+        let mut magic = [0u8; 8];
+        let n = std::fs::File::open(path)
+            .and_then(|mut f| f.read(&mut magic))
+            .unwrap_or(0);
+        super::is_encrypted(&magic[..n])
+    };
+    if !is_enc && friend_pack_is_json(path) {
+        let len = std::fs::metadata(path).map(|m| m.len()).unwrap_or(0);
+        if len > FRIEND_JSON_MAX {
+            return Err(err(
+                "通用 JSON 数据包过大无法流式导入，请改用 .xuyu 数据包导出后导入",
+            ));
+        }
+        let bytes = std::fs::read(path).map_err(|e| err(format!("数据包读取失败: {e}")))?;
+        return super::import_friend_pack(conn, data_dir, &bytes, password, mode, app_version);
+    }
+    let opened = open_pack_file(path, password, data_dir)?;
+    let zip_path = match &opened {
+        OpenedPack::LegacyBytes(bytes) => {
+            return super::import_friend_pack(conn, data_dir, bytes, None, mode, app_version);
+        }
+        OpenedPack::File { path, .. } => path.clone(),
+    };
+    let zip = ZipFile::open(&zip_path)?;
+    let result = import_friend_zip_stream(conn, data_dir, &zip, mode, app_version, &mut progress);
+    let _ = conn.execute_batch("DROP TABLE IF EXISTS _xuyu_pack_ids;");
+    result
+}
+
+fn import_friend_zip_stream(
+    conn: &rusqlite::Connection,
+    data_dir: &Path,
+    zip: &ZipFile,
+    mode: ImportMode,
+    app_version: &str,
+    progress: &mut Option<&mut dyn FnMut(&BackupProgress)>,
+) -> Result<ImportReport, EngineError> {
+    let p1 = friend_pass1(zip, Some(conn))?;
+    if p1.counts.values().sum::<u64>() == 0 {
+        return Err(err("数据包不含任何可导入数据"));
+    }
+    let friend_id = p1.friend_id.clone();
+    let rows_total: u64 = p1.counts.values().sum();
+    let files_total = (p1.image_entries.len() + p1.emotion_entries.len()) as u64;
+
+    let snapshot = take_snapshot(conn, data_dir, app_version)?;
+    let mut imported: BTreeMap<String, usize> = BTreeMap::new();
+    let mut rows_done: u64 = 0;
+    conn.execute("BEGIN IMMEDIATE", [])
+        .map_err(|e| err(e.to_string()))?;
+    let load_result = (|| -> Result<(), EngineError> {
+        let deferred = defer_indexes(conn, &p1.counts, mode)?;
+        if matches!(mode, ImportMode::Overwrite) {
+            // 只清包内出现的表，删序按外键反序（与旧导入同口径）。
+            let present = |t: &str| p1.present_tables.contains(&t);
+            if present("moments") {
+                for table in ["moment_comments", "moment_likes"] {
+                    conn.execute(
+                        &format!(
+                            "DELETE FROM {table} WHERE moment_id IN \
+                             (SELECT id FROM moments WHERE friend_id = ?1)"
+                        ),
+                        [&friend_id as &dyn rusqlite::ToSql],
+                    )
+                    .map_err(|e| err(e.to_string()))?;
+                }
+            }
+            if present("prompt_packs") {
+                conn.execute(
+                    "DELETE FROM prompt_packs WHERE friend_id = ?1 AND scope = 'friend'",
+                    [&friend_id as &dyn rusqlite::ToSql],
+                )
+                .map_err(|e| err(e.to_string()))?;
+            }
+            for table in [
+                "messages",
+                "summaries",
+                "conversations",
+                "memories",
+                "memory_raw",
+                "lorebook_triggers",
+                "lorebook_entries",
+                "moments",
+            ] {
+                if present(table) {
+                    conn.execute(
+                        &format!("DELETE FROM {table} WHERE friend_id = ?1"),
+                        [&friend_id as &dyn rusqlite::ToSql],
+                    )
+                    .map_err(|e| err(e.to_string()))?;
+                }
+            }
+        }
+        for table in &p1.present_tables {
+            let Some(entry) = zip.find(&format!("{table}.json")) else {
+                continue;
+            };
+            let reader = VerifyingReader::new(zip.open_entry(entry)?, entry.usize_);
+            let mut rows = JsonArrayRows::new(reader);
+            let mut batch: Vec<Value> = Vec::with_capacity(ROW_BATCH);
+            let mut table_done: usize = 0;
+            loop {
+                match rows.next_row() {
+                    Ok(Some(row)) => batch.push(row),
+                    Ok(None) => break,
+                    Err(e) => return Err(err(format!("{table}.json {e}"))),
+                }
+                if batch.len() >= ROW_BATCH {
+                    table_done += load_rows(conn, table, &batch, mode)?;
+                    rows_done += batch.len() as u64;
+                    batch.clear();
+                    emit_progress(
+                        progress,
+                        "table",
+                        Some(table),
+                        rows_done,
+                        rows_total,
+                        0,
+                        files_total,
+                        0,
+                    );
+                }
+            }
+            if !batch.is_empty() {
+                table_done += load_rows(conn, table, &batch, mode)?;
+                rows_done += batch.len() as u64;
+            }
+            let mut reader = rows.into_inner();
+            drain(&mut reader)?;
+            reader.verify(entry, None)?;
+            if table_done > 0 {
+                imported.insert(table.to_string(), table_done);
+            }
+        }
+        restore_deferred(conn, &deferred)?;
+        Ok(())
+    })();
+    match load_result {
+        Ok(()) => {
+            if let Err(e) = conn.execute("COMMIT", []) {
+                let _ = conn.execute("ROLLBACK", []);
+                return Err(err(format!("导入提交失败已回滚（快照可恢复）：{e}")));
+            }
+        }
+        Err(e) => {
+            let _ = conn.execute("ROLLBACK", []);
+            return Err(err(format!("导入失败已回滚（快照可恢复）：{e}")));
+        }
+    }
+
+    // 文件资产：图片只允许包内动态实际引用的扁平安全文件名，流式落盘；
+    // 情绪文件只允许该朋友自己的那一份（≤1MB）。
+    let mut file_errors: Vec<String> = Vec::new();
+    let mut files_done: u64 = 0;
+    for entry in &zip.entries {
+        if let Some(rest) = entry.name.strip_prefix("images/") {
+            files_done += 1;
+            emit_progress(
+                progress,
+                "file",
+                None,
+                rows_done,
+                rows_total,
+                files_done,
+                files_total,
+                0,
+            );
+            let lower = rest.to_ascii_lowercase();
+            let allowed = crate::paths::safe_asset_name(rest)
+                && p1.referenced_images.contains(rest)
+                && [".jpg", ".jpeg", ".png", ".webp", ".gif", ".img"]
+                    .iter()
+                    .any(|e| lower.ends_with(e));
+            if !allowed {
+                file_errors.push(format!("{rest}: 非包内动态引用的图片或类型不允许，已跳过"));
+                continue;
+            }
+            match stream_entry_to_file(zip, entry, &data_dir.join("moments"), rest) {
+                Ok(true) => {}
+                Ok(false) => {
+                    file_errors.push(format!("{rest}: 非包内动态引用的图片或类型不允许，已跳过"))
+                }
+                Err(msg) => file_errors.push(msg),
+            }
+        } else if let Some(rest) = entry.name.strip_prefix("emotions/") {
+            files_done += 1;
+            let expect = format!("{}.json", crate::engine::emotion::safe_id(&friend_id));
+            let mut data: Vec<u8> = Vec::new();
+            let read_ok = entry.usize_ <= 1024 * 1024 && {
+                let mut reader = VerifyingReader::new(
+                    zip.open_entry(entry).map_err(|e| err(e.to_string()))?,
+                    entry.usize_,
+                );
+                reader.read_to_end(&mut data).is_ok()
+                    && reader.verify(entry, None).is_ok()
+                    && serde_json::from_slice::<Value>(&data).is_ok()
+            };
+            if rest == expect && read_ok {
+                write_entry_file(&data_dir.join("emotions"), rest, &data, &mut file_errors);
+            } else {
+                file_errors.push(format!("{rest}: 非该朋友的情绪文件，已跳过"));
+            }
+        }
+    }
+    emit_progress(
+        progress,
+        "done",
+        None,
+        rows_done,
+        rows_total,
+        files_done,
+        files_total,
+        0,
+    );
+
+    Ok(ImportReport {
+        imported,
+        mode: match mode {
+            ImportMode::Merge => "merge".to_string(),
+            ImportMode::Overwrite => "overwrite".to_string(),
+        },
+        snapshot_path: Some(snapshot.to_string_lossy().to_string()),
+        migrated_from: None,
+        file_errors,
+    })
+}

@@ -169,6 +169,8 @@ vi.mock("./lib/api", () => {
       friendPackExport: ok({ b64: "", fileName: "f.xuyu", savedPath: "/tmp/f.xuyu", sizeBytes: 0, encrypted: false }),
       friendPackPreview: ok({ format: "xuyu-friend-pack", friendName: "小雨", counts: {}, imageFiles: 0, createdAt: 0, appVersion: "1.0.0", encrypted: false }),
       friendPackImport: ok({ imported: {}, mode: "merge", snapshotPath: "/tmp/snap", migratedFrom: null }),
+      friendPackPreviewUpload: ok({ format: "xuyu-friend-pack", friendName: "小雨", counts: {}, imageFiles: 0, createdAt: 0, appVersion: "1.0.0", encrypted: false }),
+      friendPackImportUpload: ok({ imported: {}, mode: "merge", snapshotPath: "/tmp/snap", migratedFrom: null }),
     },
     // 集成轮：AppearancePage/PluginSlot 依赖 pluginApi（此前缺 mock 致占位页用例崩）
     pluginApi: {

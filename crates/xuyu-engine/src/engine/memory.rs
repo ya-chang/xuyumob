@@ -104,6 +104,13 @@ pub fn parse_recent_rounds(raw: Option<&str>) -> usize {
 pub const SUMMARY_CHAR_CAP: usize = 100;
 /// 单条检索命中的字符上限：命中条目永不裁剪数量，但限制单条长度以免挤爆预算。
 pub const RELEVANT_CHAR_CAP: usize = 120;
+/// 1.0.22 长句锚点压缩：锚点入库短式上限（字符）。抽取事实本就短，长句主要
+/// 来自约定/设定整句与摘要晋升——存短式后 48 条锚点才可能装进 600 预算；
+/// 原文仍可经 src_ids 回溯 raw，不靠锚点正文保存全文。
+pub const ANCHOR_STORE_CHAR_CAP: usize = 40;
+/// 注入时锚点为活跃/临时层预留的预算比例（1/5，钳制 40–150 token）：
+/// 锚点再多也不得把相关记忆饿死（旧实现锚点先占满、活跃全裁）。
+pub const ANCHOR_ACTIVE_RESERVE_DIV: usize = 5;
 pub const MEM_DEDUP_THRESHOLD: f64 = 0.80;
 pub const VEC_DIM: usize = 256;
 pub const COS_MIN: f64 = 0.05;
@@ -435,6 +442,138 @@ fn est_tokens(text: &str) -> usize {
     }
 }
 
+/// 1.0.22 锚点短式压缩（零 Token 规则）：长句锚点压到 `cap` 字符内，
+/// 保留「标签：值」骨架与含数字/否定/约定等关键信息的分句，丢括号旁白、
+/// 语气填充与重复分句。不是盲截断：盲截会把值截没（如约定只剩前半句），
+/// 这里先剥填充、再按分句重要度选句、最后才按标点截。
+/// 例：「约定：这个周六早上一起去海边看日出，记得带上相机和野餐垫」
+///   cap=12 → 「约定：周六海边日出带相机」量级（保留时间/地点/事项关键词）。
+pub fn compress_anchor_text(text: &str, cap: usize) -> String {
+    let cap = cap.max(4);
+    let mut s = text.trim().replace(['\n', '\r', '\t'], " ");
+    // 剥括号旁白（中英文括号整段丢弃，旁白不承载锚点事实）。
+    for (open, close) in [('（', '）'), ('(', ')'), ('【', '】'), ('[', ']')] {
+        while let Some(start) = s.find(open) {
+            match s[start..].find(close) {
+                Some(rel) => {
+                    let end = start + rel + close.len_utf8();
+                    s.replace_range(start..end, "");
+                }
+                None => break,
+            }
+        }
+    }
+    // 语气/填充短语：删掉不改变事实，只占预算。激进填充（时段/指示词）
+    // 只在超 cap 时删——短锚点「约定：明天早上见」的时段是事实本身，
+    // 不得为压缩而压缩；长句才以日期代时段、细节靠 src_ids 回溯。
+    let aggressive = s.chars().count() > cap;
+    for filler in [
+        "我觉得",
+        "其实",
+        "就是说",
+        "就是",
+        "然后",
+        "还有",
+        "另外",
+        "对了",
+        "的话",
+        "的时候",
+        "这件事",
+        "的话呢",
+        "啊",
+        "呢",
+        "哦",
+        "吧",
+    ] {
+        // 单字语气词只删句尾/标点前，避免误删词中字（如「呢」在人名里罕见，
+        // 但「吧」在「酒吧」里是实词）——单字填充只处理尾随形态。
+        if filler.chars().count() == 1 {
+            let trimmed = s.trim_end_matches(['。', '！', '？', '；', '，', ' ']);
+            if let Some(stripped) = trimmed.strip_suffix(filler) {
+                s = stripped.to_string();
+            }
+        } else {
+            s = s.replace(filler, "");
+        }
+    }
+    if aggressive {
+        for filler in [
+            "这个", "那个", "这些", "那些", "这个事情", "记得", "一定要",
+            "千万要", "一起", "早上", "晚上",
+        ] {
+            s = s.replace(filler, "");
+        }
+    }
+    let s = s
+        .split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .trim_matches(['。', '！', '？', '；', '，', '、', ' '])
+        .to_string();
+    if s.chars().count() <= cap {
+        return if s.is_empty() {
+            truncate_smart(text.trim(), cap)
+        } else {
+            s
+        };
+    }
+    // 分句选句：首分句（通常含标签+主体）必留，其余按关键度排序补入。
+    let clauses: Vec<&str> = s
+        .split(['，', '；', '。', '、', ',', ';'])
+        .map(str::trim)
+        .filter(|c| !c.is_empty())
+        .collect();
+    if clauses.len() <= 1 {
+        return truncate_smart(&s, cap);
+    }
+    let clause_score = |c: &str| -> i32 {
+        let mut score = 0;
+        if c.chars().any(|ch| ch.is_ascii_digit()) {
+            score += 4;
+        }
+        for kw in [
+            "不", "没", "别", "约定", "生日", "过敏", "喜欢", "讨厌", "叫", "住", "工作", "周",
+            "月", "日", "号", "年",
+        ] {
+            if c.contains(kw) {
+                score += 2;
+            }
+        }
+        score += meaningful_count(c).min(8) as i32 / 4;
+        score
+    };
+    let mut picked: Vec<(usize, &str)> = vec![(0, clauses[0])];
+    let mut used = clauses[0].chars().count();
+    let mut rest: Vec<(usize, &str)> = clauses.iter().copied().enumerate().skip(1).collect();
+    rest.sort_by(|a, b| {
+        clause_score(b.1)
+            .cmp(&clause_score(a.1))
+            .then(a.0.cmp(&b.0))
+    });
+    for (idx, clause) in rest {
+        let cost = clause.chars().count();
+        if used + cost <= cap {
+            picked.push((idx, clause));
+            used += cost;
+        }
+    }
+    picked.sort_by_key(|(idx, _)| *idx);
+    let joined: String = picked.iter().map(|(_, c)| *c).collect();
+    if joined.chars().count() <= cap && meaningful_count(&joined) >= 2 {
+        return joined;
+    }
+    // 首分句本身就超 cap：保标签（冒号前）+ 值头，值尾按标点截。
+    truncate_smart(&joined, cap)
+}
+
+/// 事实主体判定（1.0.22 AI 自述）：内容以「AI·」开头或类别为 AI自述
+/// 即 AI 本人事实；其余（生日：/喜好：等无前缀）为用户事实。
+/// 去重/晋升/注入都必须按主体隔离——「生日：3月7日」与
+/// 「AI·生日：3月7日」语义余弦极高，混池去重会把一方事实吞掉。
+pub fn fact_is_ai_subject(category: &str, content: &str) -> bool {
+    category == "AI自述" || content.trim_start().starts_with("AI·")
+}
+
 fn is_cjk(ch: char) -> bool {
     ('\u{4e00}'..='\u{9fff}').contains(&ch)
 }
@@ -748,6 +887,8 @@ pub fn consolidate(sess: &mut SessionMemory, sid: &str) -> (u32, u32) {
     for bucket in [&mut sess.sum, &mut sess.mem] {
         for item in bucket.iter_mut() {
             if promotable(item) && (item.imp >= 9 || cores < CORE_ANCHOR_CAP) {
+                // 1.0.22 晋升即存短式：长摘要/长句晋升锚点后不再整段强制注入。
+                item.c = compress_anchor_text(&item.c, ANCHOR_STORE_CHAR_CAP);
                 item.tau = TAU_CORE;
                 item.layer = layer_name(TAU_CORE).to_string();
                 item.w = 1.0;
@@ -859,6 +1000,7 @@ pub fn dream(sess: &mut SessionMemory, sid: &str) -> DreamReport {
         .count();
     for item in sums.iter_mut().chain(sess.mem.iter_mut()) {
         if promotable(item) && (item.imp >= 9 || cores < CORE_ANCHOR_CAP) {
+            item.c = compress_anchor_text(&item.c, ANCHOR_STORE_CHAR_CAP);
             item.tau = TAU_CORE;
             item.layer = layer_name(TAU_CORE).to_string();
             item.w = 1.0;
@@ -1370,7 +1512,13 @@ fn implicit_facts(
         }
     };
     if let Some(value) = cap_food(5, 1) {
-        push(&mut out, "健康", format!("健康：对{value}过敏"), 10, TAU_CORE);
+        push(
+            &mut out,
+            "健康",
+            format!("健康：对{value}过敏"),
+            10,
+            TAU_CORE,
+        );
     }
     if let Some(value) = cap_food(6, 1) {
         push(&mut out, "健康", format!("忌口：{value}"), 9, TAU_CORE);
@@ -1405,8 +1553,7 @@ fn implicit_facts(
     .any(|w| segment.contains(w));
     if !temporal {
         if let Some(caps) = res[7].captures(segment) {
-            if let (Some(verb), Some(value)) = (caps.get(1).map(|m| m.as_str()), cap_food(7, 2))
-            {
+            if let (Some(verb), Some(value)) = (caps.get(1).map(|m| m.as_str()), cap_food(7, 2)) {
                 // 「不吃饭」多为当下状态；对象是泛称餐食时不作偏好。
                 if !matches!(value.as_str(), "饭" | "东西" | "晚饭" | "午饭" | "早饭") {
                     push(
@@ -1553,6 +1700,24 @@ pub fn extract_facts(content: &str) -> Vec<ExtractedFact> {
         if segment.is_empty() {
             continue;
         }
+        // 1.0.22 主体守卫（反向）：用户对 AI 说的事实（「你生日是1月1日」
+        // 「你喜欢蓝色」「你叫小雨」）是 AI 的事实，不得记成用户生日/喜好。
+        // 本段抽出的事实在段末统一改标 AI· 前缀；疑问语气（…吗）整段不抽。
+        let seg_fact_start = facts.len();
+        let ai_subject_segment = [
+            "你的生日",
+            "你生日",
+            "你喜欢",
+            "你不喜欢",
+            "你讨厌",
+            "你叫",
+            "你的名字",
+            "你住在",
+            "你的喜好",
+        ]
+        .iter()
+        .any(|w| segment.contains(w));
+        let question_like = segment.ends_with(['吗', '呢']);
         let (implicit, implicit_relation) =
             implicit_facts(segment, last_relation.as_deref(), last_pref.as_deref());
         let implicit_pref_negation = implicit.iter().any(|(cat, text, _, _)| {
@@ -1684,11 +1849,277 @@ pub fn extract_facts(content: &str) -> Vec<ExtractedFact> {
             let text = format!("{label}：{value}");
             push_fact(&mut facts, (category, text, importance, tau));
         }
+        if ai_subject_segment {
+            if question_like {
+                facts.truncate(seg_fact_start);
+            } else {
+                for fact in facts[seg_fact_start..].iter_mut() {
+                    if !fact.1.starts_with("AI·") {
+                        fact.1 = format!("AI·{}", fact.1);
+                    }
+                    fact.0 = "AI自述".to_string();
+                    fact.2 = fact.2.min(8);
+                }
+                // 「你叫小雨/你的名字是小雨」规则层抽不到（只认我叫），单独补。
+                for marker in ["你叫", "你的名字是", "你的名字叫"] {
+                    if let Some(pos) = segment.find(marker) {
+                        let rest = &segment[pos + marker.len()..];
+                        let name: String = rest
+                            .chars()
+                            .take_while(|c| is_cjk(*c) || c.is_ascii_alphanumeric())
+                            .take(8)
+                            .collect();
+                        if name.chars().count() >= 2 {
+                            push_fact(
+                                &mut facts,
+                                (
+                                    "AI自述".to_string(),
+                                    format!("AI·设定：{name}"),
+                                    8,
+                                    TAU_CORE,
+                                ),
+                            );
+                        }
+                        break;
+                    }
+                }
+            }
+        }
         if let Some(noun) = relation_in(segment) {
             last_relation = Some(noun.to_string());
         }
     }
+    // 改标后可能与先前 AI 事实同文，去重保留首条。
+    let mut seen_text = std::collections::HashSet::new();
+    facts.retain(|(_, c, _, _)| seen_text.insert(c.clone()));
     facts
+}
+
+/// 1.0.22 AI 自述抽取：assistant 消息里 AI 关于自己的事实（生日/喜好/
+/// 设定/关系/约定/习惯等）也进记忆，解决「AI 自己说过的设定聊远了就忘、
+/// 前后不一致」。与用户事实严格分主体：
+/// * 内容统一加「AI·」前缀、类别 AI自述（「AI·生日：1月1日」），
+///   注入时模型能分清是谁的事实，去重也按主体隔离（见 store_memory_layered）；
+/// * AI 转述用户事实的句子（「你生日是…」「你喜欢…」「你说过…」）整段丢弃——
+///   用户事实只认用户原话，AI 复述可能是幻觉，绝不记成 AI 的、也不冒充用户；
+/// * 疑问句、假设/扮演句、引号内引用、给用户的建议句不抽（不是自述）；
+/// * 人设优先：与 persona 已声明的同类单值事实（生日/名字/现住等）冲突
+///   或重复的自述不入库——人设每轮注入、是最高权威，自述不得与之打架
+///   或重复占锚点预算；
+/// * 重要度封顶 8（低于用户生日/约定 9–10 与锚点上限豁免线）：
+///   稳定自述进核心锚点但受 48 条上限约束，事件/时间/地点/情绪只进活跃层。
+/// 溯源 src_id 由调用方（add_text/compress_entries）传入 assistant raw id。
+pub fn extract_assistant_facts(content: &str, persona: &str) -> Vec<ExtractedFact> {
+    // 剥引号内引用（AI 引用户原话/台词不是自述）。
+    let mut unquoted = content.to_string();
+    for (open, close) in [('“', '”'), ('「', '」'), ('『', '』')] {
+        while let Some(start) = unquoted.find(open) {
+            match unquoted[start..].find(close) {
+                Some(rel) => {
+                    let end = start + rel + close.len_utf8();
+                    unquoted.replace_range(start..end, "");
+                }
+                None => break,
+            }
+        }
+    }
+    // 按句过滤：保留句末标点信息判疑问句。
+    let mut kept_segments: Vec<String> = Vec::new();
+    let mut buf = String::new();
+    let mut segments: Vec<(String, bool)> = Vec::new();
+    for ch in unquoted.chars() {
+        if matches!(ch, '。' | '！' | '？' | '；' | '\n' | '!' | '?') {
+            segments.push((buf.trim().to_string(), matches!(ch, '？' | '?')));
+            buf.clear();
+        } else {
+            buf.push(ch);
+        }
+    }
+    if !buf.trim().is_empty() {
+        segments.push((buf.trim().to_string(), false));
+    }
+    for (segment, is_question) in segments {
+        if segment.is_empty() || is_question {
+            continue;
+        }
+        // 疑问语气（无问号的反问/征询）不是自述。
+        if segment.ends_with(['吗', '呢']) && segment.contains('你') {
+            continue;
+        }
+        // 假设/扮演/条件句：说的是假想身份，不是既定自述。
+        if [
+            "如果",
+            "假如",
+            "假设",
+            "要是",
+            "万一",
+            "假装",
+            "扮演",
+            "假如我是",
+        ]
+        .iter()
+        .any(|w| segment.contains(w))
+        {
+            continue;
+        }
+        // 转述用户：你说/你告诉我/记得你…整段丢弃。
+        if ["你说", "你告诉", "你提过", "记得你", "听说你", "你刚才"]
+            .iter()
+            .any(|w| segment.contains(w))
+        {
+            continue;
+        }
+        // 用户作主语的事实句（你的生日/你喜欢/你叫/你妈妈…）：是用户事实，
+        // 不记成 AI 的；「我答应你…」「我喜欢你」中你是宾语，不在此列。
+        let user_subject = segment.starts_with('你')
+            || [
+                "你的生日",
+                "你生日",
+                "你喜欢",
+                "你不喜欢",
+                "你讨厌",
+                "你叫",
+                "你的名字",
+                "你妈妈",
+                "你爸爸",
+                "你家",
+                "你住",
+                "你的工作",
+                "你过敏",
+                "你习惯",
+                "你的喜好",
+                "你应该",
+                "建议你",
+                "你可以",
+                "你需要",
+                "你最好",
+            ]
+            .iter()
+            .any(|w| segment.contains(w));
+        if user_subject {
+            continue;
+        }
+        kept_segments.push(segment);
+    }
+    if kept_segments.is_empty() {
+        return Vec::new();
+    }
+    let cleaned = kept_segments.join("。");
+
+    // 人设已声明事实（单值标签 → 值集合）：冲突/重复裁决用。
+    // 人设多为第三人称（「她叫小雨，生日3月7日，喜欢蓝色」），
+    // extract_facts 的关系改标（关系：她喜欢蓝色）在此还原成喜好标签。
+    let mut persona_facts: Vec<(String, String)> = Vec::new();
+    if !persona.trim().is_empty() {
+        for (_cat, text, _imp, _tau) in extract_facts(persona) {
+            if let Some((label, value)) = text.split_once('：') {
+                persona_facts.push((label.to_string(), value.to_string()));
+                if label == "关系" {
+                    for (pronoun_verb, real_label) in [
+                        ("她喜欢", "喜好"),
+                        ("他喜欢", "喜好"),
+                        ("她不喜欢", "不喜欢"),
+                        ("他不喜欢", "不喜欢"),
+                    ] {
+                        if let Some(v) = value.strip_prefix(pronoun_verb) {
+                            persona_facts.push((real_label.to_string(), v.to_string()));
+                        }
+                    }
+                }
+            }
+        }
+        // 人设名字（她叫X/名字是X）extract_facts 抽不到，单独补。
+        for marker in ["她叫", "他叫", "名字叫", "名字是", "名叫"] {
+            if let Some(pos) = persona.find(marker) {
+                let rest = &persona[pos + marker.len()..];
+                let name: String = rest
+                    .chars()
+                    .take_while(|c| is_cjk(*c) || c.is_ascii_alphanumeric())
+                    .take(8)
+                    .collect();
+                if name.chars().count() >= 2 {
+                    persona_facts.push(("设定".to_string(), name));
+                }
+                break;
+            }
+        }
+    }
+    // 单值标签：人设已有不同值 → 自述丢弃（人设优先）；喜好等多值标签
+    // 只去重不冲突（喜欢蓝色与喜欢红色可共存）。
+    const SINGLE_VALUE_LABELS: &[&str] = &["生日", "设定", "现状", "工作"];
+
+    let mut out: Vec<ExtractedFact> = Vec::new();
+    for (category, text, importance, _tau) in extract_facts(&cleaned) {
+        let Some((label, value)) = text.split_once('：') else {
+            continue;
+        };
+        let (label, value) = (label.to_string(), value.to_string());
+        // 他/她作主人的关系事实身份不明（AI 聊的第三人），不入库防假记忆；
+        // 关系名词主人（妈妈叫王芳）是 AI 的家人，保留并标 AI 主体。
+        if label == "关系" && (value.starts_with('他') || value.starts_with('她')) {
+            continue;
+        }
+        // AI 破角自述（我是AI/机器人）不是角色事实，人设优先于模型自认。
+        if label == "设定"
+            && ["AI", "人工智能", "机器人", "语言模型", "虚拟", "助手"]
+                .iter()
+                .any(|w| value.contains(w))
+        {
+            continue;
+        }
+        // 人设优先：同标签同值重复、或单值标签冲突，均不入库。
+        let persona_dup = persona_facts
+            .iter()
+            .any(|(l, v)| *l == label && *v == value);
+        let persona_conflict = SINGLE_VALUE_LABELS.contains(&label.as_str())
+            && persona_facts
+                .iter()
+                .any(|(l, v)| *l == label && *v != value);
+        // 人设原文已含该值（身份类标签）：人设每轮注入，重复存只占预算。
+        let persona_contains = !persona.trim().is_empty()
+            && value.chars().count() >= 2
+            && [
+                "生日",
+                "设定",
+                "喜好",
+                "不喜欢",
+                "健康",
+                "忌口",
+                "现状",
+                "工作",
+                "宠物",
+            ]
+            .contains(&label.as_str())
+            && persona.contains(&value);
+        if persona_dup || persona_conflict || persona_contains {
+            continue;
+        }
+        // 分层：稳定自述（生日/喜好/设定/关系/约定/健康/习惯/现状/工作/
+        // 宠物/忌口/不太喜欢/不再喜欢/曾经喜欢）进锚点（imp 封顶 8、
+        // 受 48 上限约束）；事件/时间/地点/情绪等瞬时内容只进活跃层。
+        let stable = !matches!(category.as_str(), "事件" | "时间" | "地点" | "情绪");
+        let (imp, tau) = if stable && importance >= 7 {
+            (importance.min(8), TAU_CORE)
+        } else if stable {
+            (importance.min(7), TAU_ACTIVE)
+        } else {
+            (importance.min(5), TAU_ACTIVE)
+        };
+        let fact = (
+            "AI自述".to_string(),
+            if text.starts_with("AI·") {
+                text.clone()
+            } else {
+                format!("AI·{text}")
+            },
+            imp,
+            tau,
+        );
+        if !out.iter().any(|(_, c, _, _)| *c == fact.1) {
+            out.push(fact);
+        }
+    }
+    out
 }
 
 /// 本地摘要（零 Token 抽取式，1.0.21 质量提升）。
@@ -2177,7 +2608,16 @@ pub fn store_memory(
             rebuild_mem_index(sess, sid);
         }
     }
-    store_memory_layered(sess, sid, category, content, importance, TAU_ACTIVE, cur, Some(cur));
+    store_memory_layered(
+        sess,
+        sid,
+        category,
+        content,
+        importance,
+        TAU_ACTIVE,
+        cur,
+        Some(cur),
+    );
 }
 
 /// 分层写入：语义去重（cos ≥ 阈值）命中已有条目时不重复存，只 LTP 强化；
@@ -2197,11 +2637,26 @@ pub fn store_memory_layered(
     if content.is_empty() {
         return;
     }
+    // 1.0.22 锚点存短式：进核心层的长句先压到 ANCHOR_STORE_CHAR_CAP，
+    // 48 条锚点注入时才装得进 600 预算；活跃层条目保留原文（召回靠细节）。
+    // 已是短式的抽取事实（生日/喜好等）压缩为恒等，不受影响。
+    let stored;
+    let content = if tau == TAU_CORE {
+        stored = compress_anchor_text(content, ANCHOR_STORE_CHAR_CAP);
+        stored.as_str()
+    } else {
+        content
+    };
     let vec_c = embed(content);
     // 锚点上限裁决须在借用 sess.mem 前算好（压测 B9）。
-    let can_core = effective_tau(sess, TAU_CORE, importance.max(0)) == TAU_CORE
-        || importance >= 9;
+    let can_core = effective_tau(sess, TAU_CORE, importance.max(0)) == TAU_CORE || importance >= 9;
+    let ai_subject = fact_is_ai_subject(category, content);
     for item in sess.mem.iter_mut() {
+        // 1.0.22 主体隔离去重：用户事实与 AI 自述永不互吞（同生日不同主体
+        // 是两条事实）；同主体内仍走语义去重 + LTP + 溯源合并。
+        if fact_is_ai_subject(&item.cat, &item.c) != ai_subject {
+            continue;
+        }
         if item.c == content || cos(&vec_c, &embed(&item.c)) >= MEM_DEDUP_THRESHOLD {
             item.imp = item.imp.max(importance);
             // 压测 B10：去重命中也补溯源（旧条目 src_ids 为空时靠重复提及回填）。
@@ -2418,9 +2873,17 @@ fn compress_entries(sess: &mut SessionMemory, sid: &str, message_ids: &[i64], cu
         idx_add(sess, sid, &format!("sum:{}", sess.sum.len()), &entry.c);
         sess.sum.push(entry);
         // 与即时抽取同一格式化/分层口径：压缩时重复抽到同一事实走语义去重，
-        // 不再另存一份无标签碎片；只抽用户消息，助手的话不冒充用户事实进锚点。
-        for message in messages.iter().filter(|m| m.r == "user") {
-            for (category, content, importance, tau) in extract_facts(&message.c) {
+        // 不再另存一份无标签碎片；用户消息抽用户事实、assistant 消息抽
+        // AI 自述（主体隔离，助手的话不冒充用户事实），溯源各自 raw id。
+        for message in messages.iter() {
+            let facts = if message.r == "user" {
+                extract_facts(&message.c)
+            } else if message.r == "assistant" {
+                extract_assistant_facts(&message.c, &sess.persona.clone())
+            } else {
+                Vec::new()
+            };
+            for (category, content, importance, tau) in facts {
                 store_memory_layered(
                     sess,
                     sid,
@@ -2510,6 +2973,13 @@ fn add_text(sess: &mut SessionMemory, sid: &str, role: &str, content: &str) {
     // 高重要度进锚点、其余进活跃层，语义去重防重复存（见 extract_facts）。
     if role == "user" {
         for (category, fact, importance, tau) in extract_facts(content) {
+            store_memory_layered(sess, sid, &category, &fact, importance, tau, cur, Some(id));
+        }
+    } else if role == "assistant" {
+        // 1.0.22 AI 自述：assistant 关于自己的事实进记忆（AI· 前缀分主体、
+        // 人设优先、去重、src_id 溯源到本条 assistant raw）。
+        let persona = sess.persona.clone();
+        for (category, fact, importance, tau) in extract_assistant_facts(content, &persona) {
             store_memory_layered(sess, sid, &category, &fact, importance, tau, cur, Some(id));
         }
     }
@@ -2689,16 +3159,63 @@ pub fn fit_budget_layered_with_budgets(
     token_budget: usize,
     summary_token_budget: usize,
 ) -> (Vec<String>, Vec<String>, Vec<String>, Vec<String>) {
+    let budget = clamp_token_budget(token_budget);
+    // 1.0.22 长句锚点注入压缩 + 活跃层预留：
+    // 旧实现锚点按 120 字/条先占预算，48 条长锚点（或十几条长句）即占满
+    // 600、活跃层全裁（饿死相关记忆），且靠后的锚点整条被丢。
+    // 新口径：有活跃/临时条目时先预留 1/5 预算给相关记忆，锚点在剩余
+    // 预算内逐级压缩短式（120→64→48→32→24→16→12→10→8 字/条，取能
+    // 装下全部锚点的最大档）；仍装不下（如 200 预算塞 48 条）才按
+    // 重要度顺序截断保留。600 预算 + 48 条时每条压到约 10 字，
+    // 锚点约占 480、活跃层保底约 120，两边都不饿死。
+    // 预留只保活跃层：临时层优先级本就低于锚点，不为它压缩锚点。
+    let reserve = if active.is_empty() {
+        0
+    } else {
+        (budget / ANCHOR_ACTIVE_RESERVE_DIV).clamp(40, 150)
+    };
+    let anchor_budget = budget.saturating_sub(reserve);
+    let anchors = {
+        // 压缩后同文去重（两条长锚点压成同一短式只注入一份）。
+        let dedup = |items: Vec<String>| -> Vec<String> {
+            let mut seen = std::collections::HashSet::new();
+            items
+                .into_iter()
+                .filter(|s| seen.insert(s.clone()))
+                .collect()
+        };
+        let mut chosen: Option<Vec<String>> = None;
+        for cap in [RELEVANT_CHAR_CAP, 64, 48, 32, 24, 16, 12, 10, 8] {
+            let compressed = dedup(
+                anchors
+                    .iter()
+                    .map(|a| compress_anchor_text(a, cap))
+                    .collect(),
+            );
+            let total: usize = compressed.iter().map(|a| est_tokens(a)).sum();
+            if total <= anchor_budget {
+                chosen = Some(compressed);
+                break;
+            }
+            chosen = Some(compressed);
+        }
+        chosen.unwrap_or_default()
+    };
+    // 锚点组单独按 anchor_budget 裁剪（预留是硬约束，极端档锚点按序
+    // 截断也不得吃掉活跃层保底）；相关记忆用总预算的剩余部分。
+    let anchors = fit_groups(vec![(anchors, 0, true)], anchor_budget)
+        .into_iter()
+        .next()
+        .unwrap_or_default();
+    let anchors_used: usize = anchors.iter().map(|a| est_tokens(a)).sum();
     let mut layers = fit_groups(
         vec![
-            (anchors, RELEVANT_CHAR_CAP, true),
             (active, RELEVANT_CHAR_CAP, true),
             (ephemeral, RELEVANT_CHAR_CAP, false),
         ],
-        clamp_token_budget(token_budget),
+        budget.saturating_sub(anchors_used),
     )
     .into_iter();
-    let anchors = layers.next().unwrap_or_default();
     let mut relevant = layers.next().unwrap_or_default();
     relevant.extend(layers.next().unwrap_or_default());
     let summaries = fit_groups(
@@ -3235,7 +3752,11 @@ mod tests {
             summary_total <= SUMMARY_TOKEN_BUDGET,
             "摘要 {summary_total} 突破独立 200 上限"
         );
-        assert_eq!(kept.2, vec!["最近一条".to_string()], "最近对话不占预算、原样透传");
+        assert_eq!(
+            kept.2,
+            vec!["最近一条".to_string()],
+            "最近对话不占预算、原样透传"
+        );
     }
 
     #[test]
@@ -3290,8 +3811,13 @@ mod tests {
         );
         let total: usize = kept.iter().map(|l| est_tokens(l)).sum();
         assert!(total <= TOKEN_BUDGET, "锚点总量 {total} 突破 600");
-        assert!(kept.len() >= 5, "锚点应尽量多留: {}", kept.len());
-        assert!(relevant.is_empty(), "锚点占满预算时活跃全裁");
+        // 1.0.22：长锚点注入压缩短式，10 条全留而非按序丢尾；
+        // 活跃层有预留保底，不再被锚点饿死全裁。
+        assert_eq!(kept.len(), 10, "长锚点应压缩后全留: {}", kept.len());
+        assert!(
+            relevant.iter().any(|l| l.contains("活跃条目")),
+            "活跃层预留保底不得被锚点吃掉: {relevant:?}"
+        );
     }
 
     #[test]
@@ -3479,7 +4005,10 @@ mod tests {
     #[test]
     fn token_budget_trims_variable_parts_only() {
         let fixed = vec!["[原文·活跃0] 海边日出".to_string()];
-        let summaries = vec!["这是一条很长很长的摘要内容，包含许多主题信息".repeat(20); 30];
+        let summaries = vec![
+            "这是一条很长很长的摘要内容，包含许多主题信息".repeat(20);
+            30
+        ];
         let recent = vec!["user: 这是一条很长很长的历史对话消息".repeat(20); 30];
         let (relevant, kept_summaries, kept_recent) =
             fit_budget(fixed.clone(), summaries, recent.clone());
@@ -3719,7 +4248,8 @@ mod tests {
     }
 
     /// 1.0.20 记忆修复①回归：用户消息入记忆即时本地抽取——生日/喜好进锚点
-    /// （tau 0）、普通事实进活跃层、重复说不重复存、助手的话不抽、不喜欢不抽成喜欢。
+    /// （tau 0）、普通事实进活跃层、重复说不重复存、不喜欢不抽成喜欢。
+    /// 1.0.22：助手自述也抽，但标 AI· 主体与用户事实隔离（不再整条丢弃）。
     #[test]
     fn immediate_fact_extraction_anchor_active_and_dedup() {
         let memory = mem();
@@ -3731,24 +4261,45 @@ mod tests {
         memory.record("user", "我不喜欢吃香菜");
         let mems = memory.memories("fact-friend");
         let birthdays: Vec<&Entry> = mems.iter().filter(|e| e.c.contains("3月7日")).collect();
-        assert_eq!(birthdays.len(), 1, "重复说生日不得重复存: {:?}", mems.iter().map(|e| &e.c).collect::<Vec<_>>());
+        assert_eq!(
+            birthdays.len(),
+            1,
+            "重复说生日不得重复存: {:?}",
+            mems.iter().map(|e| &e.c).collect::<Vec<_>>()
+        );
         assert_eq!(birthdays[0].tau, TAU_CORE, "生日必须进核心锚点");
-        assert!(
-            !mems.iter().any(|e| e.c.contains("1月1日")),
-            "助手的话不得抽成用户事实"
+        let ai_birthday: Vec<&Entry> = mems.iter().filter(|e| e.c.contains("1月1日")).collect();
+        assert_eq!(
+            ai_birthday.len(),
+            1,
+            "AI 自述生日应进记忆: {:?}",
+            mems.iter().map(|e| &e.c).collect::<Vec<_>>()
         );
         assert!(
-            mems.iter().any(|e| e.tau == TAU_CORE && e.c.contains("蓝色")),
+            ai_birthday[0].c.starts_with("AI·") && ai_birthday[0].cat == "AI自述",
+            "助手的话必须标 AI 主体、不得抽成用户事实: {}",
+            ai_birthday[0].c
+        );
+        assert_eq!(
+            ai_birthday[0].src_ids,
+            vec![3],
+            "AI 自述须溯源 assistant raw id"
+        );
+        assert!(
+            mems.iter()
+                .any(|e| e.tau == TAU_CORE && e.c.contains("蓝色")),
             "喜好必须进锚点: {:?}",
             mems.iter().map(|e| &e.c).collect::<Vec<_>>()
         );
         assert!(
-            mems.iter().any(|e| e.c.starts_with("不喜欢") && e.c.contains("香菜")),
+            mems.iter()
+                .any(|e| e.c.starts_with("不喜欢") && e.c.contains("香菜")),
             "不喜欢必须单独标注、不得抽成喜欢: {:?}",
             mems.iter().map(|e| &e.c).collect::<Vec<_>>()
         );
         assert!(
-            mems.iter().any(|e| e.tau == TAU_ACTIVE && e.c.contains("海边")),
+            mems.iter()
+                .any(|e| e.tau == TAU_ACTIVE && e.c.contains("海边")),
             "普通事实进活跃层: {:?}",
             mems.iter().map(|e| &e.c).collect::<Vec<_>>()
         );
@@ -3842,14 +4393,8 @@ mod tests {
         );
         let total2: usize = a2.iter().chain(r2.iter()).map(|l| est_tokens(l)).sum();
         assert!(total2 <= 200, "预算 200 时三层 {total2} 越限");
-        let (a3, r3, s3, _) = fit_budget_layered_with_budget(
-            anchors,
-            active,
-            ephemeral,
-            summaries,
-            vec![],
-            99_999,
-        );
+        let (a3, r3, s3, _) =
+            fit_budget_layered_with_budget(anchors, active, ephemeral, summaries, vec![], 99_999);
         let total3: usize = a3.iter().chain(r3.iter()).map(|l| est_tokens(l)).sum();
         assert!(
             total3 > TOKEN_BUDGET && total3 <= TOKEN_BUDGET_MAX,
@@ -3910,10 +4455,24 @@ mod tests {
             sess2.mem.push(e);
         }
         store_memory_layered(
-            &mut sess2, "s-cap", "喜好", "喜好：新事物甲", 8, TAU_CORE, 1, Some(1),
+            &mut sess2,
+            "s-cap",
+            "喜好",
+            "喜好：新事物甲",
+            8,
+            TAU_CORE,
+            1,
+            Some(1),
         );
         store_memory_layered(
-            &mut sess2, "s-cap", "生日", "生日：3月7日", 10, TAU_CORE, 2, Some(2),
+            &mut sess2,
+            "s-cap",
+            "生日",
+            "生日：3月7日",
+            10,
+            TAU_CORE,
+            2,
+            Some(2),
         );
         let new_like = sess2.mem.iter().find(|e| e.c.contains("新事物甲")).unwrap();
         assert_eq!(new_like.tau, TAU_ACTIVE, "锚点满额后喜好落活跃层");
@@ -3929,7 +4488,12 @@ mod tests {
         let mems = memory.memories("src-friend");
         let b: Vec<&Entry> = mems.iter().filter(|e| e.c.contains("3月7日")).collect();
         assert_eq!(b.len(), 1);
-        assert_eq!(b[0].src_ids, vec![1, 2], "src_ids 应含两次来源: {:?}", b[0].src_ids);
+        assert_eq!(
+            b[0].src_ids,
+            vec![1, 2],
+            "src_ids 应含两次来源: {:?}",
+            b[0].src_ids
+        );
         assert!(
             memory.original("src-friend", b[0].src_ids[0]).is_some(),
             "src_id 应可定位 raw 原文"
@@ -3954,7 +4518,13 @@ mod tests {
 
         let summaries: Vec<String> = (0..10).map(|_| "摘".repeat(100)).collect();
         let (_, _, big, _) = fit_budget_layered_with_budgets(
-            vec![], vec![], vec![], summaries.clone(), vec![], TOKEN_BUDGET, 500,
+            vec![],
+            vec![],
+            vec![],
+            summaries.clone(),
+            vec![],
+            TOKEN_BUDGET,
+            500,
         );
         let big_total: usize = big.iter().map(|l| est_tokens(l)).sum();
         assert!(
@@ -3962,7 +4532,13 @@ mod tests {
             "摘要上限调到 500 应可超默认 200 且不越 500: {big_total}"
         );
         let (_, _, none, _) = fit_budget_layered_with_budgets(
-            vec![], vec![], vec![], summaries, vec![], TOKEN_BUDGET, 0,
+            vec![],
+            vec![],
+            vec![],
+            summaries,
+            vec![],
+            TOKEN_BUDGET,
+            0,
         );
         assert!(none.is_empty(), "摘要上限 0 = 不注入摘要");
     }
@@ -4017,7 +4593,10 @@ mod tests {
             "路上要经过很多地方看看风景聊聊近况吃点好吃的再慢慢走".repeat(4)
         );
         let trimmed = local_summary(&[long]);
-        assert!(trimmed.chars().count() <= LOCAL_SUMMARY_MAX_CHARS, "{trimmed}");
+        assert!(
+            trimmed.chars().count() <= LOCAL_SUMMARY_MAX_CHARS,
+            "{trimmed}"
+        );
         assert!(trimmed.starts_with("下周三去上海出差"), "{trimmed}");
         assert!(!trimmed.ends_with('，'), "不得以分句标点收尾: {trimmed}");
     }
@@ -4036,7 +4615,10 @@ mod tests {
 
         let facts = extract_facts("我妈妈叫王芳，我有个妹妹，她叫小敏");
         assert!(core_has(&facts, "关系：妈妈叫王芳"), "{facts:?}");
-        assert!(core_has(&facts, "关系：妹妹叫小敏"), "指代消解失败: {facts:?}");
+        assert!(
+            core_has(&facts, "关系：妹妹叫小敏"),
+            "指代消解失败: {facts:?}"
+        );
 
         let facts = extract_facts("我对花生过敏，不能吃辣，我从不喝酒");
         assert!(core_has(&facts, "健康：对花生过敏"), "{facts:?}");
@@ -4069,7 +4651,10 @@ mod tests {
     #[test]
     fn fact_subject_guard_and_preference_negation() {
         let texts = |facts: &[ExtractedFact]| {
-            facts.iter().map(|(_, c, _, _)| c.clone()).collect::<Vec<_>>()
+            facts
+                .iter()
+                .map(|(_, c, _, _)| c.clone())
+                .collect::<Vec<_>>()
         };
 
         let facts = extract_facts("我妈生日是5月1日");
@@ -4093,8 +4678,14 @@ mod tests {
         );
 
         let facts = extract_facts("我不太喜欢吃辣，我不爱吃香菜");
-        assert!(texts(&facts).iter().any(|c| c == "不太喜欢：吃辣"), "{facts:?}");
-        assert!(texts(&facts).iter().any(|c| c.contains("不喜欢：吃香菜")), "{facts:?}");
+        assert!(
+            texts(&facts).iter().any(|c| c == "不太喜欢：吃辣"),
+            "{facts:?}"
+        );
+        assert!(
+            texts(&facts).iter().any(|c| c.contains("不喜欢：吃香菜")),
+            "{facts:?}"
+        );
         assert!(
             !texts(&facts).iter().any(|c| c.starts_with("喜好：")),
             "弱否定不得抽成喜欢: {facts:?}"
@@ -4114,8 +4705,162 @@ mod tests {
 
         // 时间性拒绝不是偏好；习惯性不吃才是。
         let facts = extract_facts("我今天不吃晚饭了");
-        assert!(!texts(&facts).iter().any(|c| c.contains("不喜欢")), "{facts:?}");
+        assert!(
+            !texts(&facts).iter().any(|c| c.contains("不喜欢")),
+            "{facts:?}"
+        );
         let facts = extract_facts("我不吃香菜");
-        assert!(texts(&facts).iter().any(|c| c == "不喜欢：吃香菜"), "{facts:?}");
+        assert!(
+            texts(&facts).iter().any(|c| c == "不喜欢：吃香菜"),
+            "{facts:?}"
+        );
+    }
+
+    /// 1.0.22 AI 自述抽取：主体隔离（用户/AI 同生日不互吞）、转述用户
+    /// 不抽、人设优先（冲突/重复不入库）、去重、溯源 src id。
+    #[test]
+    fn assistant_self_facts_subject_persona_dedup_src() {
+        let memory = mem();
+        memory.set_character("ai-friend");
+        memory.set_persona("ai-friend", "她叫小雨，生日是3月7日，喜欢蓝色。");
+        memory.record("user", "我生日是3月7日");
+        // AI 自述与人设冲突的生日（人设 3月7日）不得入库；喜好与人设重复不入库。
+        memory.record("assistant", "我生日是1月1日，我最喜欢蓝色");
+        // AI 转述用户事实、疑问、假设均不抽。
+        memory.record("assistant", "你生日是3月7日，你喜欢蓝色对吗？");
+        memory.record("assistant", "如果我是猫，我喜欢晒太阳");
+        // AI 稳定自述进锚点（AI· 主体），重复说去重并合并溯源。
+        memory.record("assistant", "我不喜欢吃香菜，我答应你周六去海边");
+        memory.record("assistant", "我不喜欢吃香菜");
+        let mems = memory.memories("ai-friend");
+        let texts: Vec<&str> = mems.iter().map(|e| e.c.as_str()).collect();
+        assert!(texts.contains(&"生日：3月7日"), "用户生日保留: {texts:?}");
+        assert!(
+            !texts.iter().any(|c| c.contains("1月1日")),
+            "与人设冲突的 AI 生日不得入库: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|c| c.starts_with("AI·喜好")),
+            "与人设重复的 AI 喜好不得重复占锚点: {texts:?}"
+        );
+        assert!(
+            !texts.iter().any(|c| c.contains("晒太阳")),
+            "假设句不得抽成自述: {texts:?}"
+        );
+        let dislike: Vec<&Entry> = mems.iter().filter(|e| e.c.contains("香菜")).collect();
+        assert_eq!(dislike.len(), 1, "AI 自述重复说只存一条: {texts:?}");
+        assert!(
+            dislike[0].c.starts_with("AI·"),
+            "AI 主体标注: {}",
+            dislike[0].c
+        );
+        assert_eq!(dislike[0].tau, TAU_CORE);
+        assert_eq!(
+            dislike[0].src_ids.len(),
+            2,
+            "两次自述溯源合并: {:?}",
+            dislike[0].src_ids
+        );
+        assert!(
+            texts.iter().any(|c| c.starts_with("AI·约定")),
+            "AI 承诺应进记忆: {texts:?}"
+        );
+
+        // 同生日不同主体不互吞：无 persona 时用户与 AI 各存一条。
+        let memory2 = mem();
+        memory2.set_character("both");
+        memory2.record("user", "我生日是3月7日");
+        memory2.record("assistant", "我生日也是3月7日");
+        let mems2 = memory2.memories("both");
+        assert!(
+            mems2.iter().any(|e| e.c == "生日：3月7日"),
+            "用户生日: {:?}",
+            mems2.iter().map(|e| &e.c).collect::<Vec<_>>()
+        );
+        assert!(
+            mems2.iter().any(|e| e.c == "AI·生日：3月7日"),
+            "AI 生日不得被用户生日去重吞掉: {:?}",
+            mems2.iter().map(|e| &e.c).collect::<Vec<_>>()
+        );
+
+        // 反向：用户指派 AI 事实不记成用户事实；疑问不抽。
+        let facts = extract_facts("你生日是1月1日，你叫小雪");
+        assert!(
+            facts.iter().any(|(_, c, _, _)| c == "AI·生日：1月1日"),
+            "{facts:?}"
+        );
+        assert!(
+            facts.iter().any(|(_, c, _, _)| c == "AI·设定：小雪"),
+            "{facts:?}"
+        );
+        assert!(
+            !facts.iter().any(|(_, c, _, _)| c.starts_with("生日：")),
+            "用户指派的 AI 生日不得记成用户生日: {facts:?}"
+        );
+        let facts = extract_facts("你喜欢蓝色吗");
+        assert!(facts.is_empty(), "疑问句不得抽成事实: {facts:?}");
+    }
+
+    /// 1.0.22 长句锚点压缩：48 条长锚点装进 600 预算且活跃层不饿死；
+    /// 入库短式封顶 40 字。
+    #[test]
+    fn forty_eight_long_anchors_fit_600_with_active_reserve() {
+        let anchors: Vec<String> = (0..CORE_ANCHOR_CAP)
+            .map(|i| {
+                format!("约定{i}：这个周六早上一起去海边看日出，记得带上相机和野餐垫，还有防晒霜")
+            })
+            .collect();
+        let active: Vec<String> = (0..5)
+            .map(|i| format!("活跃记忆{i}：最近在聊登山装备和露营计划的细节安排"))
+            .collect();
+        let (kept_anchors, relevant, _, _) =
+            fit_budget_layered(anchors, active, vec![], vec![], vec![]);
+        assert_eq!(
+            kept_anchors.len(),
+            CORE_ANCHOR_CAP,
+            "48 条锚点应压缩后全量注入: {}",
+            kept_anchors.len()
+        );
+        let anchor_tokens: usize = kept_anchors.iter().map(|a| est_tokens(a)).sum();
+        let relevant_tokens: usize = relevant.iter().map(|a| est_tokens(a)).sum();
+        assert!(
+            anchor_tokens + relevant_tokens <= TOKEN_BUDGET,
+            "三层总量 {} 突破 600",
+            anchor_tokens + relevant_tokens
+        );
+        assert!(
+            relevant_tokens >= 60,
+            "活跃层保底预留不得饿死: relevant={relevant_tokens} {relevant:?}"
+        );
+        assert!(
+            kept_anchors.iter().all(|a| a.contains("海边")),
+            "压缩须保留事项关键词而非盲截: {:?}",
+            &kept_anchors[..2]
+        );
+
+        // 入库短式：长句进核心层封顶 ANCHOR_STORE_CHAR_CAP。
+        let mut sess = SessionMemory::default();
+        store_memory_layered(
+            &mut sess,
+            "s-short",
+            "约定",
+            "约定：这个周六早上一起去海边看日出，记得带上相机和野餐垫，还有防晒霜和帐篷",
+            9,
+            TAU_CORE,
+            1,
+            Some(7),
+        );
+        assert_eq!(sess.mem.len(), 1);
+        assert!(
+            sess.mem[0].c.chars().count() <= ANCHOR_STORE_CHAR_CAP,
+            "锚点存短式: {}",
+            sess.mem[0].c
+        );
+        assert!(
+            sess.mem[0].c.contains("海边"),
+            "短式保留关键词: {}",
+            sess.mem[0].c
+        );
+        assert_eq!(sess.mem[0].src_ids, vec![7]);
     }
 }

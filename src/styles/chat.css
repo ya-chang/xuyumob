@@ -290,6 +290,10 @@
 .chat-page .msg-bubble--friend {
   background: var(--bubble-other);
   color: var(--ink);
+  /* 1.0.22 玻璃面：--bubble-other 默认不透明现值、--bubble-blur 默认 0，
+     玻璃包改半透 + 设 --bubble-blur 后才模糊；无支持时 tokens 回退不透明。 */
+  -webkit-backdrop-filter: blur(var(--bubble-blur, 0px)) saturate(110%);
+  backdrop-filter: blur(var(--bubble-blur, 0px)) saturate(110%);
 }
 /* 气泡小尾巴（外观页开关，--bubble-tail-size 0=关）：靠头像侧三角，色随气泡填充；
    描边模式下尾巴色随边框色。 */
@@ -316,6 +320,8 @@
 .chat-page .msg-bubble--emoji {
   background: transparent;
   padding: 0;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
 }
 
 .chat-page .msg-bubble--emoji img {
@@ -442,6 +448,8 @@
   margin: 2px 0 4px;
   padding: 10px 14px;
   background: var(--bubble-other);
+  -webkit-backdrop-filter: blur(var(--bubble-blur, 0px)) saturate(110%);
+  backdrop-filter: blur(var(--bubble-blur, 0px)) saturate(110%);
   border: none;
   border-radius: var(--bubble-radius, 18px);
   border-top-left-radius: 6px;
@@ -962,15 +970,19 @@
 
 /* 胶囊（1.0.18 模块A 高 44）：单行总高精确 44 = 边框 2 + 上下 padding 3+3
    + textarea 36；多行时 textarea 长高（max 98 内滚），图标贴底。
-   圆角 22、纯白、1px line-2 边+柔影。ChatPage 自适应高钳制 min 46 需改 36。 */
+   圆角 22、1px line-2 边+柔影。ChatPage 自适应高钳制 min 46 需改 36。
+   1.0.22 玻璃面：底色 --glass / 柔影 --glass-shadow 默认均为现值，
+   主题包改半透后 backdrop blur+saturate(110%) 显形；无支持时 tokens 回退不透明。 */
 .chat-page .chat-pill {
   flex: 1;
   min-width: 0;
   display: flex;
   align-items: flex-end;
-  background: var(--surface);
+  background: var(--glass);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(110%);
+  backdrop-filter: blur(var(--glass-blur)) saturate(110%);
   border: 1px solid var(--line-2);
-  box-shadow: 0 2px 14px rgba(28, 30, 33, 0.05);
+  box-shadow: var(--glass-shadow);
   border-radius: 22px;
   padding: 3px 4px 3px 14px;
   min-height: 44px;

@@ -131,7 +131,7 @@ const MOCK_INJECT = `(() => {
       { id: "demo-prompt", name: "温柔话术", version: "1.0.1", kind: "prompt", author: "社区",
         description: "低压力安慰话术库", permissions: [], scope: "global", enabled: false },
     ],
-    plugin_registry_fetch: { source_url: "https://xuyu.lxi.be/plugins/registry.json", items: [
+    plugin_registry_fetch: { sourceUrl: "https://xuyu.lxi.be/plugins/registry.json", items: [
       { id: "demo-theme", name: "暮山主题", version: "1.1.0", kind: "theme", author: "官方",
         description: "清冷蓝灰配色，圆润边角（含深色变量）", permissions: [], scope: "", size: 24576,
         downloadUrl: "https://xuyu.lxi.be/plugins/demo-theme.xuyu-plugin", sha256: "00" },

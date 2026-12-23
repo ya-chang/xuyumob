@@ -48,8 +48,32 @@ pub const BACKUP_ZIP_LIMITS: ZipLimits = ZipLimits {
     ratio_guard: false,
 };
 
-/// 主题包样式变量白名单（桌面五段）：只允许这五段设计变量，且不允许脚本/网络/外链。
-const THEME_VAR_PREFIXES: [&str; 5] = ["--color-", "--radius-", "--shadow-", "--font-", "--space-"];
+/// 主题包样式变量白名单：桌面五段 + 1.0.22 玻璃/气泡段（--glass-/--bubble-），
+/// 另加基础色与 --glass 本体的精确名单（见 THEME_VAR_EXACT）；
+/// 不允许脚本/网络/外链（值校验见 check_theme_variables）。
+const THEME_VAR_PREFIXES: [&str; 7] = [
+    "--color-",
+    "--radius-",
+    "--shadow-",
+    "--font-",
+    "--space-",
+    "--glass-",
+    "--bubble-",
+];
+/// 精确变量名（无段前缀的基础 token + --glass 本体，--glass- 前缀盖不住它）。
+const THEME_VAR_EXACT: [&str; 11] = [
+    "--glass",
+    "--bg",
+    "--surface",
+    "--surface-2",
+    "--ink",
+    "--ink-2",
+    "--ink-3",
+    "--accent",
+    "--accent-soft",
+    "--line",
+    "--line-2",
+];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -418,14 +442,16 @@ pub(crate) fn check_plugin_id(id: &str) -> Result<(), DbError> {
     Ok(())
 }
 
-/// 主题包变量白名单校验：变量名必须落在五段前缀内；值禁止脚本/外链/规则注入。
+/// 主题包变量白名单校验：变量名必须落在前缀段或精确名单内；值禁止脚本/外链/规则注入。
 fn check_theme_variables(json_text: &str) -> Result<serde_json::Value, DbError> {
     let value: serde_json::Value =
         serde_json::from_str(json_text).map_err(|_| err("主题包 variables.json 不是合法 JSON"))?;
     let obj = value.as_object().ok_or_else(|| err("主题包 variables.json 必须是对象"))?;
     for (k, v) in obj {
-        if !THEME_VAR_PREFIXES.iter().any(|p| k.starts_with(p)) {
-            return Err(err(format!("主题包含越权变量：{k}（只允许五段设计变量）")));
+        if !THEME_VAR_PREFIXES.iter().any(|p| k.starts_with(p))
+            && !THEME_VAR_EXACT.contains(&k.as_str())
+        {
+            return Err(err(format!("主题包含越权变量：{k}（只允许设计变量白名单）")));
         }
         let s = v.as_str().ok_or_else(|| err(format!("主题变量 {k} 的值必须是字符串")))?;
         let lower = s.to_ascii_lowercase();

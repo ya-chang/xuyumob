@@ -252,7 +252,6 @@ pub fn backup_auto_run(
         max_copies.clamp(1, 100) as usize,
         interval_days.clamp(0, 3650),
         env!("CARGO_PKG_VERSION"),
-        Some(&mut on_progress),
     )
     .map_err(|e| e.to_string())
 }
@@ -308,7 +307,7 @@ fn upload_dir(state: &AppState) -> std::path::PathBuf {
     state.data_dir.join("import-uploads")
 }
 
-fn upload_path(state: &AppState, upload_id: &str) -> Result<std::path::PathBuf, String> {
+pub(crate) fn upload_path(state: &AppState, upload_id: &str) -> Result<std::path::PathBuf, String> {
     // id 形态 upload-<ms>-<hex>，白名单校验防路径穿越
     let ok = upload_id.starts_with("upload-")
         && upload_id.len() <= 64

@@ -62,7 +62,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
   // 导入侧密码（加密备份 / 加密 .xuyu 单朋友包共用）
   const [importPw, setImportPw] = useState("");
   // M9⑩：单朋友 .xuyu 包导入预览
-  const [packPreview, setPackPreview] = useState<{ b64: string; view: FriendPackPreviewView; fileName: string } | null>(null);
+  const [packPreview, setPackPreview] = useState<{ uploadId: string; view: FriendPackPreviewView; fileName: string } | null>(null);
   const [packBusy, setPackBusy] = useState(false);
   const packRef = useRef<HTMLInputElement | null>(null);
   const [conflict, setConflict] = useState(false);
@@ -245,32 +245,41 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
   };
 
   // M9⑩：单朋友 .xuyu 包导入（预览 → 合并/覆盖恢复；与全量备份分开入口）
+  // 1.0.22：改走分片上传 + 文件版流式预览/导入（与全量备份同通道），
+  // >512MB 包不再整文件 readAsDataURL 进 WebView 内存。
   const onPickPack = async (file: File) => {
-    const tooLarge = fileTooLarge(file, FILE_LIMITS.backup, "单朋友数据包");
+    const tooLarge = fileTooLarge(file, FILE_LIMITS.backupStream, "单朋友数据包");
     if (tooLarge) { setToast(tooLarge); return; }
     setPackBusy(true);
+    // 换文件时放弃上一份未导入的上传，防 .part 残留堆积
+    if (packPreview?.uploadId) void backupApi.abortUpload(packPreview.uploadId).catch(() => undefined);
+    setPackPreview(null);
+    let uploadId: string | null = null;
     try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(new Error("读取文件失败"));
-        reader.readAsDataURL(file);
-      });
-      const b64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
-      const view = await m9Api.friendPackPreview(b64, importPw || null);
-      setPackPreview({ b64, view, fileName: file.name });
+      uploadId = await uploadBackupFile(file, (sent, total) => setUploadProgress({ sent, total }));
+      const view = await m9Api.friendPackPreviewUpload(uploadId, importPw || null);
+      setPackPreview({ uploadId, view, fileName: file.name });
     } catch (e) {
+      if (uploadId) void backupApi.abortUpload(uploadId).catch(() => undefined);
       setToast(`数据包校验未通过，现有数据未改动：${String(e)}`);
     } finally {
       setPackBusy(false);
+      setUploadProgress(null);
     }
+  };
+
+  // 取消单朋友包预览：放弃分片上传，清理后端 .part
+  const closePackPreview = () => {
+    if (packPreview?.uploadId) void backupApi.abortUpload(packPreview.uploadId).catch(() => undefined);
+    setPackPreview(null);
   };
 
   const doPackImport = async (mode: "merge" | "overwrite") => {
     if (!packPreview || packBusy) return;
     setPackBusy(true);
     try {
-      const rep = await m9Api.friendPackImport(packPreview.b64, importPw || null, mode);
+      // 成功后端删 .part；失败保留上传，可改密码/模式重试（取消才 abort）
+      const rep = await m9Api.friendPackImportUpload(packPreview.uploadId, importPw || null, mode);
       setReport(rep);
       setPackPreview(null);
       setToast(mode === "merge" ? "已合并恢复这位朋友" : "已覆盖恢复这位朋友");
@@ -279,6 +288,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
       setToast(`恢复失败，现有数据未改动：${String(e)}`);
     } finally {
       setPackBusy(false);
+      setImportProgress(null);
     }
   };
 
@@ -473,6 +483,11 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
                 }}
               />
             </div>
+            {packBusy && uploadProgress ? (
+              <p className="placeholder-note" role="status" data-testid="p13-pack-upload-progress">
+                正在读取单朋友数据包 {fmtBytes(uploadProgress.sent)} / {fmtBytes(uploadProgress.total)}
+              </p>
+            ) : null}
             {busy === "preview" && uploadProgress ? (
               <p className="placeholder-note" role="status" data-testid="p13-upload-progress">
                 正在读取备份文件 {fmtBytes(uploadProgress.sent)} / {fmtBytes(uploadProgress.total)}
@@ -620,7 +635,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
       {/* 导入预览（O2A：内容构成/来源版本/Key 重填明示） */}
       {/* M9⑩：单朋友包预览 → 合并 / 覆盖恢复 */}
       {packPreview ? (
-        <Sheet onClose={() => setPackPreview(null)} testId="p13-pack-preview" closeDisabled={packBusy} title={<>恢复这位朋友</>}>
+        <Sheet onClose={closePackPreview} testId="p13-pack-preview" closeDisabled={packBusy} title={<>恢复这位朋友</>}>
           <p className="hint-line">
             {packPreview.fileName} · {packPreview.view.encrypted ? "已加密（密码验证通过）" : "未加密"} ·
             来自絮语 {packPreview.view.appVersion}（格式 {packPreview.view.format}）
@@ -639,6 +654,13 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
               </li>
             ) : null}
           </ul>
+          {packBusy && importProgress ? (
+            <p className="hint-line" role="status" data-testid="p13-pack-import-progress">
+              {importProgress.phase === "file"
+                ? `正在恢复文件 ${importProgress.filesDone}/${importProgress.filesTotal}`
+                : `正在导入${importProgress.table ? ` ${importProgress.table}` : ""} ${importProgress.rowsDone}/${importProgress.rowsTotal} 行`}
+            </p>
+          ) : null}
           <div className="leave-actions">
             <button type="button" className="ghost-button" data-testid="p13-pack-merge"
               disabled={packBusy} onClick={() => void doPackImport("merge")}>
@@ -648,7 +670,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
               disabled={packBusy} onClick={() => void doPackImport("overwrite")}>
               覆盖恢复（先留快照，可回滚）
             </button>
-            <button type="button" className="ghost-button" disabled={packBusy} onClick={() => setPackPreview(null)}>取消</button>
+            <button type="button" className="ghost-button" disabled={packBusy} onClick={closePackPreview}>取消</button>
           </div>
         </Sheet>
       ) : null}

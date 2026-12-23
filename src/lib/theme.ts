@@ -11,7 +11,7 @@ export interface ThemeConfig {
   smooth: number; // 0-100 圆滑程度（全局含导航栏/弹窗/输入栏）
   fontScale: number; // 85-130 应用字号（%）：唯一倍率 --font-scale，tokens --fs-* 阶梯同源乘算；系统字号（textZoom）在其外叠加
   chatBg: string | null; // 全局聊天背景（压缩后 data URL）
-  /** P11 主题包叠加变量（五段白名单，已在 Rust 侧校验）；空对象=未启用主题包 */
+  /** P11 主题包叠加变量（白名单已在 Rust 侧校验，含 1.0.22 玻璃/气泡/基础色变量）；空对象=未启用主题包 */
   cssVars?: Record<string, string>;
 }
 
@@ -186,7 +186,7 @@ export function applyTheme(cfg: ThemeConfig): void {
     root.style.setProperty("--color-accent-soft", hexToRgba(cfg.accent, 0.12));
   }
 
-  // P11 主题包变量叠加（五段白名单已校验；后应用覆盖用户手调，停用即移除）
+  // P11 主题包变量叠加（白名单已校验；后应用覆盖用户手调，停用即移除）
   // M4 审计④：先清上一次主题包写入的变量，防旧包变量残留叠加。
   const nextVars: Record<string, string> = {};
   for (const [k, v] of Object.entries(cfg.cssVars ?? {})) {

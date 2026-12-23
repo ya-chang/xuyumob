@@ -1051,6 +1051,11 @@ impl ChatEngine {
         }
 
         self.memory.set_character(&params.friend_id);
+        // 1.0.22 人设优先：把本轮人设写入会话记忆，AI 自述抽取时与人设
+        // 冲突/重复的自述不入库（此前 set_persona 从未被调用，persona 恒空）。
+        if let Some(persona) = params.persona.as_deref().filter(|p| !p.trim().is_empty()) {
+            self.memory.set_persona(&params.friend_id, persona);
+        }
         self.emotion.set_character(&params.friend_id);
 
         // 2. 情感（真实实现）：本地识别 + 11 维状态机 + 豆包三态机 + 和好判断。
