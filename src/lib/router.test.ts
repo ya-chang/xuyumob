@@ -1,6 +1,9 @@
 import { describe, expect, it } from "vitest";
 import {
   HOME_PATH,
+  handleSystemBack,
+  registerBackInterceptor,
+  setLeaveGuard,
   SECONDARY_ROUTES,
   TABS,
   getNavSnapshot,
@@ -194,5 +197,60 @@ describe("路由参数与 depth 语义", () => {
     expect((window.history.state as { depth: number }).depth).toBe(2);
     const r = getNavSnapshot().route;
     if (r.kind === "secondary") expect(r.params.friendId).toBe("f2");
+  });
+});
+
+describe("handleSystemBack 系统返回接管（1.0.18）", () => {
+  it("非消息 Tab 返回回消息 Tab，不退出", () => {
+    reset("/");
+    initRouter();
+    navigate("/moments");
+    let exited = false;
+    expect(handleSystemBack({ exit: () => { exited = true; } })).toBe("home");
+    expect(getNavSnapshot().route).toEqual({ kind: "tab", tab: "messages" });
+    expect(exited).toBe(false);
+  });
+
+  it("消息 Tab 第一次提示、2s 内第二次才退出、超时重新提示", () => {
+    reset("/");
+    initRouter();
+    let hints = 0;
+    let exits = 0;
+    const deps = { onExitHint: () => { hints += 1; }, exit: () => { exits += 1; } };
+    expect(handleSystemBack({ ...deps, now: 10_000 })).toBe("exit-hint");
+    expect(handleSystemBack({ ...deps, now: 13_000 })).toBe("exit-hint"); // 超时不退出
+    expect(exits).toBe(0);
+    expect(handleSystemBack({ ...deps, now: 14_000 })).toBe("exit");
+    expect(hints).toBe(2);
+    expect(exits).toBe(1);
+  });
+
+  it("顶层弹层优先于 Tab 语义，closeDisabled 吞掉可重复", () => {
+    reset("/");
+    initRouter();
+    navigate("/moments");
+    let closes = 0;
+    const off = registerBackInterceptor(() => { closes += 1; return true; });
+    expect(handleSystemBack()).toBe("layer");
+    expect(handleSystemBack()).toBe("layer"); // 吞掉不消费状态，第二次仍是弹层
+    expect(closes).toBe(2);
+    expect(getNavSnapshot().route).toEqual({ kind: "tab", tab: "moments" });
+    off();
+    expect(handleSystemBack()).toBe("home");
+  });
+
+  it("二级页守卫拦截不退栈，放行后退栈", async () => {
+    reset("/");
+    initRouter();
+    navigate("/contacts");
+    navigate("/friend-edit/f1");
+    setLeaveGuard(() => false);
+    expect(handleSystemBack()).toBe("guard");
+    expect(getNavSnapshot().route.kind).toBe("secondary");
+    setLeaveGuard(() => true);
+    expect(handleSystemBack()).toBe("back");
+    await new Promise((r) => setTimeout(r, 20));
+    expect(getNavSnapshot().route).toEqual({ kind: "tab", tab: "contacts" });
+    setLeaveGuard(null);
   });
 });

@@ -46,7 +46,8 @@ import {
   type RestReplyMode,
 } from "../lib/presence";
 import { STICKERS, stickerDataUrl } from "../lib/stickers";
-import { fmtTime, renderRich } from "../lib/chat-format";
+import { fmtTime, plainTextPreview, renderRich } from "../lib/chat-format";
+import { isLongFormReply, resolveModelWindow, windowSourceLabel } from "../lib/model-window";
 import { m9Api } from "../lib/api";
 import type { ContextUsageView, MemoryEntryView, MemoryLayerStatsView, PromptPackView } from "../lib/api";
 import { compressImage } from "../lib/image";
@@ -375,7 +376,7 @@ const MessageBubble = memo(function MessageBubble({
           >
             <span className="msg-quote__author">{quoteView.author}</span>
             <span className="msg-quote__text">
-              {quoteView.text.startsWith("data:") ? "[表情]" : quoteView.text}
+              {quoteView.text.startsWith("data:") ? "[表情]" : plainTextPreview(quoteView.text)}
             </span>
           </button>
         ) : null;
@@ -422,7 +423,10 @@ const MessageBubble = memo(function MessageBubble({
       ) : (
         <span className="msg-avatar-spacer" aria-hidden="true" />
       )}
-      <div className="msg-bubble-wrap">
+      <div
+        className="msg-bubble-wrap"
+        style={isGroupFirst && groupThinking && showThinking ? { width: "min(72vw, 420px)" } : undefined}
+      >
         {row.contentType === "emoji" ? quoteEl : null}
         {isGroupFirst && groupThinking && showThinking ? (
           <div className="msg-thinking" data-testid={`thinking-${row.id}`}>
@@ -432,9 +436,9 @@ const MessageBubble = memo(function MessageBubble({
               onClick={() => setThinkOpen((v) => !v)}
             >
               <Icon name={thinkOpen ? "chevron-down" : "chevron-right"} size={14} />
-              模型思考（非朋友发言）
+              模型思考
             </button>
-            {thinkOpen ? <p className="msg-thinking__body"><span className="msg-thinking__note">以下为模型内部推理，不是朋友说的话</span>{groupThinking}</p> : null}
+            {thinkOpen ? <div className="msg-thinking__body">{renderRich(groupThinking)}</div> : null}
           </div>
         ) : null}
         {row.contentType === "emoji" ? (
@@ -500,6 +504,7 @@ const MessageBubble = memo(function MessageBubble({
             <div
               className={`msg-bubble ${mine ? "msg-bubble--mine" : "msg-bubble--friend"}`}
               key={`${row.id}-chunk-${ci}`}
+              style={isGroupFirst && groupThinking && showThinking ? { alignSelf: "stretch" } : undefined}
             >
               {ci === 0 ? quoteEl : null}
               {chunk.startsWith(FRIEND_CARD_PREFIX) ? (
@@ -691,6 +696,8 @@ export function ChatPage({
   const [packPrompts, setPackPrompts] = useState<Array<{ packName: string; scope: string; label: string; text: string }>>([]);
   const [packEmojis, setPackEmojis] = useState<Array<{ packName: string; items: Array<[string, string]> }>>([]);
   const [menuFor, setMenuFor] = useState<ChatMessageRow | null>(null);
+  // 长文合并气泡的全部行 id（存量分条行合并展示时，删除须整组删不留残片）
+  const [menuMergedIds, setMenuMergedIds] = useState<string[]>([]);
   // 临时提示词芯片开关态（定版 .pack-chip-on）：选中即插入输入框、取消即移除，
   // 发送后自动清选（仅本次）；键 = packName|label|text。
   const [tempChips, setTempChips] = useState<ReadonlySet<string>>(new Set());
@@ -723,9 +730,8 @@ export function ChatPage({
   const [packFormOpen, setPackFormOpen] = useState(false);
   // 1.0.16 简洁：新建提示词包默认仅当前朋友（防全局误伤所有朋友）
   const [packForm, setPackForm] = useState({ name: "", content: "", scope: "friend" });
-  // 高级区折叠（默认收起）：聊天设置提示词包入口 / 占用明细五层对账
+  // 高级区折叠（默认收起）：聊天设置提示词包入口
   const [settingsAdvancedOpen, setSettingsAdvancedOpen] = useState(false);
-  const [usageAdvancedOpen, setUsageAdvancedOpen] = useState(false);
   // M9⑪：附件（图片/拍照/文件/语音）隐藏选择器
   const imagePickRef = useRef<HTMLInputElement | null>(null);
   const cameraPickRef = useRef<HTMLInputElement | null>(null);
@@ -791,6 +797,7 @@ export function ChatPage({
     setPanel("none");
     setMenuFor(null); setSettingsOpen(false); setTempChips(new Set());
     setUsageOpen(false); setTurnUsageFor(null); setMemoryOpen(false);
+    setCtxUsage(null); setCtxLoadError(false); // 上下文占用每角色独立，切人不串上一位
     setPacksOpen(false); setSearchOpen(false); setClearConfirm(false);
     if (voiceRef.current) { try { voiceRef.current.abort(); } catch { /* 已停 */ } voiceRef.current = null; }
     setVoiceOn(false); setVoiceInterim("");
@@ -804,7 +811,6 @@ export function ChatPage({
     setScheduleOnState(scheduleOnOverride(friendId) ?? true);
     setRestModeState(restReplyOverride(friendId) ?? "normal");
     setSettingsAdvancedOpen(false);
-    setUsageAdvancedOpen(false);
     setNow(new Date());
   }, [friendId]);
 
@@ -853,12 +859,16 @@ export function ChatPage({
   }, []);
   useEffect(() => { reloadDbPacks(); }, [reloadDbPacks]);
 
-  // M9⑤：上下文分层用量——占用明细高级区展开时才取（1.0.16 五层对账收高级，默认不加载）。
+  // 上下文分层用量（人设/记忆/历史）：点开占用明细即取，只查当前朋友（每角色独立）。
   useEffect(() => {
-    if (!usageOpen || !usageAdvancedOpen) return;
+    if (!usageOpen) return;
+    let alive = true;
     setCtxLoadError(false);
-    void m9Api.contextUsage(friendId).then(setCtxUsage).catch(() => { setCtxUsage(null); setCtxLoadError(true); });
-  }, [usageOpen, usageAdvancedOpen, friendId]);
+    void m9Api.contextUsage(friendId)
+      .then((v) => { if (alive) setCtxUsage(v); })
+      .catch(() => { if (alive) { setCtxUsage(null); setCtxLoadError(true); } });
+    return () => { alive = false; };
+  }, [usageOpen, friendId]);
 
   // M9④：记忆三层——打开记忆抽屉时取条数/条目/本轮注入量。
   const reloadMemory = useCallback(() => {
@@ -1021,7 +1031,7 @@ export function ChatPage({
     const el = inputRef.current;
     if (!el) return;
     el.style.height = "auto";
-    el.style.height = `${Math.min(110, Math.max(46, el.scrollHeight))}px`;
+    el.style.height = `${Math.min(98, Math.max(36, el.scrollHeight))}px`;
   }, [input]);
 
   // P14（M4 审计① P1）：读取聊天偏好，回车/分条/语速/通知全部真实消费。
@@ -1195,7 +1205,7 @@ export function ChatPage({
       const p = prefsRef.current;
       if (e.status === "done" && !inQuietHours(new Date(), p.quietStart, p.quietEnd)) {
         const last = [...e.rows].reverse().find((r) => r.role === "assistant");
-        const preview = (last?.content ?? "回复完成").slice(0, 40);
+        const preview = plainTextPreview(last?.content ?? "回复完成").slice(0, 40);
         // 1.0.14 三开关正交、各管一段：提示音总开关（默认关）管页内播放与系统通知声音，
         // 振动开关（默认开）管振动，新消息提示（默认开）只管系统通知栏推送。
         // 免打扰时段内整块不触发（上层已判）。
@@ -1674,7 +1684,7 @@ export function ChatPage({
       if (seq !== searchSeqRef.current) return;
       // 后端搜索不可用时退回已加载消息内查找（诚实标注范围）
       setSearchHits(bubbles.filter((b) => b.row.content.includes(q))
-        .map((b) => ({ messageId: b.row.id, snippet: b.row.content.slice(0, 80), createdAt: b.row.createdAt })));
+        .map((b) => ({ messageId: b.row.id, snippet: plainTextPreview(b.row.content).slice(0, 80), createdAt: b.row.createdAt })));
       showToast("后端搜索不可用，仅在已加载消息中查找");
     } finally {
       if (seq === searchSeqRef.current) setSearchState("done");
@@ -1696,29 +1706,89 @@ export function ChatPage({
     return () => clearTimeout(timer);
   }, [searchOpen, searchQuery, runSearch]);
 
-  // ---- 上下文条口径（1.0.14）：本轮输入 = 最近一轮回复组末行的真实 usageInput，
-  // 与气泡下「本条消耗」同源对账（输入 + 输出 = 消耗），不做本地估算。
-  // 首轮无数据时显示「发送后显示」；窗口取朋友绑定 contextWindow，未知只显示本轮输入并标注。
+  // ---- 上下文条口径（1.0.18）：每角色独立——只认当前朋友自己的消息行；
+  // 占用分子 = 最近一轮真实 usageInput（上轮输入，与气泡下「本条消耗」同源
+  // 对账：输入 + 输出 = 消耗），不做本地估算。无 usage 拆状态文案，不借
+  // 「发送后显示」说假话：没发过 / 发过但服务商未返回用量 / 已停止未返回。
+  // 窗口：已保存（绑定覆盖→服务商配置，后端 chat_init 已回退）> 内置标注表 > 未知，
+  // 来源明示。点条开历史详情（人设/记忆/历史分层，无本轮行）。
   const contextEstimate = useMemo(() => {
     let used: number | null = null;
     let output: number | null = null;
     let total: number | null = null;
+    let hasAssistant = false;
+    let lastAssistantStatus: string | null = null;
     for (let i = bubbles.length - 1; i >= 0; i--) {
       const row = bubbles[i].row;
-      if (row.role === "assistant" && row.usageInput != null) {
+      if (row.friendId !== friendId) continue; // 每角色独立：上一位的行不串进来
+      if (row.role !== "assistant") continue;
+      if (!hasAssistant) {
+        hasAssistant = true;
+        lastAssistantStatus = row.status;
+      }
+      if (row.usageInput != null) {
         used = row.usageInput;
         output = row.usageOutput;
         total = row.usageTotal;
         break;
       }
     }
+    const resolved = resolveModelWindow({ model: init?.model, stored: init?.contextWindow });
+    const state: "never" | "no-usage" | "stopped" | "failed" | "ok" =
+      used != null ? "ok" : !hasAssistant ? "never" : lastAssistantStatus === "stopped" ? "stopped" : lastAssistantStatus === "failed" ? "failed" : "no-usage";
     return {
       used,
       output,
       total,
-      window: init?.contextWindow ?? null,
+      state,
+      window: resolved.window,
+      windowSource: resolved.source,
     };
-  }, [bubbles, init]);
+  }, [bubbles, init, friendId]);
+
+  // 长文单气泡（1.0.18）：后端新回复长文不再分条落库；存量已分条的长文组
+  // 前端合并为一个气泡展示（正文按原分片拼接还原，复制得全文原文）。
+  // 短闲聊分条组保持逐条。合并组 meta/usage 取组末行、思考取组内任一行。
+  const displayBubbles = useMemo(() => {
+    const out: Array<{ bubble: Bubble; ids: string[]; merged: boolean; index: number }> = [];
+    for (let i = 0; i < bubbles.length; i++) {
+      const b = bubbles[i];
+      const gid = b.row.replyGroupId;
+      if (gid && b.row.role === "assistant" && b.row.contentType === "text" && !b.attach) {
+        let j = i;
+        while (
+          j + 1 < bubbles.length &&
+          bubbles[j + 1].row.replyGroupId === gid &&
+          bubbles[j + 1].row.role === "assistant" &&
+          bubbles[j + 1].row.contentType === "text" &&
+          !bubbles[j + 1].attach
+        ) j++;
+        if (j > i) {
+          const group = bubbles.slice(i, j + 1);
+          const joined = group.map((x) => x.row.content).join("");
+          if (isLongFormReply(joined)) {
+            const last = group[group.length - 1];
+            out.push({
+              bubble: {
+                row: { ...last.row, id: b.row.id, content: joined, createdAt: b.row.createdAt },
+                chunks: [joined],
+                thinking: group.find((x) => x.thinking)?.thinking ?? null,
+                quote: b.quote,
+                attach: null,
+              },
+              ids: group.map((x) => x.row.id),
+              merged: true,
+              index: i,
+            });
+            i = j;
+            continue;
+          }
+        }
+      }
+      out.push({ bubble: b, ids: [b.row.id], merged: false, index: i });
+    }
+    return out;
+  }, [bubbles]);
 
   if (!init) {
     return (
@@ -1809,8 +1879,8 @@ export function ChatPage({
             )}
           </div>
         ) : null}
-        {bubbles.map((b, i) => {
-          const prev = bubbles[i - 1];
+        {displayBubbles.map(({ bubble: b, ids, merged, index: i }, di) => {
+          const prev = displayBubbles[di - 1]?.bubble;
           // 定版日分隔按自然日：跨天（或首条）插「今天/昨天/日期 + 时刻」，同日不插
           const showTime =
             !prev || new Date(b.row.createdAt).toDateString() !== new Date(prev.row.createdAt).toDateString();
@@ -1848,15 +1918,17 @@ export function ChatPage({
                 onTombstoneClick={() => showToast("原消息已删除")}
                 showThinking={showThinkingOn}
                 groupThinking={
-                  isGroupFirst(bubbles, i)
-                    ? (bubbles.find((x) => (b.row.replyGroupId ? x.row.replyGroupId === b.row.replyGroupId : x.row.id === b.row.id) && x.thinking)?.thinking ?? null)
-                    : null
+                  merged
+                    ? b.thinking
+                    : isGroupFirst(bubbles, i)
+                      ? (bubbles.find((x) => (b.row.replyGroupId ? x.row.replyGroupId === b.row.replyGroupId : x.row.id === b.row.id) && x.thinking)?.thinking ?? null)
+                      : null
                 }
-                isGroupLast={isGroupLast(bubbles, i)}
-                isGroupFirst={isGroupFirst(bubbles, i)}
+                isGroupLast={merged ? true : isGroupLast(bubbles, i)}
+                isGroupFirst={merged ? true : isGroupFirst(bubbles, i)}
                 timeShown={showTime}
                 quoteView={quoteView}
-                onLongPress={(row) => setMenuFor(row)}
+                onLongPress={(row) => { setMenuFor(row); setMenuMergedIds(ids); }}
                 onRetry={(row) => void retry(row)}
                 onAvatarDetail={() => navigate(b.row.role === "user" ? "/me" : `/friend/${friendId}`)}
                 onQuoteClick={(bubble) => {
@@ -1868,38 +1940,46 @@ export function ChatPage({
             </div>
           );
         })}
-        {streamReasoning && showThinkingOn ? (
-          <div className="msg-row msg-row--no-select msg-row--friend" aria-live="polite" role="status">
+        {(streamReasoning && showThinkingOn) || streamBubbles.length > 0 ? (
+          <div
+            className="msg-row msg-row--no-select msg-row--friend"
+            data-testid={streamBubbles.length > 0 ? "stream-bubble" : "stream-thinking"}
+            aria-live="polite"
+            role="status"
+          >
             {init.avatar ? (
               <img src={init.avatar} alt="" className="msg-avatar" onError={hideBrokenImg} />
             ) : (
               <MsgAvatarPlaceholder name={friendDisplay} />
             )}
-            <div className="msg-bubble-wrap">
-              <div className="msg-thinking msg-thinking--streaming">
-                <p className="msg-thinking__body">思考中…{streamReasoning.slice(-80)}</p>
-              </div>
-            </div>
-          </div>
-        ) : null}
-        {streamBubbles.length > 0 ? (
-          <div className="msg-row msg-row--no-select msg-row--friend" data-testid="stream-bubble" aria-live="polite" role="status">
-            {init.avatar ? (
-              <img src={init.avatar} alt="" className="msg-avatar" onError={hideBrokenImg} />
-            ) : (
-              <MsgAvatarPlaceholder name={friendDisplay} />
-            )}
-            <div className="msg-bubble-wrap">
-              {streamBubbles
-                .slice(0, Math.min(revealCount + 1, streamBubbles.length))
-                .map((chunk, ci) => (
-                  <div className="msg-bubble msg-bubble--friend" key={`stream-${ci}-${chunk.slice(0, 24)}`}>
-                    {renderRich(chunk)}
-                    {ci === Math.min(revealCount + 1, streamBubbles.length) - 1 && ci === streamBubbles.length - 1 ? (
-                      <span className="msg-cursor" aria-hidden="true" />
-                    ) : null}
-                  </div>
-                ))}
+            <div
+              className="msg-bubble-wrap"
+              style={streamReasoning && showThinkingOn ? { width: "min(72vw, 420px)" } : undefined}
+            >
+              {streamReasoning && showThinkingOn ? (
+                <div className="msg-thinking msg-thinking--streaming">
+                  <div className="msg-thinking__body">{renderRich(streamReasoning.slice(-400))}</div>
+                </div>
+              ) : null}
+              {streamBubbles.length > 0
+                ? (() => {
+                    const joined = streamBubbles.join("");
+                    // 长文流式单气泡（不按分条节奏逐条冒）；短回复保持分条呈现
+                    const chunks = isLongFormReply(joined)
+                      ? [joined]
+                      : streamBubbles.slice(0, Math.min(revealCount + 1, streamBubbles.length));
+                    return chunks.map((chunk, ci) => (
+                      <div
+                        className="msg-bubble msg-bubble--friend"
+                        key={`stream-${ci}-${chunk.slice(0, 24)}`}
+                        style={streamReasoning && showThinkingOn ? { alignSelf: "stretch" } : undefined}
+                      >
+                        {renderRich(chunk)}
+                        {ci === chunks.length - 1 ? <span className="msg-cursor" aria-hidden="true" /> : null}
+                      </div>
+                    ));
+                  })()
+                : null}
             </div>
           </div>
         ) : null}
@@ -1942,7 +2022,7 @@ export function ChatPage({
             onClick={() => void jumpToQuote(null, quote, quoteId)}
           >
             <span className="chat-quote__text">
-              引用 {quoteRole === "user" ? "我" : friendDisplay}：{quote.startsWith("data:") ? "[表情]" : quote.slice(0, 60)}
+              引用 {quoteRole === "user" ? "我" : friendDisplay}：{quote.startsWith("data:") ? "[表情]" : plainTextPreview(quote).slice(0, 60)}
             </span>
           </button>
           <button
@@ -1961,12 +2041,12 @@ export function ChatPage({
       ) : null}
 
       {/* 未绑模型：定版无常驻条，输入可打字，点发送才弹绑定引导（guardBound） */}
-      {/* 上下文条（常驻输入框上方）：本轮输入 = 最近一轮真实 usageInput，
-          与本条消耗对账（输入+输出=消耗）；70% 黄 90% 红 */}
+      {/* 上下文条（常驻输入框上方，每角色独立）：上轮输入 = 最近一轮真实 usageInput，
+          与本条消耗对账（输入+输出=消耗）；点开历史详情；70% 黄 90% 红 */}
       <button
         type="button"
         className="chat-ctxbar pressable"
-        onClick={() => { setPanel("none"); setUsageAdvancedOpen(false); setUsageOpen(true); }}
+        onClick={() => { setPanel("none"); setUsageOpen(true); }}
         data-testid="chat-context-bar"
         aria-label="查看上下文占用明细"
       >
@@ -2017,10 +2097,16 @@ export function ChatPage({
             }`}
           >
             {contextEstimate.used == null
-              ? "发送后显示"
+              ? contextEstimate.state === "never"
+                ? "发送后显示"
+                : contextEstimate.state === "stopped"
+                  ? "已停止，未返回用量"
+                  : contextEstimate.state === "failed"
+                    ? "生成失败，未返回用量"
+                    : "服务商未返回用量"
               : contextEstimate.window
-                ? <>本轮输入 <span className="num-roll">{formatTokens(contextEstimate.used)}</span> · 窗口 <span className="num-roll">{formatTokens(contextEstimate.window)}</span> · <span className="num-roll">{contextEstimate.used / contextEstimate.window < 0.01 ? "<1" : Math.min(100, Math.round((contextEstimate.used / contextEstimate.window) * 100))}</span>%</>
-                : <>本轮输入 <span className="num-roll">{formatTokens(contextEstimate.used)}</span> Token · 窗口未知</>}
+                ? <>上轮输入 <span className="num-roll">{formatTokens(contextEstimate.used)}</span> · 窗口 <span className="num-roll">{formatTokens(contextEstimate.window)}</span> · <span className="num-roll">{contextEstimate.used / contextEstimate.window < 0.01 ? "<1" : Math.min(100, Math.round((contextEstimate.used / contextEstimate.window) * 100))}</span>%</>
+                : <>上轮输入 <span className="num-roll">{formatTokens(contextEstimate.used)}</span> Token · 窗口未知</>}
           </span>
         </span>
       </button>
@@ -2051,7 +2137,6 @@ export function ChatPage({
           rows={1}
           maxLength={MAX_MESSAGE_CHARS}
           aria-label={`发消息给${friendDisplay}`}
-          placeholder={`发消息给${friendDisplay}`}
           value={input}
           onChange={(e) => setInputPersist(e.target.value)}
           data-testid="chat-input"
@@ -2292,7 +2377,7 @@ export function ChatPage({
 
       {menuFor ? (
         <Sheet onClose={() => setMenuFor(null)} title={<>消息操作</>}>
-            <p className="sheet__hint chat-menu-preview msg-row--no-select">{menuFor.contentType === "emoji" ? "[表情]" : (attachLabel(menuFor) ?? menuFor.content.slice(0, 80)).trim() || "（空消息）"}</p>
+            <p className="sheet__hint chat-menu-preview msg-row--no-select">{menuFor.contentType === "emoji" ? "[表情]" : (attachLabel(menuFor) ?? plainTextPreview(menuFor.content).slice(0, 80)).trim() || "（空消息）"}</p>
             <div className="leave-actions chat-menu-actions">
               <button
                 type="button"
@@ -2315,7 +2400,7 @@ export function ChatPage({
                 className="ghost-button pressable"
                 data-testid="msg-action-speak"
                 onClick={() => {
-                  if (!speak(menuFor.content, prefs.ttsRate, prefs.ttsVoice)) showToast("当前设备不支持朗读");
+                  if (!speak(plainTextPreview(menuFor.content), prefs.ttsRate, prefs.ttsVoice)) showToast("当前设备不支持朗读");
                   setMenuFor(null);
                 }}
               >
@@ -2354,9 +2439,10 @@ export function ChatPage({
                 onClick={() => {
                   if (!lockAction("delete-message")) return;
                   const id = menuFor.id;
+                  const ids = menuMergedIds.length > 0 ? menuMergedIds : [id];
                   setMenuFor(null);
-                  void chatApi
-                    .deleteMessage(friendId, id)
+                  setMenuMergedIds([]);
+                  void Promise.all(ids.map((mid) => chatApi.deleteMessage(friendId, mid)))
                     .then(() => {
                       // 删除成功才取消引用，失败保留引用不误伤草稿
                       if (quoteId === id) {
@@ -2377,7 +2463,7 @@ export function ChatPage({
       {settingsOpen ? (
         <Sheet onClose={() => setSettingsOpen(false)} title={<>聊天设置</>} tall>
             <p className="sheet__hint">
-              绑定模型 {init.model ?? "未绑定"}（上下文窗口 {init.contextWindow != null ? <span className="num-roll">{formatTokens(init.contextWindow)}</span> : "未知"}）
+              绑定模型 {init.model ?? "未绑定"}（上下文窗口 {contextEstimate.window != null ? <><span className="num-roll">{formatTokens(contextEstimate.window)}</span> · {windowSourceLabel(contextEstimate.windowSource)}</> : "未知"}）
             </p>
             <div className="chat-setting-links">
               <button type="button" className="ghost-button pressable" data-testid="chat-setting-memory"
@@ -2515,54 +2601,45 @@ export function ChatPage({
         }} />
       {usageOpen ? (
         <Sheet onClose={() => setUsageOpen(false)} title={<>上下文占用明细</>}>
-            {/* 1.0.16 简洁：聊天内 Token 展示收此一面——默认只显真实 usage 总量+压缩唯一入口；
-                五层对账（后端分层估算）收高级折叠；累计/近7/30天/今日归「我的」Token 卡，不在此重复。 */}
+            {/* 1.0.18：总数行（上下文条）点开历史详情——只列人设/记忆/历史分层，
+                无本轮输入/输出行（本条用量在气泡下 meta 点开看）。每角色独立，
+                分层只查当前朋友。总数以服务商真实 usage 为准，分层为后端粗估。 */}
             <ul className="usage-list" data-testid="usage-detail">
-              <li>
-                本轮输入 <span className="num-roll">{formatTokens(contextEstimate.used)}</span> Token
-                {contextEstimate.output != null && contextEstimate.total != null
-                  ? <> + 输出 <span className="num-roll">{formatTokens(contextEstimate.output)}</span> = 本条消耗 <span className="num-roll">{formatTokens(contextEstimate.total)}</span> Token（与气泡下一致）</>
-                  : ""}
-                {contextEstimate.window && contextEstimate.used != null
-                  ? <>，占模型窗口 <span className="num-roll">{formatTokens(contextEstimate.window)}</span> 的 <span className="num-roll">{Math.min(100, Math.round((contextEstimate.used / contextEstimate.window) * 100))}</span>%</>
-                  : "（窗口未知，服务商未标注，不做推测）"}
-                。超过 70% 变黄、90% 变红并提示压缩。计数只来自接口真实用量，不做本地估算。
+              <li data-testid="usage-total-row">
+                总数（上轮输入，真实用量）：
+                {contextEstimate.used != null
+                  ? <><span className="num-roll">{formatTokens(contextEstimate.used)}</span> Token</>
+                  : contextEstimate.state === "never"
+                    ? "发送后显示"
+                    : contextEstimate.state === "stopped"
+                      ? "已停止，未返回用量"
+                      : contextEstimate.state === "failed"
+                        ? "生成失败，未返回用量"
+                        : "服务商未返回用量"}
+                {contextEstimate.window
+                  ? <> · 窗口 <span className="num-roll">{formatTokens(contextEstimate.window)}</span>（{windowSourceLabel(contextEstimate.windowSource)}）{contextEstimate.used != null ? <> · 占 <span className="num-roll">{Math.min(100, Math.round((contextEstimate.used / contextEstimate.window) * 100))}</span>%</> : null}</>
+                  : " · 窗口未知（服务商未标注、内置标注表未收录）"}
               </li>
             </ul>
-            <div className="accordion" data-testid="usage-advanced">
-              <button type="button" className="ghost-button pressable" data-testid="usage-advanced-toggle"
-                aria-expanded={usageAdvancedOpen}
-                onClick={() => setUsageAdvancedOpen((v) => !v)}>
-                高级 · 五层对账{usageAdvancedOpen ? " ▾" : " ▸"}
-              </button>
-              {usageAdvancedOpen ? (
-                <>
-                  {ctxLoadError ? <p className="form-error" role="alert">分层用量读取失败，关掉重开再试；上方本轮输入仍为真实值。</p> : null}
-                  <ul className="usage-list" data-testid="usage-layers">
-                    {/* 对账口径：后端 personaTokens 含提示词包块，故人设行拆净人设（persona−pack），
-                        提示词包单列但已计入三项合计的人设项、不重复加；思考不发送、不计入合计；
-                        三项合计=人设（含包）+记忆+历史，与后端 total 同口径。 */}
-                    <li>人设与世界设定（估算）：{ctxUsage ? `${formatTokens(Math.max(0, ctxUsage.personaTokens - (ctxUsage.promptPackTokens ?? 0)))} Token` : ctxLoadError ? "读取失败" : "加载中…"}{ctxUsage && (ctxUsage.promptPackTokens ?? 0) > 0 ? `（净人设，已扣除下方提示词包；人设项合计 ${formatTokens(ctxUsage.personaTokens)} Token）` : ""}</li>
-                    <li>记忆注入（估算，上限 {formatTokens(MEMORY_INJECT_CAP)}，仅记忆三层）：{ctxUsage ? `${formatTokens(ctxUsage.memoryTokens)} Token` : ctxLoadError ? "读取失败" : "加载中…"}</li>
-                    <li>提示词包（已启用 {packList.length} 个）：约 {formatTokens(init.promptPackTokens)} Token（已计入上方人设项与三项合计，不重复加；不占记忆的 {formatTokens(MEMORY_INJECT_CAP)}）</li>
-                    <li>对话历史与摘要（估算，与发送同窗口）：{ctxUsage ? `${formatTokens(ctxUsage.historyTokens)} Token` : ctxLoadError ? "读取失败" : "加载中…"}</li>
-                    <li>思考过程（估算，历史消息内）：{ctxUsage ? `${formatTokens(ctxUsage.thinkingTokens)} Token` : ctxLoadError ? "读取失败" : "加载中…"}（不随请求发送，不计入下方合计）</li>
-                    <li>三项合计（估算，人设含提示词包＋记忆＋历史{ctxUsage?.fromLastRound ? "，按最近一轮真实组装" : ""}）：{ctxUsage ? `${formatTokens(ctxUsage.personaTokens + ctxUsage.memoryTokens + ctxUsage.historyTokens)} Token` : "—"}{ctxUsage?.contextWindow ? ` / 模型窗口 ${formatTokens(ctxUsage.contextWindow)}` : "（窗口未知）"}</li>
-                    {ctxUsage && contextEstimate.used != null ? (
-                      <li>
-                        与本轮输入的差额：估算{ctxUsage.personaTokens + ctxUsage.memoryTokens + ctxUsage.historyTokens >= contextEstimate.used ? "多" : "少"}约 {formatTokens(Math.abs(ctxUsage.personaTokens + ctxUsage.memoryTokens + ctxUsage.historyTokens - contextEstimate.used))} Token
-                        （分层是后端粗估、真实输入以服务商计数为准，两者口径不同，差额只作参考）
-                      </li>
-                    ) : null}
-                  </ul>
-                  <p className="sheet__hint">
-                    {formatTokens(MEMORY_INJECT_CAP)} 只管记忆注入：人设与世界设定、已启用提示词包、对话历史与摘要另行计入。
-                    压缩把旧对话压成摘要，记忆锚点不受影响。分层是估算，只作占比参考，不计量；思考过程不发送、不在合计内。
-                  </p>
-                </>
-              ) : null}
-            </div>
+            {ctxLoadError ? <p className="form-error" role="alert">分层用量读取失败，关掉重开再试；上方总数仍为真实值。</p> : null}
+            <ul className="usage-list" data-testid="usage-layers">
+              <li>人设与世界设定（估算，含已启用提示词包）：{ctxUsage ? `${formatTokens(ctxUsage.personaTokens)} Token` : ctxLoadError ? "读取失败" : "加载中…"}</li>
+              <li>记忆注入（估算，上限 {formatTokens(MEMORY_INJECT_CAP)}，仅记忆三层）：{ctxUsage ? `${formatTokens(ctxUsage.memoryTokens)} Token` : ctxLoadError ? "读取失败" : "加载中…"}</li>
+              <li>对话历史与摘要（估算，与发送同窗口）：{ctxUsage ? `${formatTokens(ctxUsage.historyTokens)} Token` : ctxLoadError ? "读取失败" : "加载中…"}</li>
+              <li>三项合计（估算{ctxUsage?.fromLastRound ? "，按最近一轮真实组装" : ""}）：{ctxUsage ? `${formatTokens(ctxUsage.personaTokens + ctxUsage.memoryTokens + ctxUsage.historyTokens)} Token` : "—"}</li>
+            </ul>
+            <p className="sheet__hint">
+              占用按上轮输入计，本轮回复会在下一轮计入。分层是后端粗估，只作占比参考；
+              总数只来自接口真实用量，不做本地估算。超过 70% 变黄、90% 变红并提示压缩。
+              {formatTokens(MEMORY_INJECT_CAP)} 只管记忆注入，人设、提示词包、历史另行计入。
+            </p>
             <div className="leave-actions">
+              {!contextEstimate.window ? (
+                <button type="button" className="ghost-button pressable" data-testid="chat-ctx-set-window"
+                  onClick={() => { setUsageOpen(false); navigate(`/friend/${friendId}`); }}>
+                  去设置窗口<small className="menu-item__hint">在朋友详情绑定模型处填写</small>
+                </button>
+              ) : null}
               <button type="button" className="ghost-button pressable" disabled={compressing}
                 data-testid="chat-ctx-compress" onClick={() => void compressNow()}>
                 {compressing ? "压缩中…" : "立即压缩上下文"}<small className="menu-item__hint">旧对话压成摘要，释放占用</small>
@@ -2741,7 +2818,7 @@ export function ChatPage({
                   <li key={hit.messageId}>
                     <button type="button" className="chat-search-hit pressable" data-testid={`chat-search-hit-${hit.messageId}`}
                       onClick={() => { setSearchOpen(false); void jumpToId(hit.messageId); }}>
-                      <span className="chat-search-hit__text">{hit.snippet}</span>
+                      <span className="chat-search-hit__text">{plainTextPreview(hit.snippet)}</span>
                       {hit.createdAt ? <small>{fmtTime(hit.createdAt)}</small> : null}
                     </button>
                   </li>

@@ -1,7 +1,7 @@
 import { HoldConfirmButton } from "../components/HoldConfirm";
 import { Sheet } from "../components/Sheet";
 import { useToast } from "../hooks/useToast";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactElement } from "react";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
@@ -34,6 +34,12 @@ import {
 } from "./MomentPages";
 
 export { Avatar, LongPressable, avatarColor, useLongPress } from "../components/Avatar";
+
+// 封面裁剪器懒加载：动态 Tab 在首屏包内，裁剪器只在换封面时才需要，
+// 不为它拖重首屏（与 AppearancePage 共用同一 chunk）。
+const ImageCropper = lazy(() =>
+  import("../components/ImageCropper").then((m) => ({ default: m.ImageCropper })),
+);
 
 // ---------------------------------------------------------------------------
 // 共用小组件
@@ -1188,7 +1194,32 @@ function MomentsTab() {
   // 动态封面背景（可换、本地持久化）：settings 表 moments.cover 为准，
   // localStorage 镜像兜底（无后端预览环境）；空 = 默认蓝灰渐变。
   const [cover, setCover] = useState<string | null>(null);
-  // 简洁：封面编辑迁「主题外观」高级区，信息流只展示
+  // 封面入口回动态页（1.0.18）：点封面才浮现换/恢复默认胶囊，无提示文案、
+  // 无蓝色点按阴影（既定规则）；外观页高级区保留第二入口，同 key 不冲突。
+  const [coverActionsOpen, setCoverActionsOpen] = useState(false);
+  const [coverCropFile, setCoverCropFile] = useState<File | null>(null);
+  const [coverBusy, setCoverBusy] = useState(false);
+  const coverInputRef = useRef<HTMLInputElement>(null);
+  /** 先落 settings 表成功才更新 UI/镜像：失败明示且保留旧封面，
+   * 不假报成功、不让旧图在下次读取时「复活」盖掉新图（审计缺陷 1/2）。 */
+  const persistCover = async (dataUrl: string | null) => {
+    if (coverBusy) return;
+    setCoverBusy(true);
+    try {
+      await api.settingSet(SETTING_KEYS.momentsCover, dataUrl ?? "");
+      setCover(dataUrl);
+      try {
+        if (dataUrl) localStorage.setItem(SETTING_KEYS.momentsCover, dataUrl);
+        else localStorage.removeItem(SETTING_KEYS.momentsCover);
+      } catch { /* 配额不足时以 settings 表为准 */ }
+      setCoverActionsOpen(false);
+      setToast(dataUrl ? "封面已更新" : "已恢复默认封面");
+    } catch {
+      setToast("封面保存失败，再试一次");
+    } finally {
+      setCoverBusy(false);
+    }
+  };
   const [loadMoreBusy, setLoadMoreBusy] = useState(false);
   // 集成轮：信息流点赞（后端真数据）/ 图片预览，与 MomentPages 同源
   const [socials, setSocials] = useState<Map<string, MomentSocialView>>(new Map());
@@ -1359,7 +1390,11 @@ function MomentsTab() {
           }
         />
         {/* 定版 Demo 封面：210 渐变 + 右下名字/64 头像压边，随流滚动 */}
-        <div className="moments-cover" data-testid="moments-cover">
+        <div
+          className="moments-cover"
+          data-testid="moments-cover"
+          onClick={() => setCoverActionsOpen((v) => !v)}
+        >
           {/* 封面用 img 绝对铺满而非 background-image：真机出现过 background
               纵向平铺重复、顶部一道接缝横带；img + object-fit:cover 完整显示无接缝，
               渐变垫底，破图隐藏露渐变不塌陷 */}
@@ -1374,6 +1409,44 @@ function MomentsTab() {
               <Avatar src={me?.avatar ?? null} name={me?.name ?? "我"} size={64} />
             </span>
           </div>
+          {coverActionsOpen ? (
+            <div className="moments-cover__actions" onClick={(e) => e.stopPropagation()}>
+              <button
+                type="button"
+                className="moments-cover__action"
+                data-testid="moments-cover-change"
+                disabled={coverBusy}
+                onClick={() => coverInputRef.current?.click()}
+              >
+                换封面
+              </button>
+              {cover ? (
+                <button
+                  type="button"
+                  className="moments-cover__action"
+                  data-testid="moments-cover-reset"
+                  disabled={coverBusy}
+                  onClick={() => void persistCover(null)}
+                >
+                  恢复默认
+                </button>
+              ) : null}
+            </div>
+          ) : null}
+          <input
+            ref={coverInputRef}
+            type="file"
+            accept="image/*"
+            hidden
+            aria-label="选择封面背景图片"
+            data-testid="moments-cover-input"
+            onClick={(e) => e.stopPropagation()}
+            onChange={(e) => {
+              const f = e.target.files?.[0] ?? null;
+              e.target.value = "";
+              if (f) setCoverCropFile(f);
+            }}
+          />
         </div>
         {!loaded && moments.length === 0 ? (
           <TabSkeleton tab="moments" rows={4} />
@@ -1513,6 +1586,20 @@ function MomentsTab() {
         </Sheet>
       ) : null}
 
+      {coverCropFile ? (
+        <Suspense fallback={null}>
+          <ImageCropper
+            file={coverCropFile}
+            aspect="wide"
+            title="裁剪动态封面"
+            onCancel={() => setCoverCropFile(null)}
+            onConfirm={(dataUrl) => {
+              setCoverCropFile(null);
+              void persistCover(dataUrl);
+            }}
+          />
+        </Suspense>
+      ) : null}
       {preview ? (
         <MomentPreview
           images={preview.images}

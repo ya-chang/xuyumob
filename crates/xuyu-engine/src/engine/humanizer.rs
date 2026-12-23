@@ -185,8 +185,68 @@ fn char_similarity(a: &str, b: &str) -> f64 {
     (2 * intersection) as f64 / (short.len() + long.len()) as f64
 }
 
-/// 真人聊天：按句号/感叹号/问号拆分后每 1-2 句合并为一条。
+/// 长文判定（1.0.18 长文单气泡，与前端 model-window.ts isLongFormReply 同口径）：
+/// 正文 ≥160 字 / 非空行 ≥5 行 / 含块级 Markdown（分隔线/标题/列表/代码围栏）
+/// 任一命中即长文，整段一条气泡不分条——分条会切碎 **粗体** 与块级结构。
+pub fn is_long_form(message: &str) -> bool {
+    let t = message.trim();
+    if t.is_empty() {
+        return false;
+    }
+    if t.chars().count() >= 160 {
+        return true;
+    }
+    let lines: Vec<&str> = t.lines().filter(|l| !l.trim().is_empty()).collect();
+    if lines.len() >= 5 {
+        return true;
+    }
+    lines.iter().any(|line| {
+        let l = line.trim();
+        if l.starts_with("```") {
+            return true;
+        }
+        if l.len() >= 3
+            && (l.chars().all(|c| c == '-')
+                || l.chars().all(|c| c == '*')
+                || l.chars().all(|c| c == '_'))
+        {
+            return true;
+        }
+        // 标题：#{1,6} + 空格
+        let hashes = l.chars().take_while(|c| *c == '#').count();
+        if (1..=6).contains(&hashes)
+            && l[hashes..].starts_with(char::is_whitespace)
+            && !l[hashes..].trim().is_empty()
+        {
+            return true;
+        }
+        // 列表：-/*/+ 或 1. / 1) + 空格
+        let mut chars = l.chars();
+        match chars.next() {
+            Some('-' | '*' | '+') => {
+                let rest = chars.as_str();
+                rest.starts_with(char::is_whitespace) && !rest.trim().is_empty()
+            }
+            Some(c) if c.is_ascii_digit() => {
+                let digits = l.chars().take_while(|c| c.is_ascii_digit()).count();
+                if digits > 3 {
+                    return false;
+                }
+                let rest = &l[digits..];
+                (rest.starts_with(". ") || rest.starts_with(") "))
+                    && !rest[2..].trim().is_empty()
+            }
+            _ => false,
+        }
+    })
+}
+
+/// 真人聊天：短闲聊按句号/感叹号/问号拆分后每 1-2 句合并为一条；
+/// 长文（is_long_form）整段单条，不分条。
 pub fn split_message(message: &str) -> Vec<String> {
+    if is_long_form(message) {
+        return vec![message.to_string()];
+    }
     if message.chars().count() < 15 {
         return vec![message.to_string()];
     }
@@ -205,4 +265,31 @@ pub fn split_message(message: &str) -> Vec<String> {
         return vec![message.to_string()];
     }
     sentences.chunks(2).map(|chunk| chunk.concat()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{is_long_form, split_message};
+
+    #[test]
+    fn short_chat_still_splits() {
+        let parts = split_message("第一条分句。第二条分句！第三条分句。第四条分句？");
+        assert_eq!(parts.len(), 2);
+        assert!(!is_long_form("好呀。那就这么定了！"));
+    }
+
+    #[test]
+    fn long_form_single_bubble() {
+        // ≥160 字长文不分条
+        let long = "这是一段很长的回复。".repeat(20);
+        assert!(is_long_form(&long));
+        assert_eq!(split_message(&long).len(), 1);
+        // 块级 Markdown 不分条，** 不被切碎
+        let md = "前言第一句。\n---\n**结论**在这里。第二句。第三句。";
+        assert!(is_long_form(md));
+        assert_eq!(split_message(md), vec![md.to_string()]);
+        assert!(is_long_form("# 标题\n正文。"));
+        assert!(is_long_form("- 第一项\n- 第二项"));
+        assert!(is_long_form("一\n二\n三\n四\n五"));
+    }
 }

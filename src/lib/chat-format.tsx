@@ -1,6 +1,7 @@
 /**
  * M7 代码质量：ChatPage 的纯函数文本渲染/格式化抽离（零业务行为变化）。
- * 轻量富文本：``` 代码块 / 行内 `code` / **粗体** / 换行（审计⑩ Markdown 轻支持），
+ * 轻量富文本：``` 代码块 / 行内 `code` / **粗体** / 分隔线 --- / 标题 / 列表 / 引用
+ * （审计⑩ Markdown 轻支持，1.0.18 扩展块级符号，不引重型 Markdown 库），
  * 并叠加 M7 表情包（用户素材「表情.zip」）的包内表情字符 → GIF 内联映射。
  */
 import type { ReactNode } from "react";
@@ -114,6 +115,33 @@ function mergeStickerOnlyLines(raw: string[]): string[] {
   return trimmed;
 }
 
+
+/**
+ * 预览类纯文本（1.0.18）：长按预览/引用块/引用条/搜索片段/朗读/通知共用，
+ * 剥离 Markdown 标记只留可读文字；复制仍用原文（调用方不要拿本函数结果复制）。
+ */
+export function plainTextPreview(text: string): string {
+  return text
+    .replace(/```[\w-]*\n?/g, "")
+    .split("\n")
+    .map((line) => {
+      const l = line.trim();
+      if (/^(-{3,}|\*{3,}|_{3,})$/.test(l)) return "";
+      return l
+        .replace(/^#{1,6}\s+/, "")
+        .replace(/^>\s?/, "")
+        .replace(/^([-*+]|\d{1,3}[.)])\s+/, "");
+    })
+    .join("\n")
+    .replace(/\*\*(.+?)\*\*/g, "$1")
+    .replace(/\*([^*\n]+)\*/g, "$1")
+    .replace(/~~(.+?)~~/g, "$1")
+    .replace(/`([^`]+)`/g, "$1")
+    .replace(/\[([^\]]+)\]\(https?:\/\/[^)\s]+\)/g, "$1")
+    .replace(/\n{3,}/g, "\n\n")
+    .trim();
+}
+
 function parseRich(text: string): ReactNode[] {
   const nodes: ReactNode[] = [];
   const segments = text.split(/```/);
@@ -127,12 +155,37 @@ function parseRich(text: string): ReactNode[] {
       return;
     }
     const lines = mergeStickerOnlyLines(seg.split("\n"));
-    lines.forEach((line, j) => {
+    lines.forEach((rawLine, j) => {
+      // 1.0.18 块级轻渲染：分隔线/标题/列表/引用行先剥标记再走行内渲染，
+      // 不放大字号、不做嵌套列表，保持气泡字阶（简洁/轻量化）。
+      const trimmed = rawLine.trim();
+      if (/^(-{3,}|\*{3,}|_{3,})$/.test(trimmed)) {
+        nodes.push(
+          <span
+            key={`hr-${i}-${j}`}
+            aria-hidden="true"
+            style={{ display: "block", borderTop: "1px solid var(--line, rgba(0,0,0,0.12))", margin: "6px 0" }}
+          />,
+        );
+        return;
+      }
+      let line = rawLine;
+      let blockKind: "heading" | "list" | "quote" | null = null;
+      let listMarker = "";
+      const heading = trimmed.match(/^#{1,6}\s+(.*)$/);
+      const list = trimmed.match(/^([-*+]|\d{1,3}[.)])\s+(.*)$/);
+      const quote = trimmed.match(/^>\s?(.*)$/);
+      if (heading) { blockKind = "heading"; line = heading[1]; }
+      else if (list) {
+        blockKind = "list";
+        listMarker = /^\d/.test(list[1]) ? `${list[1].replace(/[.)]$/, "")}. ` : "• ";
+        line = list[2];
+      } else if (quote) { blockKind = "quote"; line = quote[1]; }
       const parts: ReactNode[] = [];
       let rest = line;
       let key = 0;
       while (rest.length > 0) {
-        const m = rest.match(/\*\*([^*]+)\*\*|`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|(https?:\/\/[^\s]+)/);
+        const m = rest.match(/\*\*(.+?)\*\*|`([^`]+)`|\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)|(https?:\/\/[^\s]+)/);
         if (!m || m.index == null) {
           parts.push(...renderTextWithStickers(rest, `p${i}-${j}-${key}`));
           break;
@@ -161,10 +214,21 @@ function parseRich(text: string): ReactNode[] {
         }
         rest = rest.slice(m.index + m[0].length);
       }
+      const inner = blockKind === "heading" ? <strong>{parts}</strong> : <>{listMarker}{parts}</>;
       nodes.push(
-        <span className="msg-line" key={`t-${i}-${j}`}>
-          {parts}
-          {j < lines.length - 1 ? <br /> : null}
+        <span
+          className="msg-line"
+          key={`t-${i}-${j}`}
+          style={
+            blockKind === "list"
+              ? { display: "block", paddingLeft: "1em", textIndent: "-1em" }
+              : blockKind === "quote"
+                ? { display: "block", opacity: 0.75 }
+                : undefined
+          }
+        >
+          {inner}
+          {j < lines.length - 1 && blockKind == null ? <br /> : null}
         </span>,
       );
     });

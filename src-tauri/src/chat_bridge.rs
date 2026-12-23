@@ -874,7 +874,27 @@ fn prepare(
             .and_then(|m| m.get("allowPrivateHttp").and_then(Value::as_bool))
             .unwrap_or(false),
         quote_content: quote_content.map(|s| s.to_string()),
-        user_name: None,
+        // 1.0.18 昵称注入：只读 me.profile 的昵称字段（隔离原则——不带签名/
+        // 头像/其他朋友数据）；清洗换行与控制字符并限长，防昵称夹带指令；
+        // 未设昵称不注入（不回退「我」冒充昵称）。人设身份优先见引擎组装。
+        user_name: get_setting(conn, "me.profile")
+            .ok()
+            .flatten()
+            .and_then(|raw| serde_json::from_str::<serde_json::Value>(&raw).ok())
+            .and_then(|v| {
+                v.get("name")
+                    .and_then(|n| n.as_str())
+                    .map(|n| {
+                        n.chars()
+                            .filter(|c| !c.is_control())
+                            .collect::<String>()
+                            .trim()
+                            .chars()
+                            .take(40)
+                            .collect::<String>()
+                    })
+                    .filter(|n| !n.is_empty())
+            }),
         max_tokens,
         summary_mode,
         humanize,

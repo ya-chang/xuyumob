@@ -8,6 +8,16 @@ import { useEffect, useRef, useState } from "react";
 export function SegmentedThumb() {
   const ref = useRef<HTMLSpanElement>(null);
   const [geo, setGeo] = useState<{ left: number; width: number } | null>(null);
+  // 首帧定位禁 transition（1.0.18 模块A）：首测几何落定并过一帧后才开滑动，
+  // 否则 thumb 从 0 宽生长滑到首项。CSS 契约 .is-placing{transition:none}。
+  const [placed, setPlaced] = useState(false);
+  useEffect(() => {
+    if (!geo || placed) return;
+    const id = requestAnimationFrame(() =>
+      requestAnimationFrame(() => setPlaced(true)),
+    );
+    return () => cancelAnimationFrame(id);
+  }, [geo, placed]);
 
   useEffect(() => {
     const el = ref.current;
@@ -38,11 +48,11 @@ export function SegmentedThumb() {
     <span
       ref={ref}
       aria-hidden="true"
-      className="segmented__thumb"
+      className={`segmented__thumb ${placed ? "is-placed" : "is-placing"}`}
       style={
         geo
           ? { left: geo.left, width: geo.width, opacity: 1 }
-          : { left: 2, width: 0, opacity: 0 }
+          : { left: 3, width: 0, opacity: 0 }
       }
     />
   );

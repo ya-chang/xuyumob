@@ -39,6 +39,8 @@ import { displayName } from "../lib/display";
 import { ModelSelect } from "../components/ModelSelect";
 import { SelectSheet } from "../components/SelectSheet";
 import { PluginSlot } from "../components/PluginSlot";
+import { resolveModelWindow, windowSourceLabel, type WindowSource } from "../lib/model-window";
+import type { ModelInfo } from "../lib/api";
 
 const REST_REPLY_OPTIONS: Array<[RestReplyMode, string, string]> = [
   ["normal", "正常回复", "休息时段也照常回复"],
@@ -67,10 +69,19 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
   const [binding, setBinding] = useState<ModelBinding | null>(null);
   const [bindingOpen, setBindingOpen] = useState(false);
   const [providers, setProviders] = useState<ProviderView[]>([]);
-  const [pick, setPick] = useState<{ providerId: string; model: string; contextWindow: string; models: string[] }>({
+  const [pick, setPick] = useState<{
+    providerId: string;
+    model: string;
+    contextWindow: string;
+    contextWindowSource: WindowSource | null;
+    windowManual: boolean;
+    models: ModelInfo[];
+  }>({
     providerId: "",
     model: "",
     contextWindow: "",
+    contextWindowSource: null,
+    windowManual: false,
     models: [],
   });
   const [bindError, setBindError] = useState<string | null>(null);
@@ -238,6 +249,8 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
       providerId: binding?.providerId ?? first?.id ?? "",
       model: binding?.model ?? first?.model ?? "",
       contextWindow: binding?.contextWindow != null ? String(binding.contextWindow) : "",
+      contextWindowSource: binding?.contextWindow != null ? "stored" : null,
+      windowManual: false,
       models: [],
     });
     setBindingOpen(true);
@@ -250,16 +263,21 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
     try {
       // 用该服务商已存 Key 拉模型列表（用户主动动作；结果刷新连接状态）
       const result = await api.providerTest(providerId);
-      // 拉取期间切换了服务商：旧结果不串到新服务商
-      setPick((p) => (p.providerId === providerId ? { ...p, models: result.models.map((m) => m.id) } : p));
       if (!result.ok) setBindError(result.errorDetail ?? "拉取模型列表失败");
-      else {
-        // 审计⑪：服务商标注的窗口要带入绑定，不得丢弃自动识别结果。
-        const chosen = result.models.find((m) => m.id === pick.model.trim());
-        if (chosen && chosen.contextWindow != null) {
-          setPick((p) => (p.providerId === providerId ? { ...p, contextWindow: String(chosen.contextWindow) } : p));
-        }
-      }
+      // 1.0.18：保留 ModelInfo 窗口标注（不再降为 id 数组）；当前模型即时回填
+      // （标注 > 内置表），手填/已保存覆盖不被覆盖；拉取期间切服务商不串。
+      setPick((p) => {
+        if (p.providerId !== providerId) return p;
+        if (p.windowManual || p.contextWindowSource === "stored") return { ...p, models: result.models };
+        const chosen = result.models.find((m) => m.id === p.model.trim());
+        const resolved = resolveModelWindow({ model: p.model.trim(), declared: chosen?.contextWindow });
+        return {
+          ...p,
+          models: result.models,
+          contextWindow: resolved.window != null ? String(resolved.window) : "",
+          contextWindowSource: resolved.source,
+        };
+      });
     } catch (e) {
       setBindError(String(e));
     } finally {
@@ -608,7 +626,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                 </span>
                 <span className="row-value">
                   {binding
-                    ? `${providerName(binding.providerId)} / ${binding.model ?? "未选模型"}${binding.contextWindow != null ? `（上下文 ${formatTokens(binding.contextWindow)}）` : ""}`
+                    ? `${providerName(binding.providerId)} / ${binding.model ?? "未选模型"}${(() => { const r = resolveModelWindow({ model: binding.model, stored: binding.contextWindow ?? providers.find((x) => x.id === binding.providerId)?.contextWindow }); return r.window ? `（上下文 ${formatTokens(r.window)} · ${windowSourceLabel(r.source)}）` : "（窗口未知）"; })()}`
                     : "未绑定"}
                 </span>
                 <Icon name="chevron-right" size={18} className="entry-row__chevron" />
@@ -1354,7 +1372,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                         [
                           p.model ?? "",
                           ...(presetById(p.presetId ?? "")?.models ?? []),
-                          ...(pick.providerId === p.id ? pick.models : []),
+                          ...(pick.providerId === p.id ? pick.models.map((m) => m.id) : []),
                         ].filter(Boolean),
                       ),
                     );
@@ -1370,13 +1388,27 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                           className={`bind-opt ${selected ? "bind-opt--selected" : ""}`}
                           data-testid={`p06-bind-opt-${model}`}
                           onClick={() =>
-                            setPick((s) => ({
-                              ...s,
-                              providerId: p.id,
-                              model,
-                              contextWindow: s.providerId === p.id ? s.contextWindow : "",
-                              models: s.providerId === p.id ? s.models : [],
-                            }))
+                            setPick((s) => {
+                              // 1.0.18 换模型回填窗口：拉取标注 > 服务商已保存（该模型为服务商当前模型时）
+                              // > 内置表 > 清空；旧模型窗口不串新模型，手填值保留并提示。
+                              if (s.windowManual) {
+                                return { ...s, providerId: p.id, model, models: s.providerId === p.id ? s.models : [] };
+                              }
+                              const declared = s.providerId === p.id ? s.models.find((m) => m.id === model)?.contextWindow : null;
+                              const resolved = resolveModelWindow({
+                                model,
+                                declared,
+                                stored: model === p.model ? p.contextWindow : null,
+                              });
+                              return {
+                                ...s,
+                                providerId: p.id,
+                                model,
+                                contextWindow: resolved.window != null ? String(resolved.window) : "",
+                                contextWindowSource: resolved.source,
+                                models: s.providerId === p.id ? s.models : [],
+                              };
+                            })
                           }
                         >
                           <span className="bind-opt__ava" aria-hidden="true">{p.name.slice(0, 1)}</span>
@@ -1402,14 +1434,21 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                     options={providers.map((p) => ({ value: p.id, label: p.name }))}
                     onChange={(providerId) => {
                       const p = providers.find((x) => x.id === providerId);
-                      // 审计⑪：切换服务商清旧模型与旧窗口，避免残留串到新服务商。
-                      setPick((st) => ({
-                        ...st,
-                        providerId,
-                        model: p?.model ?? "",
-                        contextWindow: "",
-                        models: [],
-                      }));
+                      // 切换服务商：模型与窗口按新服务商回填（已保存 > 内置表），旧残留不串。
+                      setPick((st) => {
+                        const model = p?.model ?? "";
+                        const resolved = st.windowManual
+                          ? null
+                          : resolveModelWindow({ model, stored: p?.contextWindow });
+                        return {
+                          ...st,
+                          providerId,
+                          model,
+                          contextWindow: resolved ? (resolved.window != null ? String(resolved.window) : "") : st.contextWindow,
+                          contextWindowSource: resolved ? resolved.source : st.contextWindowSource,
+                          models: [],
+                        };
+                      });
                     }}
                   />
                 </div>
@@ -1418,11 +1457,25 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                   <ModelSelect
                     value={pick.model}
                     options={[
-                      ...pick.models,
+                      ...pick.models.map((m) => m.id),
                       ...(presetById(providers.find((p) => p.id === pick.providerId)?.presetId ?? "")?.models ?? []),
                       providers.find((p) => p.id === pick.providerId)?.model ?? "",
                     ]}
-                    onChange={(model) => setPick((s) => ({ ...s, model }))}
+                    onChange={(model) => setPick((s) => {
+                      if (s.windowManual) return { ...s, model };
+                      const provider = providers.find((x) => x.id === s.providerId);
+                      const resolved = resolveModelWindow({
+                        model,
+                        declared: s.models.find((m) => m.id === model)?.contextWindow,
+                        stored: provider && model === provider.model ? provider.contextWindow : null,
+                      });
+                      return {
+                        ...s,
+                        model,
+                        contextWindow: resolved.window != null ? String(resolved.window) : "",
+                        contextWindowSource: resolved.source,
+                      };
+                    })}
                     testId="p06-binding-model"
                   />
                 </div>
@@ -1430,7 +1483,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                   {fetchingModels ? "拉取中…" : "拉取模型列表"}
                 </button>
                 <label className="field">
-                  <span className="field__label">上下文窗口覆盖（未知留空，禁止猜测）</span>
+                  <span className="field__label">上下文窗口覆盖（拉取标注/内置表自动填，未知留空用服务商配置）</span>
                   <input
                     className="field__input"
                     type="number"
@@ -1439,13 +1492,24 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                     max={1000000}
                     value={pick.contextWindow}
                     placeholder="留空用服务商配置"
-                    onChange={(e) => setPick((s) => ({ ...s, contextWindow: e.target.value }))}
+                    onChange={(e) => setPick((s) => ({ ...s, contextWindow: e.target.value, contextWindowSource: e.target.value.trim() ? "manual" : null, windowManual: e.target.value.trim() !== "" }))}
                     onBlur={(e) => {
                       const v = clampNumStr(e.target.value, 1, 1000000);
                       if (v !== e.target.value) setPick((s) => ({ ...s, contextWindow: v }));
                     }}
                     data-testid="p06-binding-window"
                   />
+                  <span className="hint-line" data-testid="p06-window-source">
+                    {pick.contextWindow.trim()
+                      ? `窗口来源：${windowSourceLabel(pick.contextWindowSource)}${pick.windowManual ? "（手填值不会被自动回填覆盖，换模型后请确认仍适用）" : ""}`
+                      : (() => {
+                          const provider = providers.find((x) => x.id === pick.providerId);
+                          const r = resolveModelWindow({ model: pick.model.trim(), stored: provider?.contextWindow });
+                          return r.window
+                            ? `留空时实际窗口 ${formatTokens(r.window)}（${windowSourceLabel(r.source)}）`
+                            : "窗口未知：服务商未标注、内置标注表未收录，可手动填写。";
+                        })()}
+                  </span>
                 </label>
                 {bindError ? (
                   <div className="form-error" data-testid="p06-binding-error">

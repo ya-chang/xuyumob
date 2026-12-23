@@ -128,12 +128,15 @@ describe("③ 朋友坏行水合（api.friendGet）", () => {
 });
 
 describe("⑤ 断网/超时（api 网络类 invoke）", () => {
-  it("providerFetchModels 去重并过滤空项", async () => {
-    mockInvoke.mockResolvedValueOnce(["m1", { id: "m2" }, "m1", null, { id: "" }, ""]);
-    const ids = await api.providerFetchModels({
+  it("providerFetchModels 去重过滤空项并保留窗口标注（1.0.18 不丢 ModelInfo）", async () => {
+    mockInvoke.mockResolvedValueOnce(["m1", { id: "m2", contextWindow: 131072 }, "m1", { id: "m1", contextWindow: 64000 }, null, { id: "" }, ""]);
+    const models = await api.providerFetchModels({
       providerId: "p1", baseUrl: "https://api.example.com", apiKey: null, allowPrivateHttp: false,
     });
-    expect(ids).toEqual(["m1", "m2"]);
+    expect(models).toEqual([
+      { id: "m1", contextWindow: 64000 },
+      { id: "m2", contextWindow: 131072 },
+    ]);
   });
   it("后端永不返回时 20s 前端超时给出中文错误（不无限转圈）", async () => {
     vi.useFakeTimers();

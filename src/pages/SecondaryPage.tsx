@@ -1,4 +1,4 @@
-import { Suspense, lazy, type ReactElement } from "react";
+import { Suspense, lazy, useEffect, useState, type ReactElement } from "react";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
 import { goBack, type Route } from "../lib/router";
@@ -66,8 +66,6 @@ export function preloadSecondaryPages(): void {
 
 type SecondaryRoute = Extract<Route, { kind: "secondary" }>;
 
-const PLACEHOLDER_DESC: Record<string, string> = {};
-
 interface SecondaryPageProps {
   route: SecondaryRoute;
 }
@@ -108,11 +106,21 @@ function SkeletonBody({ pageId }: { pageId: string }): ReactElement {
   );
 }
 
-/** 懒加载回退：真实页头 + 同构骨架，返回路径与标题口径与真实页一致。 */
+/** 懒加载回退：真实页头 + 延迟骨架，返回路径与标题口径与真实页一致。
+ * 闪屏修复（1.0.18）：fallback 不挂 page-push——骨架页与真页是两个节点，
+ * 各跑一次入场动画会「闪骨架再回透明重淡入」；入场只由真页跑一次。
+ * 骨架延迟 150ms 才显：预加载命中的 chunk 很快就绪，短闪比等更像故障；
+ * 延迟期内只有真页头+白底，快加载直接出内容、慢加载才出骨架。 */
 function SecondaryFallback({ route }: SecondaryPageProps): ReactElement {
+  const [showSkeleton, setShowSkeleton] = useState(false);
+  useEffect(() => {
+    const t = window.setTimeout(() => setShowSkeleton(true), 150);
+    return () => window.clearTimeout(t);
+  }, []);
   return (
     <section
-      className="secondary-page page-push"
+      // page-fallback：CSS 契约去动画+骨架不叠加 CSS 延迟（延迟已由上方逻辑管）
+      className="secondary-page page-fallback"
       data-testid={`secondary-${route.pageId}`}
       data-page-id={route.pageId}
       aria-label={route.title}
@@ -123,9 +131,11 @@ function SecondaryFallback({ route }: SecondaryPageProps): ReactElement {
         testId={`secondary-header-${route.pageId}`}
       />
       <div className="page-scroll" data-testid={`secondary-scroll-${route.pageId}`}>
-        <div role="status" aria-label="加载中" data-testid="secondary-loading">
-          <SkeletonBody pageId={route.pageId} />
-        </div>
+        {showSkeleton ? (
+          <div role="status" aria-label="加载中" data-testid="secondary-loading">
+            <SkeletonBody pageId={route.pageId} />
+          </div>
+        ) : null}
       </div>
     </section>
   );
@@ -201,7 +211,7 @@ export function SecondaryPage({ route }: SecondaryPageProps) {
       <div className="page-scroll" data-testid={`secondary-scroll-${route.pageId}`}>
         <div className="placeholder-card">
           <h2 className="placeholder-card__title">{route.title}</h2>
-          <p className="placeholder-card__desc">{PLACEHOLDER_DESC[route.pageId] ?? "此页面尚未开放。"}</p>
+          <p className="placeholder-card__desc">此页面尚未开放。</p>
         </div>
         <button
           type="button"

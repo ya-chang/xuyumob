@@ -128,6 +128,24 @@ export type LeaveIntent = { kind: "back" } | { kind: "nav"; path: string };
 export type LeaveGuard = (intent: LeaveIntent) => boolean;
 let leaveGuard: LeaveGuard | null = null;
 let bypassGuardOnce = false;
+let bypassTimer: ReturnType<typeof setTimeout> | null = null;
+/** 程序化返回已获准的一次性旁路：带超时失效，history.back() 若没产生
+ * popstate（栈已到底等），残留标志不会误放行下一次真实返回（审计 R6）。 */
+function armBypassGuardOnce(): void {
+  bypassGuardOnce = true;
+  if (bypassTimer) clearTimeout(bypassTimer);
+  bypassTimer = setTimeout(() => {
+    bypassGuardOnce = false;
+    bypassTimer = null;
+  }, 1000);
+}
+function consumeBypassGuardOnce(): boolean {
+  if (!bypassGuardOnce) return false;
+  bypassGuardOnce = false;
+  if (bypassTimer) clearTimeout(bypassTimer);
+  bypassTimer = null;
+  return true;
+}
 
 // ---- 弹层返回拦截（审计修复 B 组：抽屉/全屏预览开着时系统返回先关顶层弹层，
 // 不直接退页/退出。拦截器栈顶优先；返回 true 表示已处理，路由不切换。
@@ -136,6 +154,16 @@ let bypassGuardOnce = false;
 export type BackInterceptor = () => boolean;
 const backInterceptors: BackInterceptor[] = [];
 let suppressPopstateOnce = false;
+let suppressTimer: ReturnType<typeof setTimeout> | null = null;
+/** history.back() traversal 在途锁：页内返回连点/系统返回连滑不排队两次
+ * traversal 跳级；popstate 到达即解锁，超时兜底防锁死。 */
+let backTraversalInFlight = false;
+let backTraversalTimer: ReturnType<typeof setTimeout> | null = null;
+function endBackTraversal(): void {
+  backTraversalInFlight = false;
+  if (backTraversalTimer) clearTimeout(backTraversalTimer);
+  backTraversalTimer = null;
+}
 
 export function registerBackInterceptor(fn: BackInterceptor): () => void {
   backInterceptors.push(fn);
@@ -149,6 +177,11 @@ export function registerBackInterceptor(fn: BackInterceptor): () => void {
  * 不触发离开守卫、不切换路由。 */
 export function suppressNextPopstate(): void {
   suppressPopstateOnce = true;
+  if (suppressTimer) clearTimeout(suppressTimer);
+  suppressTimer = setTimeout(() => {
+    suppressPopstateOnce = false;
+    suppressTimer = null;
+  }, 1000);
 }
 
 export function setLeaveGuard(guard: LeaveGuard | null): void {
@@ -156,10 +189,7 @@ export function setLeaveGuard(guard: LeaveGuard | null): void {
 }
 
 function allowLeave(intent: LeaveIntent): boolean {
-  if (bypassGuardOnce) {
-    bypassGuardOnce = false;
-    return true;
-  }
+  if (consumeBypassGuardOnce()) return true;
   return leaveGuard ? leaveGuard(intent) : true;
 }
 
@@ -211,7 +241,7 @@ export function initRouter(): void {
     window.history.replaceState({ xuyu: true, depth: 0 }, "", HOME_PATH);
     emit({ route: { kind: "tab", tab: "messages" }, activeTab: "messages" });
   } else if (route.kind === "tab") {
-    window.history.replaceState({ xuyu: true, depth: 0 }, "", routePathForTab(route.tab));
+    window.history.replaceState({ xuyu: true, depth: 0 }, "", pathForTab(route.tab));
     emit({ route, activeTab: route.tab });
   } else {
     window.history.replaceState({ xuyu: true, depth: 0, sentinel: true }, "", HOME_PATH);
@@ -219,8 +249,11 @@ export function initRouter(): void {
     emit({ route, activeTab: route.parentTab });
   }
   popHandler = () => {
+    endBackTraversal();
     if (suppressPopstateOnce) {
       suppressPopstateOnce = false;
+      if (suppressTimer) clearTimeout(suppressTimer);
+      suppressTimer = null;
       return;
     }
     // 弹层优先于离开守卫：顶层抽屉/预览先关（离开确认抽屉本身也在栈内，
@@ -247,10 +280,6 @@ export function initRouter(): void {
     syncFromLocation();
   };
   window.addEventListener("popstate", popHandler);
-}
-
-function routePathForTab(tab: TabKey): string {
-  return pathForTab(tab);
 }
 
 function navigateInternal(path: string): void {
@@ -292,12 +321,64 @@ export function replaceRoute(path: string): void {
 function goBackInternal(fallbackTab?: TabKey): void {
   const depth = depthOf(window.history.state);
   if (depth > 0) {
+    if (backTraversalInFlight) return; // 连点/连滑：上一次退栈未落地，不再排队
+    backTraversalInFlight = true;
+    backTraversalTimer = setTimeout(endBackTraversal, 800);
     // popstate 里还要过一次守卫，这里已获准，置一次性旁路
-    bypassGuardOnce = true;
+    armBypassGuardOnce();
     window.history.back();
     return;
   }
   navigateInternal(pathForTab(fallbackTab ?? state.activeTab));
+}
+
+// ---- 系统返回统一接管（1.0.18 模块 C）----
+// App 注册 Tauri onBackButtonPress 后，系统返回不再自行 finish/退栈，
+// 每次都进这里按固定优先级处理，Tab 层栈底也不再直接退出（审计 R1–R3）：
+// 顶层弹层（Sheet/图片预览，closeDisabled 吞掉且可重复）→ 未保存守卫 →
+// 二级页退栈 → 非消息 Tab 回消息 Tab → 消息 Tab 双击退出。
+export type SystemBackOutcome = "layer" | "guard" | "back" | "home" | "exit-hint" | "exit";
+export interface SystemBackDeps {
+  /** 双击确认后真正退出（App 注入 Tauri exit）；未注入则只返回 "exit" 不动作。 */
+  exit?: () => void;
+  /** 首次在消息 Tab 返回时的提示（App 注入 toast）。 */
+  onExitHint?: () => void;
+  /** 供测试注入时钟。 */
+  now?: number;
+}
+const EXIT_DOUBLE_TAP_MS = 2000;
+let lastExitHintAt = 0;
+
+export function handleSystemBack(deps: SystemBackDeps = {}): SystemBackOutcome {
+  const now = deps.now ?? Date.now();
+  // 退栈 traversal 在途时连滑直接忽略，防跳级/防误触双击退出计时
+  if (backTraversalInFlight) return "back";
+  if (backInterceptors.length > 0) {
+    const top = backInterceptors[backInterceptors.length - 1];
+    if (top()) {
+      lastExitHintAt = 0;
+      return "layer";
+    }
+  }
+  if (state.route.kind === "secondary") {
+    lastExitHintAt = 0;
+    if (!allowLeave({ kind: "back" })) return "guard"; // 三选一弹窗由页面渲染
+    goBackInternal(state.route.parentTab);
+    return "back";
+  }
+  if (state.route.tab !== "messages") {
+    lastExitHintAt = 0;
+    navigateInternal(HOME_PATH);
+    return "home";
+  }
+  if (now - lastExitHintAt <= EXIT_DOUBLE_TAP_MS && lastExitHintAt > 0) {
+    lastExitHintAt = 0;
+    deps.exit?.();
+    return "exit";
+  }
+  lastExitHintAt = now;
+  deps.onExitHint?.();
+  return "exit-hint";
 }
 
 /** 返回上一级：优先走浏览器 History（Android 系统返回同路径），栈底则回落到一级 Tab。 */
@@ -327,8 +408,12 @@ export function resetRouterForTests(): void {
   popHandler = null;
   inited = false;
   leaveGuard = null;
-  bypassGuardOnce = false;
+  consumeBypassGuardOnce();
   backInterceptors.length = 0;
   suppressPopstateOnce = false;
+  if (suppressTimer) clearTimeout(suppressTimer);
+  suppressTimer = null;
+  endBackTraversal();
+  lastExitHintAt = 0;
   state = { route: { kind: "tab", tab: "messages" }, activeTab: "messages" };
 }

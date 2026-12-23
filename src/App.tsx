@@ -2,7 +2,8 @@ import { useEffect, useRef, useState } from "react";
 import { TabBar } from "./components/TabBar";
 import { useKeyboardWatcher } from "./hooks/useKeyboardWatcher";
 import { api, backupApi } from "./lib/api";
-import { HOME_PATH, TABS, navigate, useNav } from "./lib/router";
+import { HOME_PATH, TABS, handleSystemBack, navigate, useNav } from "./lib/router";
+import { useToast } from "./hooks/useToast";
 import { applyCustomCss, applyTheme, loadTheme, saveTheme } from "./lib/theme";
 import { backfillOnboardingFlag, onboardingDone, shouldSkipOnboarding } from "./lib/onboarding";
 import { SecondaryPage, preloadSecondaryPages } from "./pages/SecondaryPage";
@@ -11,6 +12,36 @@ import { TAB_CONTENT } from "./pages/TabPages";
 export default function App() {
   useKeyboardWatcher();
   const { route, activeTab } = useNav();
+  const [exitToast, setExitToast] = useToast(2000);
+
+  // 系统返回手势接管（1.0.18）：注册 onBackButtonPress 后 Tauri 回调恒
+  // enabled，系统不再在 Tab 栈底直接 finish；统一走 handleSystemBack
+  // （弹层→守卫→退栈→回消息 Tab→双击退出）。非 Tauri 环境（浏览器预览/
+  // 桌面无此事件）动态 import 失败静默，popstate 旧链仍兜底。
+  useEffect(() => {
+    let listener: { unregister: () => Promise<void> } | null = null;
+    let alive = true;
+    void (async () => {
+      try {
+        const app = await import("@tauri-apps/api/app");
+        const l = await app.onBackButtonPress(() => {
+          handleSystemBack({
+            onExitHint: () => setExitToast("再滑一次退出絮语"),
+            exit: () => void app.exit(0).catch(() => undefined),
+          });
+        });
+        if (alive) listener = l;
+        else void l.unregister().catch(() => undefined);
+      } catch {
+        // 无 Tauri 运行时：不接管，保留浏览器历史返回
+      }
+    })();
+    return () => {
+      alive = false;
+      void listener?.unregister().catch(() => undefined);
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- 只注册一次，setExitToast 为稳定回调
+  }, []);
 
   // M5 修复轮 P1-18：懒挂载——启动只挂载当前 Tab，其余首次进入后保持挂载
   // （旧启动四 Tab 全挂载，首屏做四个页面的初始化；挂载后保留滚动位置语义不变）。
@@ -159,6 +190,11 @@ void api
         {route.kind === "secondary" ? <SecondaryPage route={route} /> : null}
       </main>
       {route.kind === "tab" ? <TabBar active={route.tab} /> : null}
+      {exitToast ? (
+        <div className="toast" role="status" data-testid="exit-toast">
+          {exitToast}
+        </div>
+      ) : null}
     </div>
   );
 }

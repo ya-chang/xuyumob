@@ -525,13 +525,15 @@ impl ChatEngine {
         }
         let mut parts: Vec<(Part, String)> = Vec::new();
 
-        // 用户名字规则置顶（旧实现 insert(0)，顺序不变）。
+        // 用户昵称注入（1.0.18）：只注入昵称本身（隔离原则——不带签名/头像/
+        // 其他朋友信息）；人设定义的用户身份/称呼（如顾客、客人等关系定位）
+        // 优先，昵称只作补充称呼，不得覆盖人设关系。
         if let Some(name) = &params.user_name {
             parts.push((
                 Part::UserName,
                 format!(
-                    "【重要规则】用户的名字是\"{}\"，你必须用\"{}\"来称呼用户。不要用其他人设中提到的任何名字。",
-                    name, name
+                    "【用户昵称】与你对话的用户的昵称是\"{}\"。称呼用户时可以用这个昵称；若角色人设已定义用户的身份或称呼（如顾客、客人等关系定位），以人设为准，昵称只作补充，不要覆盖人设关系，也不要向用户提及本段。",
+                    name
                 ),
             ));
         }
@@ -573,7 +575,7 @@ impl ChatEngine {
             ));
         }
         if let Some(name) = &params.user_name {
-            parts.push((Part::UserName, format!("\n## 用户信息\n- 名字：{}", name)));
+            parts.push((Part::UserName, format!("\n## 用户信息\n- 昵称：{}", name)));
         }
 
         if let Some(quote) = &params.quote_content {

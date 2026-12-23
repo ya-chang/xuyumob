@@ -397,18 +397,27 @@ export const api = {
    * 「更新可用模型」：后端命令 provider_fetch_models（与后端路约定）。
    * 入参沿用现有 provider 命令结构：已保存服务商传 providerId（后端用密钥库
    * 里的 Key），新建/改了 Key 时传 baseUrl + apiKey 明文（仅本次调用、不落库）；
-   * allowPrivateHttp 与 provider_probe 同口径。返回模型 id 列表（string[]）；
-   * 前端同时兼容 ModelInfo[] 形态，统一归一为 id 数组。
+   * allowPrivateHttp 与 provider_probe 同口径。返回 ModelInfo[]（含服务商标注的
+   * contextWindow，1.0.18 起不再降为 id 数组丢窗口）；兼容旧 string[] 形态，
+   * 无标注归一为 contextWindow=null。按 id 去重，标注优先保留有窗口的一条。
    */
   providerFetchModels: async (args: {
     providerId: string | null;
     baseUrl: string;
     apiKey: string | null;
     allowPrivateHttp: boolean;
-  }): Promise<string[]> => {
+  }): Promise<ModelInfo[]> => {
     const raw = await withInvokeTimeout(invoke<Array<string | ModelInfo>>("provider_fetch_models", { id: args.providerId, baseUrl: args.baseUrl, apiKey: args.apiKey, allowPrivateHttp: args.allowPrivateHttp }), "更新可用模型");
-    const ids = (raw ?? []).map((m) => (typeof m === "string" ? m : m?.id)).filter(Boolean) as string[];
-    return Array.from(new Set(ids));
+    const byId = new Map<string, ModelInfo>();
+    for (const m of raw ?? []) {
+      const info: ModelInfo = typeof m === "string"
+        ? { id: m, contextWindow: null }
+        : { id: m?.id ?? "", contextWindow: m?.contextWindow != null && Number.isFinite(m.contextWindow) && m.contextWindow > 0 ? m.contextWindow : null };
+      if (!info.id) continue;
+      const prev = byId.get(info.id);
+      if (!prev || (prev.contextWindow == null && info.contextWindow != null)) byId.set(info.id, info);
+    }
+    return Array.from(byId.values());
   },
   friendBindModel: (friendId: string, bindingJson: string | null) =>
     invoke<void>("friend_bind_model", { friendId, bindingJson }),

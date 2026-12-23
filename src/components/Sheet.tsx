@@ -108,7 +108,10 @@ export function Sheet(props: {
     return () => document.removeEventListener("keydown", onKey);
   }, []);
 
-  // 系统返回先关顶层抽屉（router 拦截栈）；Tab 层自压条目保证有得弹。
+  // 系统返回先关顶层抽屉（router 拦截栈，handleSystemBack 第一优先级；
+  // closeDisabled 返回 true 吞掉且不消费任何条目，可重复连滑不退出）。
+  // Tab 层自压条目保留：onBackButtonPress 未注册成功时 popstate 旧链兜底，
+  // 接管成功时 UI 关闭消费自压条目的路径不变。
   useEffect(() => {
     const unregister = registerBackInterceptor(() => {
       if (closeDisabledRef.current) return true; // 异步中：吞掉返回，不关也不退页

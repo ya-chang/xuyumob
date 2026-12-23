@@ -156,7 +156,6 @@ describe("ChatPage", () => {
     // 审计⑦：占用=上一轮真实 usage 输入 Token，首轮无数据明示「发送后显示」，不做本地估算
     expect(bar.textContent).toContain("发送后显示");
     expect(bar.textContent).not.toContain("粗略估算");
-    expect(bar.textContent).not.toContain("上一轮"); // 1.0.14：本轮口径，不再标注上一轮
     expect(bar.textContent).not.toContain("提示词包约"); // 1.0.16：本地估算 Token 数字删
     expect(bar.querySelector(".num-roll") || bar.textContent).toBeTruthy();
   });
@@ -178,7 +177,7 @@ describe("ChatPage", () => {
     render(<ChatPage parentTab="messages" friendId="f1" />);
     await waitFor(() => expect(screen.getByTestId("chat-input")).toBeTruthy());
     expect(screen.getByTestId("chat-input")).toBeEnabled();
-    expect(screen.getByTestId("chat-input").getAttribute("placeholder")).toContain("发消息给");
+    expect(screen.getByTestId("chat-input").getAttribute("placeholder")).toBeNull(); // 1.0.18 输入框删 placeholder
     expect(screen.queryByTestId("chat-unbound-bar")).toBeNull();
     fireEvent.change(screen.getByTestId("chat-input"), { target: { value: "在吗" } });
     expect(screen.getByTestId("chat-send")).toBeEnabled();
@@ -242,7 +241,8 @@ describe("M3 审计④⑥ 回归", () => {
     ]);
     render(<ChatPage parentTab="messages" friendId="f1" />);
     await screen.findByTestId("msg-a3");
-    expect(screen.queryByText("服务商未返回用量")).toBeNull(); // 无用量默认不显示
+    // 1.0.18：气泡 meta 不显示无用量噪声；上下文条拆状态明示「服务商未返回用量」
+    expect(screen.getByTestId("chat-context-bar").textContent).toContain("服务商未返回用量");
     expect(screen.getByTestId("msg-avatar-a1")).toBeTruthy(); // 组首头像
     expect(screen.queryByTestId("msg-avatar-a2")).toBeNull(); // 组内不重复头像
     expect(screen.queryByTestId("msg-avatar-a3")).toBeNull();
@@ -263,7 +263,7 @@ describe("M3 审计④⑥ 回归", () => {
     expect(detail.textContent).toContain("输入 Token：980");
   });
 
-  it("1.0.14：思考挂回复组首正文上方（不夹分条之间）；上下文条本轮输入与本条消耗对账", async () => {
+  it("1.0.18：思考挂回复组首正文上方；上下文条上轮输入与本条消耗对账", async () => {
     chatApiMock.init.mockResolvedValue(baseInit({ showThinking: true, contextWindow: 262144 }));
     chatApiMock.messages.mockResolvedValue([
       { id: "a1", friendId: "f1", conversationId: "c1", role: "assistant", content: "第一条", status: "done", replyGroupId: "g1", usageInput: null, usageOutput: null, usageTotal: null, usageSource: null, model: "m", meta: null, createdAt: 2 },
@@ -273,9 +273,15 @@ describe("M3 审计④⑥ 回归", () => {
     // 思考在组首行（a1）渲染，组末行（a2）不再挂思考
     expect(await screen.findByTestId("thinking-a1")).toBeTruthy();
     expect(screen.queryByTestId("thinking-a2")).toBeNull();
-    // 条上：本轮输入 457 · 窗口 256K（1024 进制）；输入+输出=本条消耗 553
+    // 条上：上轮输入 457 · 窗口 256K（1024 进制）；输入+输出=本条消耗 553
     const bar = screen.getByTestId("chat-context-bar");
-    expect(bar.textContent).toContain("本轮输入 457 · 窗口 256K");
+    expect(bar.textContent).toContain("上轮输入 457 · 窗口 256K");
+    // 思考行无（非朋友发言）后缀，展开无前言
+    expect(screen.getByTestId("thinking-a1").textContent).toContain("模型思考");
+    expect(screen.getByTestId("thinking-a1").textContent).not.toContain("非朋友发言");
+    fireEvent.click(screen.getByTestId("thinking-a1").querySelector("button")!);
+    expect(screen.getByTestId("thinking-a1").textContent).toContain("真实推理");
+    expect(screen.getByTestId("thinking-a1").textContent).not.toContain("不是朋友说的话");
     expect(screen.getByTestId("msg-usage-a2").textContent).toContain("本条消耗 553 Token");
   });
 
@@ -563,13 +569,13 @@ describe("定版收口：上限/阈值/面板/抽屉/语音/自己头像", () =>
     fireEvent.click(screen.getByText("关闭"));
     fireEvent.click(screen.getByTestId("chat-context-bar"));
     const ctx = await screen.findByTestId("usage-detail");
-    expect(ctx.textContent).toContain("本轮输入"); // 默认只显真实总量
-    expect(screen.queryByTestId("usage-layers")).toBeNull(); // 五层默认折叠
+    expect(ctx.textContent).toContain("总数（上轮输入，真实用量）");
+    expect(ctx.textContent).not.toContain("本轮输入"); // 1.0.18 明细无本轮行
     expect(document.body.textContent).not.toContain("本对话累计");
-    fireEvent.click(screen.getByTestId("usage-advanced-toggle"));
-    const layers = await screen.findByTestId("usage-layers");
-    await waitFor(() => expect(layers.textContent).toContain("人设与世界设定（估算）：300 Token"));
+    const layers = await screen.findByTestId("usage-layers"); // 历史详情直接展开
+    await waitFor(() => expect(layers.textContent).toContain("人设与世界设定（估算，含已启用提示词包）：300 Token"));
     expect(layers.textContent).toContain("记忆注入（估算，上限 600");
+    expect(layers.textContent).toContain("对话历史与摘要（估算，与发送同窗口）：800 Token");
   });
 
   it("聊天设置含记忆/查找/重新生成/清空，提示词包收高级；记忆抽屉诚实标注后端缺口", async () => {
@@ -765,5 +771,88 @@ describe("附件气泡专用渲染（voice/image/file/location）", () => {
     expect(screen.getByTestId("location-l1").textContent).toContain("西湖断桥");
     // data URL 不上屏
     expect(document.body.textContent).not.toContain("base64");
+  });
+});
+
+describe("1.0.18 模块B（聊天逻辑）", () => {
+  const row = (over: Record<string, unknown>) => ({
+    id: "a1", friendId: "f1", conversationId: "c1", role: "assistant", content: "你好",
+    contentType: "text", status: "done", replyGroupId: "g1", usageInput: null,
+    usageOutput: null, usageTotal: null, usageSource: null, model: "mock-model",
+    meta: null, createdAt: 1, rowId: 1, ...over,
+  });
+  beforeEach(() => {
+    localStorage.clear();
+    chatApiMock.init.mockResolvedValue(baseInit());
+    chatApiMock.messages.mockResolvedValue([]);
+  });
+  afterEach(() => { cleanup(); vi.clearAllMocks(); });
+
+  it("发过但服务商未返回 usage：不显示假文案「发送后显示」", async () => {
+    chatApiMock.messages.mockResolvedValue([row({})]);
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    await screen.findByTestId("msg-a1");
+    const bar = screen.getByTestId("chat-context-bar");
+    expect(bar.textContent).toContain("服务商未返回用量");
+    expect(bar.textContent).not.toContain("发送后显示");
+  });
+
+  it("已停止未返回用量单独文案；其他角色的行不串占用", async () => {
+    chatApiMock.messages.mockResolvedValue([
+      row({ id: "other", friendId: "f2", usageInput: 9999, usageOutput: 1, usageTotal: 10000 }),
+      row({ id: "a1", status: "stopped", createdAt: 2, rowId: 2 }),
+    ]);
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    await screen.findByTestId("msg-a1");
+    const bar = screen.getByTestId("chat-context-bar");
+    expect(bar.textContent).toContain("已停止，未返回用量");
+    expect(bar.textContent).not.toContain("9.8K");
+  });
+
+  it("窗口未保存时内置标注表兜底并标来源", async () => {
+    chatApiMock.init.mockResolvedValue(baseInit({ model: "gpt-4o", contextWindow: null }));
+    chatApiMock.messages.mockResolvedValue([row({ usageInput: 1280, usageOutput: 20, usageTotal: 1300 })]);
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    await screen.findByTestId("msg-a1");
+    expect(screen.getByTestId("chat-context-bar").textContent).toContain("窗口 125K");
+    fireEvent.click(screen.getByTestId("chat-context-bar"));
+    const detail = await screen.findByTestId("usage-detail");
+    expect(detail.textContent).toContain("内置标注表");
+  });
+
+  it("存量长文分条组合并单气泡，Markdown 不露符号，长按预览剥离、复制原文", async () => {
+    const part1 = "# 标题\n**要点**先说。\n---\n";
+    const part2 = "- 第一项\n- 第二项\n结论在这里。";
+    chatApiMock.messages.mockResolvedValue([
+      row({ id: "a1", content: part1, createdAt: 1, rowId: 1 }),
+      row({ id: "a2", content: part2, createdAt: 2, rowId: 2 }),
+    ]);
+    const writeText = vi.fn().mockResolvedValue(undefined);
+    Object.defineProperty(navigator, "clipboard", { value: { writeText }, configurable: true });
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    const merged = await screen.findByTestId("msg-a1");
+    expect(screen.queryByTestId("msg-a2")).toBeNull(); // 单气泡
+    expect(merged.textContent).toContain("标题");
+    expect(merged.textContent).toContain("要点");
+    expect(merged.textContent).not.toContain("**");
+    expect(merged.textContent).not.toContain("---");
+    expect(merged.textContent).not.toContain("#");
+    fireEvent.click(screen.getByTestId("msg-menu-a1"));
+    await screen.findByTestId("msg-action-copy");
+    const preview = document.querySelector(".chat-menu-preview");
+    expect(preview?.textContent).toContain("标题");
+    expect(preview?.textContent).not.toContain("**");
+    fireEvent.click(screen.getByTestId("msg-action-copy"));
+    await waitFor(() => expect(writeText).toHaveBeenCalledWith(part1 + part2)); // 复制原文
+  });
+
+  it("短闲聊分条组保持逐条气泡", async () => {
+    chatApiMock.messages.mockResolvedValue([
+      row({ id: "a1", content: "好呀。", createdAt: 1, rowId: 1 }),
+      row({ id: "a2", content: "那就这么定了！", createdAt: 2, rowId: 2 }),
+    ]);
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    expect(await screen.findByTestId("msg-a1")).toBeTruthy();
+    expect(screen.getByTestId("msg-a2")).toBeTruthy();
   });
 });

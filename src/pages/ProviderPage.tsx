@@ -24,6 +24,8 @@ import { goBack, navigate, type TabKey } from "../lib/router";
 import { clampNumStr, formatTokens } from "../lib/num";
 import { displayName } from "../lib/display";
 import { ModelSelect } from "../components/ModelSelect";
+import { builtinModelWindow, resolveModelWindow, windowSourceLabel, type WindowSource } from "../lib/model-window";
+import type { ModelInfo } from "../lib/api";
 
 type LoadState = "loading" | "ready" | "error";
 
@@ -34,6 +36,10 @@ interface Draft {
   baseUrl: string;
   model: string;
   contextWindow: string;
+  /** 窗口来源（服务商标注/内置表/手填/已保存），界面明示不冒充 */
+  contextWindowSource: WindowSource | null;
+  /** 用户手填过窗口：自动回填不覆盖，换模型时提示可能失效 */
+  windowManual: boolean;
   apiKey: string;
   clearKey: boolean;
   allowPrivateHttp: boolean;
@@ -49,6 +55,8 @@ function emptyDraft(): Draft {
     baseUrl: "",
     model: "",
     contextWindow: "",
+    contextWindowSource: null,
+    windowManual: false,
     apiKey: "",
     clearKey: false,
     allowPrivateHttp: false,
@@ -57,12 +65,16 @@ function emptyDraft(): Draft {
 }
 
 function draftFromPreset(p: ProviderPreset): Draft {
+  // 1.0.18：预设默认模型命中内置标注表即回填窗口并标来源，不再等 /models 标注
+  const builtin = builtinModelWindow(p.defaultModel);
   return {
     ...emptyDraft(),
     name: p.name,
     presetId: p.id,
     baseUrl: p.baseUrl,
     model: p.defaultModel,
+    contextWindow: builtin != null ? String(builtin) : "",
+    contextWindowSource: builtin != null ? "builtin" : null,
     // 审计⑪：Ollama 等私网预设不自动勾选放开明文，必须用户显式勾选。
     allowPrivateHttp: false,
   };
@@ -75,7 +87,10 @@ function draftFromProvider(p: ProviderView): Draft {
     presetId: p.presetId,
     baseUrl: p.baseUrl,
     model: p.model ?? "",
-    contextWindow: p.contextWindow != null ? String(p.contextWindow) : "",
+    // 已保存窗口优先；存量为空时内置表兜底回填（保存后落库，来源明示）
+    contextWindow: p.contextWindow != null ? String(p.contextWindow) : builtinModelWindow(p.model) != null ? String(builtinModelWindow(p.model)) : "",
+    contextWindowSource: p.contextWindow != null ? "stored" : builtinModelWindow(p.model) != null ? "builtin" : null,
+    windowManual: false,
     apiKey: "",
     clearKey: false,
     allowPrivateHttp: p.allowPrivateHttp,
@@ -126,7 +141,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
   const [keyVisible, setKeyVisible] = useState(false);
   const [budget, setBudget] = useState({ ...DEFAULT_BUDGET });
   const [budgetSaved, setBudgetSaved] = useState(false);
-  const [fetchedModels, setFetchedModels] = useState<string[]>([]);
+  const [fetchedModels, setFetchedModels] = useState<ModelInfo[]>([]);
   const [fetchingModels, setFetchingModels] = useState(false);
   const [toast, setToast] = useToast();
   const [saving, setSaving] = useState(false);
@@ -231,10 +246,12 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
             const fallback = presetById(d.presetId ?? "")?.defaultModel;
             next.model = fallback && ids.includes(fallback) ? fallback : ids[0];
           }
-          // 上下文窗口：只在服务商标注时自动填，未知留空由用户填（禁止猜测）
-          const chosen = result.models.find((m) => m.id === next.model);
-          if (chosen && chosen.contextWindow != null && !next.contextWindow) {
-            next.contextWindow = String(chosen.contextWindow);
+          // 上下文窗口：服务商标注 > 内置标注表 > 未知；手填值不被自动回填覆盖
+          if (!next.windowManual) {
+            const chosen = result.models.find((m) => m.id === next.model);
+            const resolved = resolveModelWindow({ model: next.model, declared: chosen?.contextWindow });
+            next.contextWindow = resolved.window != null ? String(resolved.window) : "";
+            next.contextWindowSource = resolved.source;
           }
           return next;
         });
@@ -266,20 +283,33 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
     draftKeyRef.current = key;
     setFetchingModels(true);
     try {
-      const ids = await api.providerFetchModels({
+      const models = await api.providerFetchModels({
         providerId: draft.id && !draft.apiKey ? draft.id : null,
         baseUrl: draft.baseUrl.trim(),
         apiKey: draft.apiKey || null,
         allowPrivateHttp: draft.allowPrivateHttp,
       });
       if (draftKeyRef.current !== key) return;
-      if (ids.length === 0) {
+      if (models.length === 0) {
         setToast("服务商没有返回可用模型，可手动填写模型名");
         return;
       }
-      setFetchedModels(ids);
-      setDraft((d) => (d && !d.model ? { ...d, model: ids[0] } : d));
-      setToast(`已更新 ${ids.length} 个可用模型，点模型框搜索选择`);
+      // 1.0.18：保留 ModelInfo 窗口标注，当前模型即时回填（手填不覆盖）
+      setFetchedModels(models);
+      setDraft((d) => {
+        if (!d) return d;
+        const model = d.model || models[0].id;
+        if (d.windowManual) return { ...d, model };
+        const chosen = models.find((m) => m.id === model);
+        const resolved = resolveModelWindow({ model, declared: chosen?.contextWindow });
+        return {
+          ...d,
+          model,
+          contextWindow: resolved.window != null ? String(resolved.window) : "",
+          contextWindowSource: resolved.source,
+        };
+      });
+      setToast(`已更新 ${models.length} 个可用模型，点模型框搜索选择`);
     } catch (e) {
       setToast(`更新可用模型失败：${String(e)}`);
     } finally {
@@ -407,7 +437,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
     const base = presetById(draft?.presetId ?? "")?.models ?? [];
     const probed = probe?.ok ? probe.models.map((m) => m.id) : [];
     // 拉取到的可用模型优先，其次测试连接结果，最后预设列表
-    return Array.from(new Set([...fetchedModels, ...probed, ...base].filter(Boolean)));
+    return Array.from(new Set([...fetchedModels.map((m) => m.id), ...probed, ...base].filter(Boolean)));
   }, [draft?.presetId, probe, fetchedModels]);
 
   return (
@@ -490,7 +520,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
                       <span className="provider-row__text">
                         <span className="provider-row__name">{m}{m === p.model ? "（当前）" : ""}</span>
                         <span className="provider-row__meta">
-                          {m === p.model && p.contextWindow ? `${formatTokens(p.contextWindow)} 上下文 · ` : ""}
+                          {m === p.model ? (() => { const r = resolveModelWindow({ model: m, stored: p.contextWindow }); return r.window ? `${formatTokens(r.window)} 上下文（${windowSourceLabel(r.source)}） · ` : "窗口未知 · "; })() : ""}
                           {m === p.model ? `${usageCounts[p.id] ?? 0} 位朋友在用` : "可选模型"}
                         </span>
                       </span>
@@ -736,15 +766,17 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
                 onChange={(model) => {
                   setDraft((d) => {
                     if (!d) return d;
-                    const chosen = probe?.models.find((m) => m.id === model);
-                    // 审计⑪：换模型不残留旧窗口——服务商标注才带入，未知清空由用户填。
-                    const cw =
-                      chosen != null
-                        ? chosen.contextWindow != null
-                          ? String(chosen.contextWindow)
-                          : ""
-                        : d.contextWindow;
-                    return { ...d, model, contextWindow: cw };
+                    // 1.0.18 换模型回填：拉取/探测标注 > 内置表 > 清空（旧窗口不串新模型）；
+                    // 手填值保留不覆盖，来源行提示换模型后可能失效。
+                    if (d.windowManual) return { ...d, model };
+                    const chosen = fetchedModels.find((m) => m.id === model) ?? probe?.models.find((m) => m.id === model);
+                    const resolved = resolveModelWindow({ model, declared: chosen?.contextWindow });
+                    return {
+                      ...d,
+                      model,
+                      contextWindow: resolved.window != null ? String(resolved.window) : "",
+                      contextWindowSource: resolved.source,
+                    };
                   });
                 }}
                 testId="p12-input-model"
@@ -765,13 +797,13 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
               ) : null}
             </div>
             <label className="field">
-              <span className="field__label">上下文窗口（服务商标注才自动填，未知请手动填写）</span>
+              <span className="field__label">上下文窗口（服务商标注或内置标注表自动填，未知请手动填写）</span>
               <div className="segmented" data-testid="p12-window-presets">
 <SegmentedThumb />
                 {([[32768, "32K"], [131072, "128K"], [262144, "256K"], [1000000, "1M"]] as const).map(([v, label]) => (
                   <button key={v} type="button" className={`segmented__item ${draft.contextWindow === String(v) ? "is-active" : ""}`}
                     aria-pressed={draft.contextWindow === String(v)} data-testid={`p12-window-${label}`}
-                    onClick={() => setDraft({ ...draft, contextWindow: String(v) })}>{label}</button>
+                    onClick={() => setDraft({ ...draft, contextWindow: String(v), contextWindowSource: "manual", windowManual: true })}>{label}</button>
                 ))}
               </div>
               <input
@@ -782,13 +814,18 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
                 max={1000000}
                 value={draft.contextWindow}
                 placeholder="例如 131072"
-                onChange={(e) => setDraft({ ...draft, contextWindow: e.target.value })}
+                onChange={(e) => setDraft({ ...draft, contextWindow: e.target.value, contextWindowSource: e.target.value.trim() ? "manual" : null, windowManual: e.target.value.trim() !== "" })}
                 onBlur={(e) => {
                   const v = clampNumStr(e.target.value, 1, 1000000);
                   if (v !== e.target.value) setDraft({ ...draft, contextWindow: v });
                 }}
                 data-testid="p12-input-window"
               />
+              <span className="hint-line" data-testid="p12-window-source">
+                {draft.contextWindow.trim()
+                  ? `窗口来源：${windowSourceLabel(draft.contextWindowSource)}${draft.windowManual ? "（手填值不会被自动回填覆盖，换模型后请确认仍适用）" : ""}`
+                  : "窗口未知：服务商未标注、内置标注表未收录，可手动填写；未知时占用条只显示用量不显示占比。"}
+              </span>
             </label>
 
             <div className="form-actions">

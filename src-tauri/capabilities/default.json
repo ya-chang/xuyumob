@@ -1,7 +1,12 @@
 {
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
-  "description": "M0 默认能力：只开 Tauri 核心 API，不授予额外插件/网络/文件权限",
-  "windows": ["main"],
-  "permissions": ["core:default"]
+  "description": "默认能力：Tauri 核心 API + 双击退出（core:app:allow-exit，系统返回接管后由前端调用）；不授予额外插件/网络/文件权限",
+  "windows": [
+    "main"
+  ],
+  "permissions": [
+    "core:default",
+    "core:app:allow-exit"
+  ]
 }

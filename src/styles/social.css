@@ -2849,22 +2849,40 @@ img.avatar { display: block; }
 .chat-page .chat-inputbar {
   padding: 2px var(--sp-3) calc(6px + max(var(--safe-bottom), var(--bottom-padding, 0px)));
 }
+/* 输入胶囊高 44（1.0.18 模块A）：单行总高 44 = 边框 2 + 上下 padding 3+3
+   + textarea 36；多行 textarea 长高（max-height 内滚），图标贴底。
+   注意：ChatPage 自适应高 JS 钳制 min 46 需同步改 36，否则内联高撑回 54。 */
 .chat-page .chat-pill {
-  min-height: 56px;
-  padding: 4px 6px 4px 16px;
-  border-radius: 28px;
+  min-height: 44px;
+  padding: 3px 4px 3px 14px;
+  border-radius: 22px;
 }
 .chat-page .chat-input {
-  min-height: 46px;
-  padding: 12px 0 10px;
+  min-height: 36px;
+  max-height: 98px;
+  padding: 7px 0;
 }
 .chat-page .chat-pill-btn {
-  width: 38px;
-  height: 46px;
-  min-height: 46px;
+  width: 36px;
+  height: 36px;
+  min-height: 36px;
 }
-.chat-page .send-button { margin-bottom: 4px; }
-.chat-page .chat-plus-btn { height: 56px; min-height: 56px; }
+.chat-page .send-button {
+  width: 32px;
+  height: 32px;
+  min-width: 32px;
+  min-height: 32px;
+  margin-bottom: 2px;
+}
+.chat-page .chat-plus-btn { width: 36px; height: 44px; min-height: 44px; }
+/* 胶囊图标缩小（覆盖 tsx size 属性的 svg 宽高） */
+.chat-page .chat-plus-btn svg { width: 20px; height: 20px; }
+.chat-page .chat-pill-btn svg { width: 18px; height: 18px; }
+.chat-page .send-button svg { width: 15px; height: 15px; }
+/* 视觉缩小、热区不缩：胶囊内钮纵向扩到 44，＋钮横向扩到 44（发送钮见下方 ::after） */
+.chat-page .chat-pill-btn, .chat-page .chat-plus-btn { position: relative; }
+.chat-page .chat-pill-btn::after { content: ""; position: absolute; inset: -4px 0; }
+.chat-page .chat-plus-btn::after { content: ""; position: absolute; inset: 0 -4px; }
 
 /* 全按钮排查：长文本溢出兜底（分组名/插件槽标签/详情名/角色卡预览名） */
 .group-manage__row { display: flex; align-items: center; gap: var(--sp-2); }
@@ -3667,8 +3685,12 @@ img, video { max-width: 100%; }
 .token-card__budget-toggle::after {
   content: ""; position: absolute; inset: -4px 0;
 }
-.chat-page .send-button::after, .chat-page .msg-avatar-btn::after {
+.chat-page .msg-avatar-btn::after {
   content: ""; position: absolute; inset: -4px;
+}
+.chat-page .send-button::after {
+  /* 发送钮视觉 32，热区扩到 44 */
+  content: ""; position: absolute; inset: -6px;
 }
 .chat-page .chat-ctxbar::after { content: ""; position: absolute; inset: -8px 0; }
 .alpha-index__item { position: relative; }
@@ -3780,18 +3802,26 @@ textarea:focus:not(:focus-visible) {
    ======================================================================== */
 .hold-confirm__hint { display: block; font-size: var(--fs-caption, 11px); font-weight: var(--fw-normal); opacity: 0.75; }
 
-/* —— 长按防误选：消息/抽屉/列表行禁选禁 callout，输入区除外 —— */
-.msg-row, .msg-bubble, .msg-meta, .sheet,
-.conversation-row, .friend-row, .list-row, .entry-row, .provider-row,
-.switch-row, .moment-card, .tab-item, .swipe-row {
+/* —— 长按防误选（1.0.18 模块A）：全局禁选禁 callout，不再靠类名枚举
+   （枚举漏加即漏蓝手柄，且子元素靠祖先继承在安卓 WebView 不可靠）。
+   仅输入控件与显式放行区可选：.allow-select 为通用放行契约，
+   .diag-preview 承载「长按手动复制」兜底文案，必须可选。 —— */
+body, body * {
   -webkit-user-select: none;
   user-select: none;
   -webkit-touch-callout: none;
 }
-input, textarea, select, [contenteditable="true"] {
+input, textarea, select, [contenteditable="true"],
+.allow-select, .allow-select *, .diag-preview {
   -webkit-user-select: text;
   user-select: text;
   -webkit-touch-callout: default;
+}
+/* 死类补规则：tsx 多处用 msg-row--no-select 表达禁选意图，给它真规则 */
+.msg-row--no-select {
+  -webkit-user-select: none;
+  user-select: none;
+  -webkit-touch-callout: none;
 }
 
 /* ========================================================================
@@ -3847,19 +3877,35 @@ button.toggle.is-on::after, .toggle[role="switch"][aria-checked="true"]::after,
   left: 6px;
   height: calc(var(--tab-h) - 12px);
   width: calc(100% / var(--tab-count, 4) - 12px);
-  border-radius: var(--r-sm);
+  /* 胶囊同心（1.0.18 模块A）：与分段 thumb 同口径，方角块在首/末项探出弧线 */
+  border-radius: var(--r-pill);
   background: var(--accent-soft);
   transform: translateX(calc(var(--tab-index, 0) * (100% + 12px)));
-  transition: transform 0.35s var(--ease-elastic);
+  /* 非过冲缓动：elastic 回滑首项过冲约 10% Tab 宽，探出底栏左缘 */
+  transition: transform 0.3s var(--ease);
   pointer-events: none;
   z-index: 0;
 }
+/* 首帧定位禁 transition 契约：挂载/重挂首帧加 .is-placing，定位落定后摘除 */
+.tabbar__indicator.is-placing, .tab-indicator.is-placing { transition: none; }
 .tabbar .tab-item { position: relative; z-index: 1; }
 .tab-item--active { color: var(--accent); }
 
-/* 4 page-push：二级页推入转场（别名 .page-enter；.is-exiting 退出） */
-.page-push, .page-enter { animation: page-push-in 0.32s var(--ease) both; }
-.page-push.is-exiting { animation: page-push-out 0.28s var(--ease) both; }
+/* 4 page-push：二级页推入转场（别名 .page-enter；.is-exiting 退出）
+   1.0.18 模块A 闪屏契约：
+   - 转场只挂常驻容器 .page-push-host（SecondaryPage 外层常驻节点，key 不随
+     fallback↔真页切换而换），fallback 与真页在容器内替换，动画只播一次；
+   - 容器内的 .page-push/.page-enter 一律去动画（防双节点双淡入回透明）；
+   - Suspense fallback 根节点用 .page-fallback，永不带入场动画；
+   - fill 用 backwards 不用 both：终态不留 transform 合成层/固定定位包含块。
+   未迁 host 的页面仍可单独挂 .page-push（旧行为），迁完后摘除。 */
+.page-push, .page-enter, .page-push-host { animation: page-push-in 0.32s var(--ease) backwards; }
+.page-push.is-exiting, .page-push-host.is-exiting { animation: page-push-out 0.28s var(--ease) backwards; }
+.page-push-host .page-push, .page-push-host .page-enter,
+.page-push .page-push, .page-push .page-enter { animation: none; }
+.page-fallback { animation: none; }
+/* fallback 内骨架延迟由逻辑层管（150ms 后才挂载），CSS 不再叠一层延迟 */
+.page-fallback .page-skeleton, .page-fallback .skeleton { animation-delay: 0s; }
 @keyframes page-push-in {
   from { transform: translateX(24px); opacity: 0; }
   to { transform: translateX(0); opacity: 1; }
@@ -3959,17 +4005,23 @@ button.toggle.is-on::after, .toggle[role="switch"][aria-checked="true"]::after,
 .segmented { position: relative; }
 .segmented__thumb {
   position: absolute;
-  top: 2px;
-  bottom: 2px;
-  left: 2px;
+  /* 同心胶囊（1.0.18 模块A）：槽 padding 3 / radius pill，thumb top/bottom
+     同为 3、radius pill，首/末项弧线与槽平行内缩 3px，不再探出被裁 */
+  top: 3px;
+  bottom: 3px;
+  left: 3px;
   width: 0;
-  border-radius: var(--r-sm);
+  border-radius: var(--r-pill);
   background: var(--surface);
   box-shadow: var(--shadow-control);
-  /* SegmentedThumb 实测 active 项 offsetLeft/Width 内联定位，此处只管滑动 */
-  transition: left 0.3s var(--ease-elastic), width 0.3s var(--ease-elastic), opacity 0.15s var(--ease);
+  /* SegmentedThumb 实测 active 项 offsetLeft/Width 内联定位，此处只管滑动；
+     left/width 禁 elastic 过冲（回滑首项 left 冲负被裁），用非过冲 --ease */
+  transition: left 0.3s var(--ease), width 0.3s var(--ease), opacity 0.15s var(--ease);
   pointer-events: none;
 }
+/* 首帧定位禁 transition：首测落定前 .is-placing（SegmentedThumb 挂），
+   落定后换 .is-placed 才开滑动，消 0 宽生长闪 */
+.segmented__thumb.is-placing { transition: none; }
 .segmented:has(.segmented__thumb) .segmented__item {
   position: relative;
   z-index: 1;
@@ -4043,7 +4095,16 @@ button.toggle.is-on::after, .toggle[role="switch"][aria-checked="true"]::after,
   to { transform: scale(1); opacity: 1; }
 }
 
-/* 14 skeleton shimmer（既有 .skeleton-row/.page-skeleton__* 为别名） */
+/* 14 skeleton shimmer（既有 .skeleton-row/.page-skeleton__* 为别名）
+   1.0.18 模块A 骨架延迟：150ms 内加载完直接出内容，骨架不闪现；
+   一旦显形 0.2s 淡入。最短停留需逻辑层配合（CSS 管不了卸载时机）。 */
+.page-skeleton, .tab-skeleton, .skeleton-list, .skeleton {
+  animation: skeleton-appear 0.2s var(--ease) 0.15s backwards;
+}
+@keyframes skeleton-appear {
+  from { opacity: 0; }
+  to { opacity: 1; }
+}
 .skeleton {
   position: relative;
   overflow: hidden;
@@ -4062,18 +4123,16 @@ button.toggle.is-on::after, .toggle[role="switch"][aria-checked="true"]::after,
 }
 @keyframes skeleton-shimmer-x { to { transform: translateX(100%); } }
 
-/* 15 stagger-in：列表入场（tsx 给子项设 --i 序号；无 --i 时 nth-child 兜底前 8） */
+/* 15 stagger-in：列表入场（tsx 给子项设 --i 序号，延迟只认 --i；
+   旧 nth-child 兜底已删——容器挂类时延迟由兄弟位置巧合决定且会漂移打回 from）
+   1.0.18 模块A 只播一次契约：逻辑层首次播完（animationend）或首次挂载后
+   给元素加 .is-played（或 data-played="true"），此后 display 切换/重挂
+   不再重播；fill backwards 终态不留 transform。 */
 .stagger-in {
-  animation: stagger-in 0.35s var(--ease) both;
+  animation: stagger-in 0.35s var(--ease) backwards;
   animation-delay: calc(var(--i, 0) * 40ms);
 }
-.stagger-in:nth-child(2) { --i: 1; }
-.stagger-in:nth-child(3) { --i: 2; }
-.stagger-in:nth-child(4) { --i: 3; }
-.stagger-in:nth-child(5) { --i: 4; }
-.stagger-in:nth-child(6) { --i: 5; }
-.stagger-in:nth-child(7) { --i: 6; }
-.stagger-in:nth-child(8) { --i: 7; }
+.stagger-in.is-played, .stagger-in[data-played="true"] { animation: none; }
 @keyframes stagger-in {
   from { transform: translateY(8px); opacity: 0; }
   to { transform: translateY(0); opacity: 1; }
@@ -4137,7 +4196,7 @@ button.toggle.is-on::after, .toggle[role="switch"][aria-checked="true"]::after,
 
 /* reduced-motion：位移/缩放类契约直接落终态（时长压制见 tokens.css 全局段） */
 @media (prefers-reduced-motion: reduce) {
-  .pressable:active, .page-push, .page-enter, .sheet-present, .sheet.is-present,
+  .pressable:active, .page-push, .page-enter, .page-push-host, .sheet-present, .sheet.is-present,
   .modal-scale, .stagger-in, .num-roll, .num-roll__digit, .toast-stack .toast, .check-drawn {
     animation: none;
     transform: none;
