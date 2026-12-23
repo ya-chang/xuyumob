@@ -1,8 +1,8 @@
 {
-  "version": "1.0.19",
-  "versionCode": 1000029,
-  "apkUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.19/xuyu-1.0.19-arm64.apk",
+  "version": "1.0.20",
+  "versionCode": 1000030,
+  "apkUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.20/xuyu-1.0.20-arm64.apk",
   "sha256": "",
   "minSystem": "Android 10 (API 29)",
-  "releaseNotes": "絮语 Xuyu 移动端 1.0.19：恢复拍一拍、同构骨架屏、插件市场空态修复。"
+  "releaseNotes": "絮语 Xuyu 移动端 1.0.20：事实即时抽取、本地摘要新建、记忆上限只算三层且可调、429退避重试。"
 }

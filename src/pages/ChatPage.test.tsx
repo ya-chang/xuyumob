@@ -63,6 +63,12 @@ vi.mock("../lib/api", () => ({
     lockEnabled: "lock.enabled",
     lockTiming: "lock.timing",
     language: "app.language",
+    memoryTokenBudget: "memory.token_budget",
+  },
+  MEMORY_TOKEN_BUDGET_DEFAULT: 600,
+  parseMemoryTokenBudget: (raw: string | null | undefined) => {
+    const n = raw == null ? NaN : Number.parseInt(raw.trim(), 10);
+    return Number.isFinite(n) ? Math.min(2000, Math.max(200, n)) : 600;
   },
   m9Api: {
     promptPackList: vi.fn().mockResolvedValue([]),

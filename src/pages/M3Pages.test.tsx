@@ -34,6 +34,13 @@ vi.mock("../lib/api", () => {
     dailyWarnTokens: "t.warn",
     compressPct: "t.pct",
     summaryMode: "t.sum",
+    memoryTokenBudget: "memory.token_budget",
+  },
+  MEMORY_TOKEN_BUDGET_MIN: 200,
+  MEMORY_TOKEN_BUDGET_MAX: 2000,
+  parseMemoryTokenBudget: (raw: string | null | undefined) => {
+    const n = raw == null ? NaN : Number.parseInt(raw.trim(), 10);
+    return Number.isFinite(n) ? Math.min(2000, Math.max(200, n)) : 600;
   },
   api: {
     settingGet: vi.fn(async (k: string) => (k === "app.language" ? "zh-CN" : null)),
@@ -223,6 +230,13 @@ describe("P14 设置（M3 验收4）", () => {
     const toggle = screen.getByTestId("p14-show-thinking").querySelector("input") as HTMLInputElement;
     fireEvent.click(toggle);
     expect(api.settingSet).toHaveBeenCalledWith("chat.show_thinking", expect.any(String));
+    // 记忆三层注入预算滑杆（摘要方式附近）：默认 600、200–2000，改动写 memory.token_budget
+    const budget = screen.getByTestId("p14-memory-token-budget") as HTMLInputElement;
+    expect(budget.min).toBe("200");
+    expect(budget.max).toBe("2000");
+    expect(budget.value).toBe("600");
+    fireEvent.change(budget, { target: { value: "1200" } });
+    expect(api.settingSet).toHaveBeenCalledWith("memory.token_budget", "1200");
   });
 });
 

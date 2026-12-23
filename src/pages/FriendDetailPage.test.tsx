@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   friendSetGroup: vi.fn(),
   friendList: vi.fn(),
   charaExport: vi.fn(),
+  settingGet: vi.fn(),
 }));
 
 vi.mock("../lib/api", async (importOriginal) => {
@@ -75,6 +76,7 @@ beforeEach(() => {
   mocks.friendGet.mockResolvedValue({ full: FULL, lorebook: [], modelBinding: null });
   mocks.providerList.mockResolvedValue([]);
   mocks.charaExport.mockResolvedValue('{"spec":"chara_card_v2"}');
+  mocks.settingGet.mockResolvedValue(null); // memory.token_budget 未设置 → 默认 600
 });
 
 afterEach(cleanup);
@@ -115,7 +117,7 @@ describe("P06 定版：备注优先 / 状态点 / 作息总开关 / 记忆 / 导
     expect(screen.getByTestId("p06-group-row").textContent).toContain("家人");
   });
 
-  it("关作息收起休息时回复子设置；记忆抽屉写明 600 口径；导出数据可选范围", async () => {
+  it("关作息收起休息时回复子设置；记忆抽屉写明预算口径（默认 600+摘要 200）；导出数据可选范围", async () => {
     render(<FriendDetailPage parentTab="contacts" friendId="f1" />);
     await screen.findByTestId("p06-profile");
     expect(screen.getByTestId("p06-rest-reply-row")).toBeTruthy();
@@ -126,7 +128,7 @@ describe("P06 定版：备注优先 / 状态点 / 作息总开关 / 记忆 / 导
     await userEvent.click(screen.getByTestId("p06-memory-row"));
     expect((await screen.findByTestId("p06-memory-cap")).textContent).toContain("600 Token（只算记忆三层");
     // 分层明细 + 注入量 + 权重（批次C）
-    expect((await screen.findByTestId("p06-memory-inject")).textContent).toContain("548 / 600 Token");
+    expect((await screen.findByTestId("p06-memory-inject")).textContent).toContain("548 / 800 Token");
     // 三层明细收高级折叠，展开后可见且无本地估算数字
     expect(screen.queryByTestId("p06-memory-layer-0")).toBeNull();
     await userEvent.click(screen.getByTestId("p06-fold-memory-layers"));
@@ -134,6 +136,15 @@ describe("P06 定版：备注优先 / 状态点 / 作息总开关 / 记忆 / 导
     expect(screen.getByTestId("p06-memory-layer-0").textContent).not.toContain("估算");
     expect(screen.getByTestId("p06-memory-layer-1").textContent).toContain("权重中");
     expect(screen.getByTestId("p06-memory-regen-summary")).toBeTruthy();
+  });
+
+  it("记忆抽屉预算读设置值：memory.token_budget=1200 时上限 1200、注入合计分母 1400", async () => {
+    mocks.settingGet.mockImplementation(async (k: string) => (k === "memory.token_budget" ? "1200" : null));
+    render(<FriendDetailPage parentTab="contacts" friendId="f1" />);
+    await screen.findByTestId("p06-profile");
+    await userEvent.click(screen.getByTestId("p06-memory-row"));
+    expect((await screen.findByTestId("p06-memory-cap")).textContent).toContain("1200 Token（只算记忆三层");
+    expect((await screen.findByTestId("p06-memory-inject")).textContent).toContain("548 / 1400 Token");
   });
 
   it("分组可改并落接口；导出范围说明不含 API Key", async () => {

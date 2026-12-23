@@ -348,11 +348,26 @@ function hydrateFriend(rawIn: FriendFullRaw): FriendFull {
 }
 
 /**
- * 记忆注入上限（Token）：只计记忆三层（核心锚点/活跃上下文/临时状态，
- * 含滚动摘要），不含人设、世界书、提示词包、历史与摘要之外的注入。
- * 与 Rust engine::memory::TOKEN_BUDGET 同值；前端唯一口径，页面勿再写死 600。
+ * 记忆三层注入预算（Token）：只计记忆三层（核心锚点/活跃上下文/临时状态），
+ * 不含人设、世界书、提示词包、最近对话与摘要（摘要另有独立 200 上限）。
+ * 用户可调：settings 键 `memory.token_budget`，默认 600、范围 200–2000，
+ * 与 Rust engine::memory::TOKEN_BUDGET / parse_token_budget 同口径；
+ * 前端唯一口径，页面读设置值经 parseMemoryTokenBudget 归一，勿再写死 600。
  */
-export const MEMORY_INJECT_CAP = 600;
+export const MEMORY_TOKEN_BUDGET_DEFAULT = 600;
+export const MEMORY_TOKEN_BUDGET_MIN = 200;
+export const MEMORY_TOKEN_BUDGET_MAX = 2000;
+/** 摘要注入独立上限（不占三层预算）；本轮注入合计上限 = 三层预算 + 此值。 */
+export const MEMORY_SUMMARY_TOKEN_BUDGET = 200;
+/** 兼容旧引用：仅默认值，展示口径须读设置值。 */
+export const MEMORY_INJECT_CAP = MEMORY_TOKEN_BUDGET_DEFAULT;
+
+/** 解析 settings `memory.token_budget` 原始值：缺失/非法回默认 600，越界钳制 200–2000。 */
+export function parseMemoryTokenBudget(raw: string | null | undefined): number {
+  const n = raw == null ? NaN : Number.parseInt(raw.trim(), 10);
+  if (!Number.isFinite(n)) return MEMORY_TOKEN_BUDGET_DEFAULT;
+  return Math.min(MEMORY_TOKEN_BUDGET_MAX, Math.max(MEMORY_TOKEN_BUDGET_MIN, n));
+}
 
 /** 人设粗略 Token 估算（与 Rust rough_tokens 同口径；仅 UI 标注「粗略估算」，T5B 不落库）。 */
 export function roughTokens(text: string): number {
@@ -622,6 +637,7 @@ export const SETTING_KEYS = {
   dailyWarnTokens: "token.budget.daily_warn_tokens",
   compressPct: "token.budget.compress_pct",
   summaryMode: "chat.summary_mode",
+  memoryTokenBudget: "memory.token_budget", // 记忆三层注入预算，默认 600、钳制 200-2000（只算三层）
   showTokenUsage: "chat.show_token_usage",
   showThinking: "chat.show_thinking",
   // P14（M3）
@@ -870,7 +886,7 @@ export interface MemoryLayerStatsView {
   activeCount: number;
   ephemeralCount: number;
   summaryCount: number;
-  /** 本轮注入量（估算 token；600 上限口径不变） */
+  /** 本轮注入量（估算 token；上限 = 三层预算 memory.token_budget + 摘要 200） */
   lastInjectTokens: number;
 }
 

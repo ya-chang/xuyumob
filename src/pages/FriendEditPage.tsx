@@ -10,8 +10,11 @@ import { ImageCropper } from "../components/ImageCropper";
 import { hideBrokenImg } from "../lib/img-fallback";
 import { PageHeader } from "../components/ShellParts";
 import {
+  MEMORY_TOKEN_BUDGET_DEFAULT,
+  SETTING_KEYS,
   api,
   m9Api,
+  parseMemoryTokenBudget,
   pluginApi,
   type FriendInput,
   type LorebookInput,
@@ -129,6 +132,16 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
   // 注入记忆开关（per-friend settings memory.inject.<friendId>，默认开）：
   // 切换即落库（不走草稿保存），失败回滚开关态。
   const [memoryInject, setMemoryInject] = useState(true);
+  // 记忆三层注入预算（settings memory.token_budget，默认 600）：高级区文案读设置值
+  const [memoryBudget, setMemoryBudget] = useState(MEMORY_TOKEN_BUDGET_DEFAULT);
+  useEffect(() => {
+    if (typeof api.settingGet !== "function") return;
+    let alive = true;
+    api.settingGet(SETTING_KEYS.memoryTokenBudget)
+      .then((v) => { if (alive) setMemoryBudget(parseMemoryTokenBudget(v)); })
+      .catch(() => undefined);
+    return () => { alive = false; };
+  }, []);
   const [memoryInjectBusy, setMemoryInjectBusy] = useState(false);
   useEffect(() => {
     if (isNew) return;
@@ -795,7 +808,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
               人设 {personaText.length} 字（实际 Token 以接口 usage 为准，不做本地估算）
               {personaText.length > PERSONA_CHAR_WARN ? (
                 <span className="form-error" data-testid="p07-token-warn">
-                  人设偏长：建议把细节移到高级区世界书按触发注入，更省 Token（与记忆 600 上限无关）
+                  人设偏长：建议把细节移到高级区世界书按触发注入，更省 Token（与记忆 {memoryBudget} 上限无关）
                 </span>
               ) : null}
             </div>
@@ -1174,8 +1187,8 @@ setSampling({ temperature: 0.8, maxReplyTokens: 1024, carryTurns: 15 })
                 <span>
                   注入记忆
                   <small>{isNew
-                    ? "NMAFC 三层衰减；每轮上限 600 Token，只算记忆。保存这位朋友后可关闭"
-                    : "NMAFC 三层衰减；每轮上限 600 Token，只算记忆。关闭后聊天不再注入记忆与摘要（记录不停）"}</small>
+                    ? `NMAFC 三层衰减；每轮上限 ${memoryBudget} Token，只算记忆三层（设置里可调）。保存这位朋友后可关闭`
+                    : `NMAFC 三层衰减；每轮上限 ${memoryBudget} Token，只算记忆三层（设置里可调）。关闭后聊天不再注入记忆与摘要（记录不停）`}</small>
                 </span>
                 <input
                   type="checkbox"

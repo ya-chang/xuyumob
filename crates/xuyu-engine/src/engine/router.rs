@@ -275,54 +275,215 @@ fn strip_think(text: &str) -> String {
     format!("{a}{b}").trim().to_string()
 }
 
+// ---- 1.0.20 限流/瞬时故障退避重试（记忆数据审计第 9 项） ----
+// 429 / 5xx / 网络错误指数退避重试至多 MAX_RETRIES 次，尊重 Retry-After
+// （封顶 30s，且不低于指数退避下限防 Retry-After: 0 打爆中转）；401、
+// 上下文过长、额度耗尽等永久错误不重试；流式已收到任何增量（正文/思考/
+// usage）后不重试，防重复内容与重复计费。决策抽成纯函数 retry_delay
+// 以便单测，调用方只负责按返回时长 sleep 后重发同一请求。
+
+const MAX_RETRIES: u32 = 3;
+const RETRY_BASE_MS: u64 = 500;
+const RETRY_AFTER_CAP: Duration = Duration::from_secs(30);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum RetryFailure {
+    Http {
+        status: u16,
+        /// 错误体表明永久失败（上下文过长/额度耗尽），同状态码也不重试。
+        permanent: bool,
+        retry_after: Option<Duration>,
+    },
+    /// 发送阶段或出字前流中断的网络错误。
+    Network,
+}
+
+/// 纯决策：retries_done 为已完成的重试次数；返回下一次重试前的等待时长，
+/// None = 不重试（永久错误 / 已出字 / 次数用尽）。
+fn retry_delay(retries_done: u32, failure: &RetryFailure, emitted: bool) -> Option<Duration> {
+    if emitted || retries_done >= MAX_RETRIES {
+        return None;
+    }
+    let retry_after = match *failure {
+        RetryFailure::Network => None,
+        RetryFailure::Http {
+            status,
+            permanent,
+            retry_after,
+        } => {
+            if permanent || !(status == 429 || (500..=599).contains(&status)) {
+                return None;
+            }
+            retry_after
+        }
+    };
+    let backoff = Duration::from_millis(RETRY_BASE_MS << retries_done); // 0.5s / 1s / 2s
+    Some(match retry_after {
+        Some(after) => backoff.max(after.min(RETRY_AFTER_CAP)),
+        None => backoff,
+    })
+}
+
+/// Retry-After 两种形态：delta-seconds 与 HTTP-date（RFC 2822 兼容解析）。
+fn parse_retry_after(value: &str, now: chrono::DateTime<chrono::Utc>) -> Option<Duration> {
+    let value = value.trim();
+    if let Ok(secs) = value.parse::<u64>() {
+        return Some(Duration::from_secs(secs));
+    }
+    let when = chrono::DateTime::parse_from_rfc2822(value).ok()?;
+    let diff = when.with_timezone(&chrono::Utc) - now;
+    Some(diff.to_std().unwrap_or(Duration::ZERO))
+}
+
+fn retry_after_of(response: &reqwest::Response) -> Option<Duration> {
+    response
+        .headers()
+        .get(reqwest::header::RETRY_AFTER)?
+        .to_str()
+        .ok()
+        .and_then(|value| parse_retry_after(value, chrono::Utc::now()))
+}
+
+/// 错误体永久失败判定：上下文过长重试只会再超限；额度耗尽重试不会自愈。
+/// 只认明确短语——裸 "quota" 可能是可恢复的速率配额，不在此列。
+fn is_permanent_error_body(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    [
+        "context_length",
+        "context length",
+        "maximum context",
+        "too many tokens",
+        "prompt is too long",
+        "insufficient_quota",
+        "billing hard limit",
+    ]
+    .iter()
+    .any(|phrase| lower.contains(phrase))
+        || text.contains("上下文过长")
+        || text.contains("余额不足")
+        || text.contains("额度不足")
+}
+
+/// 发送阶段网络错误是否值得重试：连接失败/发送中断属瞬时故障；超时已等满
+/// 时限、builder 配置错误、重定向策略拒绝重试也不会变好，均不重试。
+fn is_retryable_send_error(error: &reqwest::Error) -> bool {
+    (error.is_connect() || error.is_request()) && !error.is_timeout()
+}
+
+/// 单次尝试的失败形态：Downgrade = 400 参数类拒绝，去掉 stream_options
+/// 立即重发（不占退避重试次数）；Failed 带退避决策所需信息，failure 为
+/// None 表示不可重试的致命错误。
+enum AttemptError {
+    Downgrade,
+    Failed {
+        failure: Option<RetryFailure>,
+        emitted: bool,
+        message: String,
+    },
+}
+
+impl AttemptError {
+    fn fatal(message: String) -> Self {
+        AttemptError::Failed {
+            failure: None,
+            emitted: false,
+            message,
+        }
+    }
+}
+
 /// 流式调用：每解析出一个增量就通过 tx 推送（正文与思考过程分开），
 /// 返回完整正文与 token 用量。
 /// 用量只认服务商在流里真实回传的 usage（M2 审计③：请求带 stream_options.include_usage，
 /// 不认该参数的服务商以 4xx 拒绝时自动降级重试一次）；服务商不返回时为 None，
 /// 由 UI 明示「服务商未返回用量」，不做任何本地估算（T5B）。
 /// 降级重试不重复计费：第一次请求在参数校验阶段被拒，未产生模型输出，不构成计费调用。
+/// 1.0.20：429/5xx/网络错误在未出字前指数退避重试（见 retry_delay）；
+/// 已收到任何增量后失败直接返回，绝不重发造成重复内容/重复计费。
 pub async fn chat_stream(
     request: &ChatRequest,
     tx: UnboundedSender<ModelDelta>,
 ) -> Result<(String, Option<TokenUsage>), String> {
     let (url, api_key) = endpoint(request)?;
+    let mut retries_done = 0;
+    let mut downgraded = false;
+    loop {
+        match chat_stream_attempt(request, &url, &api_key, &tx, downgraded).await {
+            Ok(result) => return Ok(result),
+            Err(AttemptError::Downgrade) if !downgraded => downgraded = true,
+            Err(AttemptError::Failed {
+                failure,
+                emitted,
+                message,
+            }) => {
+                let delay = failure
+                    .as_ref()
+                    .and_then(|failure| retry_delay(retries_done, failure, emitted));
+                match delay {
+                    Some(delay) => {
+                        retries_done += 1;
+                        tokio::time::sleep(delay).await;
+                    }
+                    None => return Err(message),
+                }
+            }
+            Err(AttemptError::Downgrade) => {
+                return Err("API 调用失败: 400 参数被拒绝（降级后仍失败）".to_string())
+            }
+        }
+    }
+}
+
+async fn chat_stream_attempt(
+    request: &ChatRequest,
+    url: &str,
+    api_key: &str,
+    tx: &UnboundedSender<ModelDelta>,
+    downgraded: bool,
+) -> Result<(String, Option<TokenUsage>), AttemptError> {
     // 本地中转站（custom）常免密，只填 baseUrl 不填 key；此时不发 Authorization，
     // 避免个别严格网关对 "Bearer " 空头直接拒绝。这里与 provider_models/probe 保持一致。
-    let send_once = |body: Value| {
-        let mut builder = client(&url)?
-            .post(url.clone())
-            .header("Content-Type", "application/json");
-        if !api_key.is_empty() {
-            builder = builder.header("Authorization", format!("Bearer {}", api_key.clone()));
-        }
-        Ok::<_, String>(builder.json(&body).send())
+    let mut builder = client(url)
+        .map_err(AttemptError::fatal)?
+        .post(url.to_string())
+        .header("Content-Type", "application/json");
+    if !api_key.is_empty() {
+        builder = builder.header("Authorization", format!("Bearer {api_key}"));
+    }
+    let body = if downgraded {
+        request_body_no_stream_options(request, true)
+    } else {
+        request_body(request, true)
     };
-
-    let mut response = send_once(request_body(request, true))?
-        .await
-        .map_err(|error| format!("API 调用失败: {}", error))?;
+    let response = builder.json(&body).send().await.map_err(|error| {
+        let failure = is_retryable_send_error(&error).then_some(RetryFailure::Network);
+        AttemptError::Failed {
+            failure,
+            emitted: false,
+            message: format!("API 调用失败: {error}"),
+        }
+    })?;
 
     if !response.status().is_success() {
         let status = response.status();
-        let text = error_body(response, &api_key).await;
+        // Retry-After 必须在消费响应体前从头里取。
+        let retry_after = retry_after_of(&response);
+        let text = error_body(response, api_key).await;
+        let permanent = is_permanent_error_body(&text);
         // 降级重试一次（M3 审计⑫收窄）：只对参数类 400（如不认 stream_options）降级；
-        // 401 鉴权 / 429 限流 / 上下文过长一律不重试，避免放大错误与重复请求。
-        let lower = text.to_ascii_lowercase();
-        let context_too_long = lower.contains("context_length")
-            || lower.contains("context length")
-            || lower.contains("too many tokens");
-        if status.as_u16() == 400 && !context_too_long {
-            response = send_once(request_body_no_stream_options(request, true))?
-                .await
-                .map_err(|error| format!("API 调用失败: {}", error))?;
-            if !response.status().is_success() {
-                let status = response.status();
-                let text = error_body(response, &api_key).await;
-                return Err(format!("API 调用失败: {} {}", status, text));
-            }
-        } else {
-            return Err(format!("API 调用失败: {} {}", status, text));
+        // 401 鉴权 / 上下文过长等永久错误不降级也不退避（见 retry_delay）。
+        if status.as_u16() == 400 && !permanent && !downgraded {
+            return Err(AttemptError::Downgrade);
         }
+        return Err(AttemptError::Failed {
+            failure: Some(RetryFailure::Http {
+                status: status.as_u16(),
+                permanent,
+                retry_after,
+            }),
+            emitted: false,
+            message: format!("API 调用失败: {status} {text}"),
+        });
     }
 
     let mut stream = response.bytes_stream();
@@ -333,24 +494,41 @@ pub async fn chat_stream(
     let mut think_splitter = ThinkSplitter::default();
     let mut usage: Option<TokenUsage> = None;
     let mut done = false;
+    // 已收到任何增量（含被 ThinkSplitter 暂扣未发出的）即视为已出字：
+    // 此后流中断不重试，防重复内容与重复计费。
+    let mut emitted = false;
 
     while !done {
         let item = match stream.next().await {
-            Some(item) => item.map_err(|error| format!("流式读取失败: {}", error))?,
+            Some(Ok(item)) => item,
+            Some(Err(error)) => {
+                return Err(AttemptError::Failed {
+                    failure: Some(RetryFailure::Network),
+                    emitted,
+                    message: format!("流式读取失败: {error}"),
+                })
+            }
             None => break,
         };
         buffer.extend_from_slice(&item);
         if buffer.len() > 1024 * 1024 {
-            return Err("模型流式响应单行过大，已中止".to_string());
+            return Err(AttemptError::fatal(
+                "模型流式响应单行过大，已中止".to_string(),
+            ));
         }
         if full_content.len() > 4 * 1024 * 1024 {
-            return Err("模型回复过长（超过 4MB），已中止".to_string());
+            return Err(AttemptError::fatal(
+                "模型回复过长（超过 4MB），已中止".to_string(),
+            ));
         }
 
         while let Some(index) = buffer.iter().position(|b| *b == b'\n') {
             let line = String::from_utf8_lossy(&buffer[..index]).to_string();
             buffer.drain(..=index);
             let (delta, reasoning, finished, line_usage) = parse_sse_line(&line);
+            if delta.is_some() || reasoning.is_some() || line_usage.is_some() {
+                emitted = true;
+            }
             if let Some(line_usage) = line_usage {
                 usage = Some(line_usage.clone());
                 // M5 修复轮 P1-12：usage 一解析到就立刻随事件带出——
@@ -407,37 +585,93 @@ pub async fn chat_stream(
     // 2.2.13：模型返回空正文不再静默替换为随机兜底——直接报错让前端提示
     // 「可能触发内容审核 / 额度不足」，用户能知道发生了什么并重试。
     if full_content.is_empty() {
-        return Err("模型返回为空（可能触发内容审核、额度不足，或该模型不支持当前接口）".to_string());
+        return Err(AttemptError::fatal(
+            "模型返回为空（可能触发内容审核、额度不足，或该模型不支持当前接口）".to_string(),
+        ));
     }
     Ok((full_content, usage))
 }
 
 /// 非流式调用：失败/空正文一律返回 Err（不再用随机兜底回复掩盖故障）。
 /// 返回 (正文, 真实用量)；用量取响应体 usage，服务商未返回时为 None（不估算）。
+/// 1.0.20：与流式同口径退避重试（摘要 llm 调用撞 429 不再静默失败一轮）；
+/// 非流式无「已出字」问题，emitted 恒 false，永久错误仍不重试。
 pub async fn chat(request: &ChatRequest) -> Result<(String, Option<TokenUsage>), String> {
     let (url, api_key) = endpoint(request)?;
-    let mut builder = client(&url)?
-        .post(url)
+    let mut retries_done = 0;
+    loop {
+        match chat_attempt(request, &url, &api_key).await {
+            Ok(result) => return Ok(result),
+            Err(AttemptError::Failed {
+                failure,
+                emitted,
+                message,
+            }) => {
+                let delay = failure
+                    .as_ref()
+                    .and_then(|failure| retry_delay(retries_done, failure, emitted));
+                match delay {
+                    Some(delay) => {
+                        retries_done += 1;
+                        tokio::time::sleep(delay).await;
+                    }
+                    None => return Err(message),
+                }
+            }
+            // 非流式无 stream_options 可降级，attempt 不会产出此分支。
+            Err(AttemptError::Downgrade) => {
+                return Err("API 调用失败: 400 参数被拒绝".to_string())
+            }
+        }
+    }
+}
+
+async fn chat_attempt(
+    request: &ChatRequest,
+    url: &str,
+    api_key: &str,
+) -> Result<(String, Option<TokenUsage>), AttemptError> {
+    let mut builder = client(url)
+        .map_err(AttemptError::fatal)?
+        .post(url.to_string())
         .header("Content-Type", "application/json");
     if !api_key.is_empty() {
-        builder = builder.header("Authorization", format!("Bearer {}", api_key));
+        builder = builder.header("Authorization", format!("Bearer {api_key}"));
     }
     let response = builder
         .json(&request_body(request, false))
         .send()
         .await
-        .map_err(|error| format!("API 调用失败: {}", error))?;
+        .map_err(|error| {
+            let failure = is_retryable_send_error(&error).then_some(RetryFailure::Network);
+            AttemptError::Failed {
+                failure,
+                emitted: false,
+                message: format!("API 调用失败: {error}"),
+            }
+        })?;
 
     if !response.status().is_success() {
         let status = response.status();
-        let text = error_body(response, &api_key).await;
-        return Err(format!("API 调用失败: {} {}", status, text));
+        let retry_after = retry_after_of(&response);
+        let text = error_body(response, api_key).await;
+        return Err(AttemptError::Failed {
+            failure: Some(RetryFailure::Http {
+                status: status.as_u16(),
+                permanent: is_permanent_error_body(&text),
+                retry_after,
+            }),
+            emitted: false,
+            message: format!("API 调用失败: {status} {text}"),
+        });
     }
+    // 响应体读取/解析失败不重试：已收到 200，模型大概率已生成并计费，
+    // 且 read_body_capped 的错误串无法区分超限与传输中断。
     let raw = crate::providers::read_body_capped(response, 8 * 1024 * 1024)
         .await
-        .map_err(|e| format!("响应读取失败: {e}"))?;
+        .map_err(|e| AttemptError::fatal(format!("响应读取失败: {e}")))?;
     let body: Value = serde_json::from_slice(&raw)
-        .map_err(|error| format!("响应解析失败: {}", error))?;
+        .map_err(|error| AttemptError::fatal(format!("响应解析失败: {error}")))?;
     let usage = parse_usage(&body);
     let content = body
         .get("choices")
@@ -448,11 +682,11 @@ pub async fn chat(request: &ChatRequest) -> Result<(String, Option<TokenUsage>),
         .and_then(Value::as_str)
         .unwrap_or("")
         .to_string();
-    // 非流式 chat() 仅供摘要生成调用（chat_engine 摘要路径）：思考不进摘要，剥离丢弃是预期行为；
-    // 聊天主路径走 chat_stream，reasoning 真透传落库。
     let content = strip_think(&content);
     if content.is_empty() {
-        return Err("模型返回为空（可能触发内容审核、额度不足，或该模型不支持当前接口）".to_string());
+        return Err(AttemptError::fatal(
+            "模型返回为空（可能触发内容审核、额度不足，或该模型不支持当前接口）".to_string(),
+        ));
     }
     Ok((content, usage))
 }
@@ -720,4 +954,242 @@ mod tests {
         );
         assert_eq!(full, "前半后半");
     }
+    // ---- 1.0.20 限流退避重试（审计第 9 项） ----
+
+    fn http_failure(status: u16) -> RetryFailure {
+        RetryFailure::Http {
+            status,
+            permanent: false,
+            retry_after: None,
+        }
+    }
+
+    #[test]
+    fn retry_delay_backs_off_exponentially_and_caps_attempts() {
+        for failure in [http_failure(429), http_failure(500), http_failure(503), RetryFailure::Network] {
+            assert_eq!(retry_delay(0, &failure, false), Some(Duration::from_millis(500)));
+            assert_eq!(retry_delay(1, &failure, false), Some(Duration::from_secs(1)));
+            assert_eq!(retry_delay(2, &failure, false), Some(Duration::from_secs(2)));
+            assert_eq!(retry_delay(3, &failure, false), None, "重试至多 3 次");
+        }
+    }
+
+    #[test]
+    fn retry_delay_rejects_permanent_and_emitted() {
+        // 401 鉴权 / 400 参数 / 403 / 404 不重试。
+        for status in [400, 401, 403, 404, 422] {
+            assert_eq!(retry_delay(0, &http_failure(status), false), None, "{status} 不应重试");
+        }
+        // 上下文过长/额度耗尽即使挂在 429/5xx 下也不重试。
+        let permanent = RetryFailure::Http {
+            status: 429,
+            permanent: true,
+            retry_after: None,
+        };
+        assert_eq!(retry_delay(0, &permanent, false), None);
+        // 流式已出字后任何失败都不重试。
+        assert_eq!(retry_delay(0, &http_failure(429), true), None);
+        assert_eq!(retry_delay(0, &RetryFailure::Network, true), None);
+    }
+
+    #[test]
+    fn retry_delay_respects_retry_after_with_cap_and_floor() {
+        let with_after = |secs: u64| RetryFailure::Http {
+            status: 429,
+            permanent: false,
+            retry_after: Some(Duration::from_secs(secs)),
+        };
+        assert_eq!(retry_delay(0, &with_after(5), false), Some(Duration::from_secs(5)));
+        assert_eq!(
+            retry_delay(0, &with_after(3600), false),
+            Some(Duration::from_secs(30)),
+            "Retry-After 封顶 30s"
+        );
+        assert_eq!(
+            retry_delay(0, &with_after(0), false),
+            Some(Duration::from_millis(500)),
+            "Retry-After: 0 不低于退避下限"
+        );
+    }
+
+    #[test]
+    fn parse_retry_after_seconds_and_http_date() {
+        let now = chrono::DateTime::parse_from_rfc2822("Wed, 21 Oct 2015 07:28:00 GMT")
+            .unwrap()
+            .with_timezone(&chrono::Utc);
+        assert_eq!(parse_retry_after("3", now), Some(Duration::from_secs(3)));
+        assert_eq!(parse_retry_after(" 0 ", now), Some(Duration::ZERO));
+        assert_eq!(
+            parse_retry_after("Wed, 21 Oct 2015 07:28:10 GMT", now),
+            Some(Duration::from_secs(10))
+        );
+        assert_eq!(
+            parse_retry_after("Wed, 21 Oct 2015 07:27:00 GMT", now),
+            Some(Duration::ZERO),
+            "过去时刻归零"
+        );
+        assert_eq!(parse_retry_after("soon", now), None);
+        assert_eq!(parse_retry_after("-5", now), None);
+    }
+
+    #[test]
+    fn permanent_error_body_detection() {
+        assert!(is_permanent_error_body(
+            r#"{"error":{"code":"context_length_exceeded"}}"#
+        ));
+        assert!(is_permanent_error_body("prompt is too long: 200000 tokens"));
+        assert!(is_permanent_error_body(
+            r#"{"error":{"code":"insufficient_quota"}}"#
+        ));
+        assert!(is_permanent_error_body("账户余额不足"));
+        assert!(!is_permanent_error_body("rate_limit_exceeded, retry later"));
+        assert!(!is_permanent_error_body("quota will reset in 60s"));
+    }
+
+    /// 顺序应答的 mock 服务：每个连接回放一条原始响应并记录请求，
+    /// 响应串可故意声明超大 Content-Length 后断开，模拟流中断。
+    async fn spawn_mock(
+        responses: Vec<String>,
+    ) -> (String, tokio::sync::mpsc::UnboundedReceiver<String>) {
+        let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let address = listener.local_addr().unwrap();
+        let (txb, rxb) = tokio::sync::mpsc::unbounded_channel::<String>();
+        tokio::spawn(async move {
+            for response in responses {
+                let Ok((mut socket, _)) = listener.accept().await else {
+                    return;
+                };
+                let mut request = vec![0u8; 16384];
+                let n = socket.read(&mut request).await.unwrap_or(0);
+                let _ = txb.send(String::from_utf8_lossy(&request[..n]).to_string());
+                let _ = socket.write_all(response.as_bytes()).await;
+                let _ = socket.shutdown().await;
+            }
+        });
+        (format!("http://{address}"), rxb)
+    }
+
+    fn http_response(status_line: &str, extra_headers: &str, body: &str) -> String {
+        format!(
+            "HTTP/1.1 {status_line}\r\nConnection: close\r\n{extra_headers}Content-Length: {}\r\n\r\n{body}",
+            body.len()
+        )
+    }
+
+    fn ok_sse() -> String {
+        http_response(
+            "200 OK",
+            "Content-Type: text/event-stream\r\n",
+            "data: {\"choices\":[{\"delta\":{\"content\":\"好\"}}]}\n\ndata: [DONE]\n\n",
+        )
+    }
+
+    fn count_requests(rxb: &mut tokio::sync::mpsc::UnboundedReceiver<String>) -> usize {
+        let mut count = 0;
+        while rxb.try_recv().is_ok() {
+            count += 1;
+        }
+        count
+    }
+
+    #[tokio::test]
+    async fn stream_retries_on_429_then_succeeds() {
+        let (base, mut rxb) = spawn_mock(vec![
+            http_response("429 Too Many Requests", "Retry-After: 0\r\n", "rate limited"),
+            ok_sse(),
+        ])
+        .await;
+        let mut request = sample_request();
+        request.base_url = Some(base);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<ModelDelta>();
+        let (full, _) = chat_stream(&request, tx).await.unwrap();
+        assert_eq!(full, "好");
+        assert_eq!(count_requests(&mut rxb), 2);
+    }
+
+    #[tokio::test]
+    async fn stream_gives_up_after_max_retries_on_persistent_429() {
+        let (base, mut rxb) = spawn_mock(vec![
+            http_response("429 Too Many Requests", "Retry-After: 0\r\n", "rate limited");
+            6
+        ])
+        .await;
+        let mut request = sample_request();
+        request.base_url = Some(base);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<ModelDelta>();
+        let error = chat_stream(&request, tx).await.unwrap_err();
+        assert!(error.contains("429"), "最终错误保留状态码供前端分类: {error}");
+        assert_eq!(count_requests(&mut rxb), 4, "首发 + 3 次重试");
+    }
+
+    #[tokio::test]
+    async fn stream_does_not_retry_on_401() {
+        let (base, mut rxb) =
+            spawn_mock(vec![http_response("401 Unauthorized", "", "bad key"); 4]).await;
+        let mut request = sample_request();
+        request.base_url = Some(base);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<ModelDelta>();
+        let error = chat_stream(&request, tx).await.unwrap_err();
+        assert!(error.contains("401"));
+        assert_eq!(count_requests(&mut rxb), 1, "401 只发一次");
+    }
+
+    #[tokio::test]
+    async fn stream_retries_when_connection_drops_before_first_delta() {
+        // 200 头已到、声明大 body 却直接断开：未出字，网络错误可重试。
+        let dropped =
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: 9999\r\n\r\n"
+                .to_string();
+        let (base, mut rxb) = spawn_mock(vec![dropped, ok_sse()]).await;
+        let mut request = sample_request();
+        request.base_url = Some(base);
+        let (tx, _rx) = tokio::sync::mpsc::unbounded_channel::<ModelDelta>();
+        let (full, _) = chat_stream(&request, tx).await.unwrap();
+        assert_eq!(full, "好");
+        assert_eq!(count_requests(&mut rxb), 2);
+    }
+
+    #[tokio::test]
+    async fn stream_does_not_retry_after_first_delta() {
+        // 已吐出正文增量后断流：不重试（第二条应答即使备好也不许被用）。
+        let body = "data: {\"choices\":[{\"delta\":{\"content\":\"你好世界呀朋友\"}}]}\n\n";
+        let dropped = format!(
+            "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nConnection: close\r\nContent-Length: 9999\r\n\r\n{body}"
+        );
+        let (base, mut rxb) = spawn_mock(vec![dropped, ok_sse()]).await;
+        let mut request = sample_request();
+        request.base_url = Some(base);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ModelDelta>();
+        let error = chat_stream(&request, tx).await.unwrap_err();
+        assert!(error.contains("流式读取失败"), "{error}");
+        assert_eq!(count_requests(&mut rxb), 1, "已出字只发一次");
+        let mut deltas = Vec::new();
+        while let Ok(delta) = rx.try_recv() {
+            deltas.push(delta);
+        }
+        // ThinkSplitter 扣住尾部 6 字节防 <think> 跨 chunk 截断，断流时未 flush：
+        // 用户已看到前缀即算已出字，这正是不能重试的原因。
+        assert_eq!(deltas, vec![ModelDelta::Content("你好世界呀".into())]);
+    }
+
+    #[tokio::test]
+    async fn chat_retries_on_503_then_succeeds() {
+        let ok = http_response(
+            "200 OK",
+            "Content-Type: application/json\r\n",
+            r#"{"choices":[{"message":{"content":"摘要好"}}],"usage":{"prompt_tokens":10,"completion_tokens":5,"total_tokens":15}}"#,
+        );
+        let (base, mut rxb) = spawn_mock(vec![
+            http_response("503 Service Unavailable", "", "upstream busy"),
+            ok,
+        ])
+        .await;
+        let mut request = sample_request();
+        request.base_url = Some(base);
+        let (content, usage) = chat(&request).await.unwrap();
+        assert_eq!(content, "摘要好");
+        assert_eq!(usage.unwrap().total_tokens, 15);
+        assert_eq!(count_requests(&mut rxb), 2);
+    }
+
 }

@@ -18,9 +18,7 @@ use tokio::sync::mpsc::UnboundedSender;
 
 use crate::engine::emotion::Emotion;
 use crate::engine::memory::{Entry, Memory, SUMMARY_UPDATE_INTERVAL};
-use crate::engine::{
-    humanizer, intent, quality, router, sampling, splitter, EmotionalState,
-};
+use crate::engine::{humanizer, intent, quality, router, sampling, splitter, EmotionalState};
 
 const DEFAULT_PERSONA: &str = "你正在以朋友的身份与用户聊天。严格按照下方「角色人设」说话，人设与本段通用规则冲突时以人设为准；没有人设时自然亲切即可。回复像真人打字，不要太长。不要重复自己说过的话，不要换几个字再说一遍同样的意思。不要自称 AI，不要提及系统提示、人设设定或内部推理。";
 
@@ -84,6 +82,10 @@ pub struct SendParams {
     /// 注入记忆开关（per-friend settings memory.inject.<friendId>，默认开）：
     /// 关时组装不注入记忆三层与滚动摘要，本轮注入量记 0；记忆记录本身不停。
     pub memory_inject: bool,
+    /// 记忆三层注入预算（settings memory.token_budget，默认 600、钳制 200–2000）：
+    /// 只算锚点/活跃/临时三层，摘要另有 200 小上限、最近对话不占此预算。
+    /// 壳层 chat_bridge 读 settings 后填入（同 summary_mode/memory_inject 路径）。
+    pub memory_token_budget: usize,
     /// 朋友高级页的采样参数覆盖（P07），最后参与融合。
     pub sampling_overrides: Option<sampling::SamplingOverrides>,
 }
@@ -125,14 +127,19 @@ impl SendParams {
             .get("maxTokens")
             .and_then(Value::as_u64)
             .filter(|n| *n > 0);
-        let summary_mode = optional_string(params, "summaryMode").unwrap_or_else(|| "local".to_string());
+        let summary_mode =
+            optional_string(params, "summaryMode").unwrap_or_else(|| "local".to_string());
         let sampling_overrides = params.get("sampling").and_then(|value| {
             let f = |key: &str| value.get(key).and_then(Value::as_f64);
             let temperature = f("temperature").or_else(|| f("temp"));
             let top_p = f("topP").or_else(|| f("top_p"));
             let frequency_penalty = f("frequencyPenalty").or_else(|| f("frequency_penalty"));
             let presence_penalty = f("presencePenalty").or_else(|| f("presence_penalty"));
-            if temperature.is_none() && top_p.is_none() && frequency_penalty.is_none() && presence_penalty.is_none() {
+            if temperature.is_none()
+                && top_p.is_none()
+                && frequency_penalty.is_none()
+                && presence_penalty.is_none()
+            {
                 None
             } else {
                 Some(sampling::SamplingOverrides {
@@ -168,6 +175,16 @@ impl SendParams {
                 .get("memoryInject")
                 .and_then(Value::as_bool)
                 .unwrap_or(true),
+            memory_token_budget: crate::engine::memory::parse_token_budget(
+                params
+                    .get("memoryTokenBudget")
+                    .and_then(|v| {
+                        v.as_i64()
+                            .map(|n| n.to_string())
+                            .or_else(|| v.as_str().map(|t| t.to_string()))
+                    })
+                    .as_deref(),
+            ),
             sampling_overrides,
         })
     }
@@ -216,9 +233,9 @@ pub struct ContextEstimate {
     pub quote_tokens: usize,
     /// 世界书段
     pub lorebook_tokens: usize,
-    /// 核心锚点段（计入 600 记忆注入上限）
+    /// 核心锚点段（计入三层预算 memory.token_budget，默认 600）
     pub anchor_tokens: usize,
-    /// 相关记忆段（计入 600 记忆注入上限）
+    /// 相关记忆段（计入三层预算 memory.token_budget，默认 600）
     pub memory_tokens: usize,
     /// 滚动摘要段
     pub summary_tokens: usize,
@@ -307,7 +324,13 @@ impl ChatEngine {
     }
 }
 
-fn emit(tx: &UnboundedSender<StreamEvent>, id: &str, content: &str, is_last: bool, replace: Option<bool>) {
+fn emit(
+    tx: &UnboundedSender<StreamEvent>,
+    id: &str,
+    content: &str,
+    is_last: bool,
+    replace: Option<bool>,
+) {
     emit_with_usage(tx, id, content, is_last, replace, None);
 }
 
@@ -454,9 +477,9 @@ pub fn build_lorebook_context(entries: &[LorebookEntryLite], trigger_text: &str)
         .iter()
         .filter(|e| {
             !e.constant
-                && e.keywords.iter().any(|kw| {
-                    !kw.trim().is_empty() && trigger_text.contains(kw.trim())
-                })
+                && e.keywords
+                    .iter()
+                    .any(|kw| !kw.trim().is_empty() && trigger_text.contains(kw.trim()))
         })
         .collect();
     triggered.sort_by(|a, b| b.priority.cmp(&a.priority));
@@ -506,7 +529,12 @@ fn est_tokens(text: &str) -> usize {
 }
 
 impl ChatEngine {
-    fn build_system_prompt(&self, params: &SendParams, persona_prompt: &str, emotion: &str) -> String {
+    fn build_system_prompt(
+        &self,
+        params: &SendParams,
+        persona_prompt: &str,
+        emotion: &str,
+    ) -> String {
         // 带标签分段组装：prompt 与上下文占用估算同源（同一批分段），
         // 估算不再漏计系统规则/时间/世界书/情绪/引用等段。
         #[derive(Clone, Copy, PartialEq)]
@@ -552,7 +580,10 @@ impl ChatEngine {
             if !persona_text.trim().is_empty() {
                 parts.push((
                     Part::Persona,
-                    format!("\n=== 角色人设（最高优先级，严格按此说话）===\n{}", persona_text.trim()),
+                    format!(
+                        "\n=== 角色人设（最高优先级，严格按此说话）===\n{}",
+                        persona_text.trim()
+                    ),
                 ));
             }
         }
@@ -593,21 +624,23 @@ impl ChatEngine {
         }
 
         // 层 3/4：核心锚点（强制注入）+ 预算内记忆 + 滚动摘要
-        // （fit_budget_layered 已按 600 Token 注入上限分层裁剪：
-        // 临时先裁、活跃其次、锚点最后裁）。
+        // （fit_budget_layered 已按三层预算 memory.token_budget 分层裁剪：
+        // 临时先裁、活跃其次、锚点最后裁；摘要独立 200 上限不占三层预算）。
         // M5 修复轮 P1-10：记忆是「先记后取」，检索可能命中刚写入的本条消息，
         // 与消息本体注入形成同句双注入——去重（与本条正文完全相同的记忆不注入；
         // 锚点是核心事实，不因与本条同文而去掉）。
         // 注入记忆关：不取记忆上下文（连检索计数副作用一并跳过），
         // 锚点/相关记忆/滚动摘要都不进 prompt，本轮注入量为真实 0。
         let context = if params.memory_inject {
-            self.memory.get_context(&params.content)
+            self.memory
+                .get_context_with_budget(&params.content, params.memory_token_budget)
         } else {
             Default::default()
         };
         let relevant = Self::dedupe_relevant(&context.relevant_memories, params.content.trim());
         // 本轮真实注入量：实际进 prompt 的锚点 + 相关记忆（去重后）+ 摘要逐条估算，
-        // 与 fit_budget_layered 的 600 上限同口径；recent_messages 不经记忆块注入
+        // 口径 = 三层预算（默认 600、可调 200–2000）+ 摘要独立上限 200；
+        // recent_messages 不经记忆块注入
         // （历史走消息数组），不计。壳层生成结束后 take 落库。
         let injected_tokens: usize = context
             .core_anchors
@@ -754,12 +787,12 @@ impl ChatEngine {
     }
 
     /// M5 修复轮 P1-10：记忆「先记后取」会把本条消息检索回来，与消息本体同句双注入。
-/// 与本条正文完全相同的记忆条目不注入（去重）。
-fn dedupe_relevant<'a>(items: &'a [String], current: &str) -> Vec<&'a String> {
-    items.iter().filter(|m| m.trim() != current).collect()
-}
+    /// 与本条正文完全相同的记忆条目不注入（去重）。
+    fn dedupe_relevant<'a>(items: &'a [String], current: &str) -> Vec<&'a String> {
+        items.iter().filter(|m| m.trim() != current).collect()
+    }
 
-fn build_messages(&self, params: &SendParams, system_prompt: &str) -> Vec<Value> {
+    fn build_messages(&self, params: &SendParams, system_prompt: &str) -> Vec<Value> {
         let mut messages: Vec<Value> = vec![json!({ "role": "system", "content": system_prompt })];
         for message in &params.history {
             let raw_role = message
@@ -771,10 +804,7 @@ fn build_messages(&self, params: &SendParams, system_prompt: &str) -> Vec<Value>
                 "assistant" => "assistant",
                 _ => "user",
             };
-            let content = message
-                .get("content")
-                .cloned()
-                .unwrap_or_else(|| json!(""));
+            let content = message.get("content").cloned().unwrap_or_else(|| json!(""));
             // M5 修复轮 P1-13：上下文净化——data URL（表情/图片 base64 整串）替换为占位。
             let text = match content.as_str() {
                 Some(t) => sanitize_prompt_text(t),
@@ -792,7 +822,12 @@ fn build_messages(&self, params: &SendParams, system_prompt: &str) -> Vec<Value>
         messages
     }
 
-    fn build_request(&self, params: &SendParams, messages: Vec<Value>, sampling: sampling::SamplingParams) -> router::ChatRequest {
+    fn build_request(
+        &self,
+        params: &SendParams,
+        messages: Vec<Value>,
+        sampling: sampling::SamplingParams,
+    ) -> router::ChatRequest {
         // 移植注：桌面端在此回查全局 provider 表（store::models）；移动端全部由壳层
         // 解析好传入（Key 只在 Rust/Keystore，前端永不回读明文）。
         router::ChatRequest {
@@ -816,9 +851,9 @@ fn build_messages(&self, params: &SendParams, system_prompt: &str) -> Vec<Value>
         request_base: &router::ChatRequest,
         tx: &UnboundedSender<StreamEvent>,
     ) {
-        let turn = self
-            .memory
-            .mutate_session(&params.friend_id, |sess| crate::engine::memory::current_turn(sess));
+        let turn = self.memory.mutate_session(&params.friend_id, |sess| {
+            crate::engine::memory::current_turn(sess)
+        });
         // M5 修复轮 P1-11：轮数口径修正（INTERVAL 单位是轮≈2 条消息，旧实现消息条数取模频率翻倍），
         // 且改为水位差值触发——摘要失败不推进水位，下次自动重试（旧精确取模失败后永不触发）。
         let last_summary_to = self.memory.mutate_session(&params.friend_id, |sess| {
@@ -909,7 +944,9 @@ fn build_messages(&self, params: &SendParams, system_prompt: &str) -> Vec<Value>
             usage: None,
             reasoning: None,
             first_token: None,
-            summary_call: Some(SummaryCall { usage: summary_usage }),
+            summary_call: Some(SummaryCall {
+                usage: summary_usage,
+            }),
         });
     }
 
@@ -990,11 +1027,8 @@ fn build_messages(&self, params: &SendParams, system_prompt: &str) -> Vec<Value>
         let persona_prompt = format!("[关系阶段: {}] [人设强度: {:.2}]", stage, strength);
 
         // 5. system prompt 分层组装
-        let system_prompt = self.build_system_prompt(
-            &params,
-            &persona_prompt,
-            &emotional_state.current_mood,
-        );
+        let system_prompt =
+            self.build_system_prompt(&params, &persona_prompt, &emotional_state.current_mood);
 
         // 6. 采样：消息分类 + 差异化参数 + CFG/情感融合
         let message_type = sampling::classify(
@@ -1190,8 +1224,9 @@ mod tests {
             user_name: None,
             max_tokens: None,
             summary_mode: "local".to_string(),
-        humanize: false,
+            humanize: false,
             memory_inject: true,
+            memory_token_budget: crate::engine::memory::TOKEN_BUDGET,
             sampling_overrides: None,
         }
     }
@@ -1223,7 +1258,9 @@ mod tests {
         assert!(prompt.contains("世界观设定"));
         assert!(prompt.contains("灯塔"));
         assert!(
-            prompt.contains("相关记忆") || prompt.contains("最近话题"),
+            prompt.contains("核心锚点")
+                || prompt.contains("相关记忆")
+                || prompt.contains("最近话题"),
             "召回词应命中记忆层注入"
         );
     }
@@ -1238,18 +1275,22 @@ mod tests {
         // take 后清除：未再组 prompt 时不得把旧值冒充本轮。
         assert_eq!(engine.take_last_inject_tokens("f1"), None);
 
-        // 有召回命中时注入量随实际注入内容 >0 且 ≤600 上限口径。
+        // 有召回命中时注入量随实际注入内容 >0 且 ≤三层预算600+摘要200 口径。
         engine.memory.set_character("f1");
-        engine.memory.add_message("user", "我们约定去海边看日出，还要带上相机和野餐垫");
+        engine
+            .memory
+            .add_message("user", "我们约定去海边看日出，还要带上相机和野餐垫");
         let mut params = base_params();
         params.content = "还记得去海边的约定吗".to_string();
         let prompt = engine.build_system_prompt(&params, "", "neutral");
-        assert!(prompt.contains("相关记忆") || prompt.contains("最近话题"));
+        assert!(prompt.contains("核心锚点")
+                || prompt.contains("相关记忆")
+                || prompt.contains("最近话题"));
         let injected = engine
             .take_last_inject_tokens("f1")
             .expect("组 prompt 后应记录本轮注入量");
         assert!(injected > 0, "有记忆注入时注入量应 >0，实际 {injected}");
-        assert!(injected <= 600, "注入量不得突破 600 口径，实际 {injected}");
+        assert!(injected <= 800, "注入量不得突破 600+200 口径，实际 {injected}");
     }
 
     #[test]
@@ -1293,7 +1334,9 @@ mod tests {
             anchor.tau = crate::engine::memory::TAU_CORE;
             session.mem.push(anchor);
         });
-        engine.memory.add_message("user", "我们约定去海边看日出，还要带上相机和野餐垫");
+        engine
+            .memory
+            .add_message("user", "我们约定去海边看日出，还要带上相机和野餐垫");
         let mut params = base_params();
         params.content = "还记得去海边的约定吗".to_string();
         params.user_name = Some("小明".to_string());
@@ -1304,11 +1347,8 @@ mod tests {
             json!({"role": "assistant", "content": "之前的回复"}),
             json!({"role": "user", "content": "   "}),
         ];
-        let prompt = engine.build_system_prompt(
-            &params,
-            "[关系阶段: friend] [人设强度: 0.50]",
-            "happy",
-        );
+        let prompt =
+            engine.build_system_prompt(&params, "[关系阶段: friend] [人设强度: 0.50]", "happy");
         // 锚点强制注入进 prompt 且只出现一次。
         assert!(prompt.contains("核心锚点"), "锚点段缺失: {prompt}");
         assert_eq!(prompt.matches("用户生日是三月五日").count(), 1);
@@ -1353,27 +1393,45 @@ mod tests {
         );
         // take 后清除，不冒充下一轮。
         assert!(engine.take_last_context_estimate("f1").is_none());
-        // 注入量含锚点且不破 600。
+        // 注入量含锚点且不破三层预算600+摘要200 口径。
         let injected = engine.take_last_inject_tokens("f1").unwrap();
-        assert!(injected > 0 && injected <= 600, "注入量 {injected}");
+        assert!(injected > 0 && injected <= 800, "注入量 {injected}");
     }
 
     #[test]
     fn memory_inject_off_skips_memory_layers_and_records_zero() {
         let engine = engine();
         engine.memory.set_character("f1");
-        engine.memory.add_message("user", "我们约定去海边看日出，还要带上相机和野餐垫");
+        engine
+            .memory
+            .add_message("user", "我们约定去海边看日出，还要带上相机和野餐垫");
         let mut params = base_params();
         params.content = "还记得去海边的约定吗".to_string();
         params.memory_inject = false;
         let prompt = engine.build_system_prompt(&params, "", "neutral");
-        assert!(!prompt.contains("相关记忆"), "关注入不得出现相关记忆段: {prompt}");
-        assert!(!prompt.contains("最近话题"), "关注入不得出现摘要段: {prompt}");
-        assert_eq!(engine.take_last_inject_tokens("f1"), Some(0), "关注入本轮注入量为 0");
+        assert!(
+            !prompt.contains("相关记忆"),
+            "关注入不得出现相关记忆段: {prompt}"
+        );
+        assert!(
+            !prompt.contains("最近话题"),
+            "关注入不得出现摘要段: {prompt}"
+        );
+        assert!(
+            !prompt.contains("核心锚点"),
+            "关注入不得出现锚点段: {prompt}"
+        );
+        assert_eq!(
+            engine.take_last_inject_tokens("f1"),
+            Some(0),
+            "关注入本轮注入量为 0"
+        );
         // 开着时同一记忆应能注入（对照，防测试本身无命中假绿）
         params.memory_inject = true;
         let prompt = engine.build_system_prompt(&params, "", "neutral");
-        assert!(prompt.contains("相关记忆") || prompt.contains("最近话题"));
+        assert!(prompt.contains("核心锚点")
+                || prompt.contains("相关记忆")
+                || prompt.contains("最近话题"));
     }
 
     #[test]
@@ -1459,9 +1517,15 @@ mod tests {
             .find(|m| m["role"] == "user")
             .expect("user 消息");
         let user_text = user_msg["content"].as_str().unwrap();
-        assert_eq!(user_text, "今天天气不错", "user 本体不得再带引用前缀（旧双注入）");
+        assert_eq!(
+            user_text, "今天天气不错",
+            "user 本体不得再带引用前缀（旧双注入）"
+        );
         let system_text = messages[0]["content"].as_str().unwrap();
-        assert!(system_text.contains("被引用的话"), "引用必须在 system 注入一次");
+        assert!(
+            system_text.contains("被引用的话"),
+            "引用必须在 system 注入一次"
+        );
     }
 
     /// 模型返回空正文必须报错（与桌面 router 一致的保护）。
@@ -1494,11 +1558,18 @@ mod tests {
     /// 普通文本与非 base64 的 data 片段原样保留。
     #[test]
     fn sanitize_prompt_text_replaces_data_urls_only() {
-        let raw = "看这个 data:image/png;base64,iVBORw0KGgoAAAANSUhEUg== 与 data:text/plain,hello 结尾";
+        let raw =
+            "看这个 data:image/png;base64,iVBORw0KGgoAAAANSUhEUg== 与 data:text/plain,hello 结尾";
         let out = sanitize_prompt_text(raw);
         assert!(!out.contains("iVBORw0KGgo"), "base64 整串必须替换");
         assert!(out.contains("[表情/图片]"), "应替换为占位符");
-        assert!(out.contains("data:text/plain,hello"), "非 base64 data 片段保留");
-        assert!(out.contains("看这个") && out.contains("结尾"), "普通文本不受影响");
+        assert!(
+            out.contains("data:text/plain,hello"),
+            "非 base64 data 片段保留"
+        );
+        assert!(
+            out.contains("看这个") && out.contains("结尾"),
+            "普通文本不受影响"
+        );
     }
 }

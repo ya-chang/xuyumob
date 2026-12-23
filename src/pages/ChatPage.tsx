@@ -16,6 +16,8 @@ import {
   pluginApi,
   socialApi,
   SETTING_KEYS,
+  MEMORY_TOKEN_BUDGET_DEFAULT,
+  parseMemoryTokenBudget,
   type ChatFinishedEvent,
   type ChatInitView,
   type ChatMessageRow,
@@ -65,8 +67,9 @@ function speak(text: string, rate = 1, voice: TtsVoice = "default"): boolean {
 
 /** 定版：单条消息上限 2000 字（前端硬上限，超限截断并提示，不静默丢字）。 */
 export const MAX_MESSAGE_CHARS = 2000;
-/** 记忆注入上限（仅记忆三层，不含人设/提示词包/历史；后端分层字段未返回时只作口径说明）。 */
-export const MEMORY_INJECT_CAP = 600;
+/** 记忆三层注入预算默认值（仅记忆三层，不含人设/提示词包/历史/摘要）；
+ *  实际口径读 settings memory.token_budget（默认 600、200–2000），见 memoryBudget 状态。 */
+export const MEMORY_INJECT_CAP = MEMORY_TOKEN_BUDGET_DEFAULT;
 
 export function contextLevel(used: number | null, window: number | null): "normal" | "warn" | "danger" {
   if (used == null || !window) return "normal";
@@ -728,6 +731,8 @@ export function ChatPage({
   const [stopping, setStopping] = useState(false);
   const [myAvatar, setMyAvatar] = useState<string | null>(null);
   const [memoryCount, setMemoryCount] = useState<number | null>(null);
+  // 记忆三层注入预算（settings memory.token_budget）：占用/记忆/提示词包抽屉口径读设置值
+  const [memoryBudget, setMemoryBudget] = useState(MEMORY_TOKEN_BUDGET_DEFAULT);
   const [packList, setPackList] = useState<Array<{ id: string; name: string; scope: string; entries: number }>>([]);
   // M9④⑤⑥：记忆三层 / 上下文分层用量 / 我的提示词包（后端真数据，占位作废）
   const [ctxUsage, setCtxUsage] = useState<ContextUsageView | null>(null);
@@ -1031,6 +1036,7 @@ export function ChatPage({
     let alive = true;
     void socialApi.meProfileGet?.().then((me) => { if (alive) setMyAvatar(me?.avatar ?? null); }).catch(() => undefined);
     void api.settingGet("me.pat_suffix").then((v) => { if (alive) setSelfPatSuffix(v ?? ""); }).catch(() => undefined);
+    void api.settingGet(SETTING_KEYS.memoryTokenBudget).then((v) => { if (alive) setMemoryBudget(parseMemoryTokenBudget(v)); }).catch(() => undefined);
     void socialApi.relationStats?.(friendId).then((st) => { if (alive) setMemoryCount(st?.memoryCount ?? null); }).catch(() => undefined);
     return () => { alive = false; };
   }, [friendId]);
@@ -2683,14 +2689,14 @@ export function ChatPage({
             {ctxLoadError ? <p className="form-error" role="alert">分层用量读取失败，关掉重开再试；上方总数仍为真实值。</p> : null}
             <ul className="usage-list" data-testid="usage-layers">
               <li>人设与世界设定（估算，含已启用提示词包）：{ctxUsage ? `${formatTokens(ctxUsage.personaTokens)} Token` : ctxLoadError ? "读取失败" : "加载中…"}</li>
-              <li>记忆注入（估算，上限 {formatTokens(MEMORY_INJECT_CAP)}，仅记忆三层）：{ctxUsage ? `${formatTokens(ctxUsage.memoryTokens)} Token` : ctxLoadError ? "读取失败" : "加载中…"}</li>
+              <li>记忆注入（估算，上限 {formatTokens(memoryBudget)}，仅记忆三层）：{ctxUsage ? `${formatTokens(ctxUsage.memoryTokens)} Token` : ctxLoadError ? "读取失败" : "加载中…"}</li>
               <li>对话历史与摘要（估算，与发送同窗口）：{ctxUsage ? `${formatTokens(ctxUsage.historyTokens)} Token` : ctxLoadError ? "读取失败" : "加载中…"}</li>
               <li>三项合计（估算{ctxUsage?.fromLastRound ? "，按最近一轮真实组装" : ""}）：{ctxUsage ? `${formatTokens(ctxUsage.personaTokens + ctxUsage.memoryTokens + ctxUsage.historyTokens)} Token` : "—"}</li>
             </ul>
             <p className="sheet__hint">
               占用按上轮输入计，本轮回复会在下一轮计入。分层是后端粗估，只作占比参考；
               总数只来自接口真实用量，不做本地估算。超过 70% 变黄、90% 变红并提示压缩。
-              {formatTokens(MEMORY_INJECT_CAP)} 只管记忆注入，人设、提示词包、历史另行计入。
+              {formatTokens(memoryBudget)} 只管记忆注入，人设、提示词包、历史另行计入。
             </p>
             <div className="leave-actions">
               {!contextEstimate.window ? (
@@ -2734,10 +2740,10 @@ export function ChatPage({
               <li>① 核心锚点 · 长期保留：{memStats ? `${memStats.anchorCount} 条` : ctxLoadError ? "读取失败" : "加载中…"}</li>
               <li>② 活跃上下文 · 随对话更新：{memStats ? `${memStats.activeCount} 条` : ctxLoadError ? "读取失败" : "加载中…"}</li>
               <li>③ 临时状态 · 当下情绪与场景：{memStats ? `${memStats.ephemeralCount} 条` : ctxLoadError ? "读取失败" : "加载中…"}</li>
-              <li>对话摘要：{memStats ? `${memStats.summaryCount} 条` : ctxLoadError ? "读取失败" : "加载中…"}；每轮注入上限 {formatTokens(MEMORY_INJECT_CAP)} Token · 只算记忆三层</li>
+              <li>对话摘要：{memStats ? `${memStats.summaryCount} 条` : ctxLoadError ? "读取失败" : "加载中…"}；每轮注入上限 {formatTokens(memoryBudget)} Token · 只算记忆三层</li>
             </ul>
             <p className="sheet__hint">
-              不占这 {formatTokens(MEMORY_INJECT_CAP)} 的：人设与世界设定、已启用提示词包、最近 15 条对话与摘要。
+              不占这 {formatTokens(memoryBudget)} 的：人设与世界设定、已启用提示词包、最近 15 条对话与摘要。
               超限时先裁临时状态、再裁活跃命中的低权重条，核心锚点最后裁；单条记忆最长 120 字。
               锚点为核心锚点层（长期保留），下方可查看 / 添加 / 删除 / 清空，全部走后端记忆接口。
             </p>
@@ -2783,7 +2789,7 @@ export function ChatPage({
       {packsOpen ? (
         <Sheet onClose={() => setPacksOpen(false)} title={<>提示词包</>}>
             <p className="sheet__hint">
-              启用的包每轮自动注入，占用计入上下文条（不占记忆的 {formatTokens(MEMORY_INJECT_CAP)}）；
+              启用的包每轮自动注入，占用计入上下文条（不占记忆的 {formatTokens(memoryBudget)}）；
               表情面板底部的临时芯片只插入一次、仅本次。
             </p>
             {packList.length === 0 && dbPacks.length === 0 ? (

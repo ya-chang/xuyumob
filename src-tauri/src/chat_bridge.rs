@@ -17,10 +17,12 @@ use tauri::{AppHandle, Emitter, State};
 
 use xuyu_engine::db::chat_ops::{
     delete_reply_group, ensure_conversation, get_chat_message, insert_chat_message,
-    list_chat_messages, list_reply_group, soft_delete_chat_message, usage_summary,
-    ChatMessageRow, NewChatMessage, UsageSummary,
+    list_chat_messages, list_reply_group, soft_delete_chat_message, usage_summary, ChatMessageRow,
+    NewChatMessage, UsageSummary,
 };
-use xuyu_engine::db::ops::{get_friend_full, get_provider, get_setting, list_lorebook, set_setting};
+use xuyu_engine::db::ops::{
+    get_friend_full, get_provider, get_setting, list_lorebook, set_setting,
+};
 use xuyu_engine::engine::chat_engine::{
     build_lorebook_context, stream_channel, LorebookEntryLite, SendParams,
 };
@@ -87,7 +89,11 @@ fn parse_schedule_cfg(schedule_json: &str) -> ScheduleCfg {
 
 /// 当前是否处于休息时段（作息开启且不在清醒时段；关作息 = 恒在线恒 false）。
 /// now 由调用方注入（本地时区），跨夜时段语义与前端 presence.ts 一致。
-fn is_resting_now(cfg: &ScheduleCfg, schedule_json: &str, now: chrono::DateTime<chrono::Local>) -> bool {
+fn is_resting_now(
+    cfg: &ScheduleCfg,
+    schedule_json: &str,
+    now: chrono::DateTime<chrono::Local>,
+) -> bool {
     if !cfg.enabled {
         return false; // 关作息 = 恒在线
     }
@@ -242,12 +248,7 @@ fn prompt_pack_block(
     let scope_ok = |p: &xuyu_engine::plugin::InstalledPlugin| -> bool {
         p.enabled
             && (p.manifest.signature.is_empty() || p.verified)
-            && xuyu_engine::plugin::plugin_scope_allows(
-                conn,
-                &p.id,
-                &p.manifest.scope,
-                friend_id,
-            )
+            && xuyu_engine::plugin::plugin_scope_allows(conn, &p.id, &p.manifest.scope, friend_id)
     };
     let mut picked: Vec<(String, String)> = Vec::new();
     let collect = |p: &xuyu_engine::plugin::InstalledPlugin, picked: &mut Vec<(String, String)>| {
@@ -270,7 +271,10 @@ fn prompt_pack_block(
             }
         }
     }
-    for p in packs.iter().filter(|p| scope_ok(p) && !picked_ids.contains(&p.id)) {
+    for p in packs
+        .iter()
+        .filter(|p| scope_ok(p) && !picked_ids.contains(&p.id))
+    {
         collect(p, &mut picked);
     }
     // M9⑥：用户提示词包（prompt_packs 表）与插件包同语义注入——enabled 且 scope
@@ -301,7 +305,8 @@ fn prompt_pack_block(
 }
 
 /// 错误四类 + 上下文过长（05：失败可重试并按类型提示）。
-/// M9④：记忆注入量（600 上限口径与引擎裁剪一致）。优先读发送管线落库的
+/// M9④：记忆注入量（上限口径 = 三层预算 memory.token_budget + 摘要 200，
+/// 与引擎裁剪一致）。优先读发送管线落库的
 /// 上一轮真实注入量（引擎组 prompt 时按实际注入的相关记忆+摘要计，生成结束
 /// 后由 start_generation 落库；真实 0 也是有效值，不得回落估算冒充）。
 /// 从未发送过（无落库值）才按当前条目估算兜底预览。
@@ -310,26 +315,36 @@ fn memory_usage_tokens(conn: &rusqlite::Connection, friend_id: &str) -> i64 {
     if !xuyu_engine::db::m9_ops::memory_inject_enabled(conn, friend_id).unwrap_or(true) {
         return 0;
     }
+    // 钳制上限 = 三层预算（settings memory.token_budget，默认 600、200–2000）+ 摘要 200。
+    let cap = (xuyu_engine::engine::memory::parse_token_budget(
+        get_setting(conn, "memory.token_budget")
+            .ok()
+            .flatten()
+            .as_deref(),
+    ) + xuyu_engine::engine::memory::SUMMARY_TOKEN_BUDGET) as i64;
     if let Ok(Some(v)) = get_setting(conn, &format!("memory.last_inject_tokens.{friend_id}")) {
         if let Ok(n) = v.trim().parse::<i64>() {
             if n >= 0 {
-                return n.min(600);
+                return n.min(cap);
             }
         }
     }
-    let entries = xuyu_engine::db::m9_ops::list_memory_entries(conn, friend_id, None).unwrap_or_default();
+    let entries =
+        xuyu_engine::db::m9_ops::list_memory_entries(conn, friend_id, None).unwrap_or_default();
     let mut total = 0i64;
     for e in &entries {
         total += est_tokens(&e.content);
     }
-    if let Ok(mut stmt) = conn.prepare("SELECT content FROM summaries WHERE friend_id = ?1 AND deleted_at IS NULL") {
+    if let Ok(mut stmt) =
+        conn.prepare("SELECT content FROM summaries WHERE friend_id = ?1 AND deleted_at IS NULL")
+    {
         if let Ok(rows) = stmt.query_map([friend_id], |r| r.get::<_, String>(0)) {
             for c in rows.flatten() {
                 total += est_tokens(&c);
             }
         }
     }
-    total.min(600)
+    total.min(cap)
 }
 
 /// M9⑤：上下文分层用量——人设/记忆/历史三项计入 total（与发送真实输入对账）；
@@ -344,7 +359,7 @@ fn memory_usage_tokens(conn: &rusqlite::Connection, friend_id: &str) -> i64 {
 pub struct ContextUsageView {
     /// 人设（含角色名/作息头 + 提示词包自动注入块 + 系统覆盖）
     pub persona_tokens: i64,
-    /// 记忆（三层条目 + 摘要，600 上限口径）
+    /// 记忆（三层条目 + 摘要，上限口径 = 三层预算 + 摘要 200）
     pub memory_tokens: i64,
     /// 历史消息（与发送同窗口，净化 data URL 后估算）
     pub history_tokens: i64,
@@ -361,7 +376,7 @@ pub struct ContextUsageView {
 }
 
 /// 引擎 ContextEstimate 分段 → 三层映射：系统侧各段（系统规则/人设/约束/时间/
-/// 名字/引用/世界书/情绪）归人设层；锚点+相关记忆归记忆层（600 上限口径）；
+/// 名字/引用/世界书/情绪）归人设层；锚点+相关记忆归记忆层（三层预算口径）；
 /// 历史+本条+滚动摘要归历史层。返回 (人设, 记忆, 历史, 合计)。
 fn estimate_layers(get: impl Fn(&str) -> i64) -> (i64, i64, i64, i64) {
     let persona = get("systemRulesTokens")
@@ -387,15 +402,12 @@ pub fn context_usage_view(
         .map_err(|e| format!("读取朋友失败: {e}"))?
         .ok_or_else(|| "朋友不存在".to_string())?;
     let binding = xuyu_engine::db::ops::parse_model_binding(friend.model_binding.as_deref());
-    let context_window = binding
-        .as_ref()
-        .and_then(|b| b.context_window)
-        .or_else(|| {
-            binding
-                .as_ref()
-                .and_then(|b| get_provider(conn, &b.provider_id).ok().flatten())
-                .and_then(|p| p.context_window)
-        });
+    let context_window = binding.as_ref().and_then(|b| b.context_window).or_else(|| {
+        binding
+            .as_ref()
+            .and_then(|b| get_provider(conn, &b.provider_id).ok().flatten())
+            .and_then(|p| p.context_window)
+    });
     let persona = parse_persona(&friend.persona);
 
     // 人设层：与 prepare 同口径（作息/名字头 + 人设 + 提示词包块 + 系统覆盖）。
@@ -472,11 +484,7 @@ pub fn context_usage_view(
             .ok()
             .flatten()
             .and_then(|raw| serde_json::from_str::<Value>(&raw).ok())
-            .map(|v| {
-                estimate_layers(|k| {
-                    v.get(k).and_then(Value::as_i64).unwrap_or(0).max(0)
-                })
-            })
+            .map(|v| estimate_layers(|k| v.get(k).and_then(Value::as_i64).unwrap_or(0).max(0)))
             .filter(|(_, _, _, total)| *total > 0),
     };
     if let Some((persona_tokens, memory_tokens, history_tokens, total_tokens)) = last_round {
@@ -507,12 +515,24 @@ pub fn context_usage_view(
 }
 fn classify_error(err: &str) -> &'static str {
     let lower = err.to_lowercase();
-    if lower.contains("401") || lower.contains("403") || lower.contains("auth") || lower.contains("unauthorized") {
+    if lower.contains("401")
+        || lower.contains("403")
+        || lower.contains("auth")
+        || lower.contains("unauthorized")
+    {
         "auth"
-    } else if lower.contains("insufficient") || lower.contains("quota") || lower.contains("额度") || lower.contains("余额") {
+    } else if lower.contains("insufficient")
+        || lower.contains("quota")
+        || lower.contains("额度")
+        || lower.contains("余额")
+    {
         // 前端 describeError 已有 quota 文案，旧分类从不产出（断网/额度一律 unknown）。
         "quota"
-    } else if lower.contains("429") || lower.contains("rate limit") || lower.contains("rate_limit") || lower.contains("too many requests") {
+    } else if lower.contains("429")
+        || lower.contains("rate limit")
+        || lower.contains("rate_limit")
+        || lower.contains("too many requests")
+    {
         // 旧实现裸 contains("rate") 会把 "generated/separate" 等误判限流。
         "rateLimited"
     } else if lower.contains("timeout") || lower.contains("timed out") || lower.contains("超时") {
@@ -577,12 +597,14 @@ fn prepare(
         .ok()
         .and_then(|v| v.get("allowPrivateHttp").and_then(|b| b.as_bool()))
         .unwrap_or(false);
-    xuyu_engine::providers::check_base_url(&provider.base_url, allow_private_http).map_err(|e| {
-        format!(
-            "服务商地址不安全：{}（请到「模型服务」改用 https，或确认局域网例外）",
-            e
-        )
-    })?;
+    xuyu_engine::providers::check_base_url(&provider.base_url, allow_private_http).map_err(
+        |e| {
+            format!(
+                "服务商地址不安全：{}（请到「模型服务」改用 https，或确认局域网例外）",
+                e
+            )
+        },
+    )?;
 
     let persona = parse_persona(&friend.persona);
 
@@ -707,7 +729,9 @@ fn prepare(
     // M5 修复轮 P1-13：取最近几条作触发文本（rows 为倒序，旧实现 rev 后 take 取到的是最旧几条）；
     // 同口径净化 data URL。
     for row in rows.iter().take(TRIGGER_HISTORY) {
-        trigger_text.push_str(&xuyu_engine::engine::chat_engine::sanitize_prompt_text(&row.content));
+        trigger_text.push_str(&xuyu_engine::engine::chat_engine::sanitize_prompt_text(
+            &row.content,
+        ));
     }
     let lore_entries: Vec<LorebookEntryLite> = list_lorebook(conn, friend_id)
         .map_err(|e| format!("读取世界书失败: {e}"))?
@@ -796,6 +820,14 @@ fn prepare(
     // 注入记忆开关（per-friend，默认开）：关则引擎组装不注入三层+摘要，注入量记 0。
     let memory_inject =
         xuyu_engine::db::m9_ops::memory_inject_enabled(conn, friend_id).unwrap_or(true);
+    // 记忆三层注入预算（settings memory.token_budget，默认 600、钳制 200–2000；
+    // 只算锚点/活跃/临时，摘要独立 200 上限）。前端设置页写此键即可生效。
+    let memory_token_budget = xuyu_engine::engine::memory::parse_token_budget(
+        get_setting(conn, "memory.token_budget")
+            .ok()
+            .flatten()
+            .as_deref(),
+    );
     let summary_mode = get_setting(conn, "chat.summary_mode")
         .ok()
         .flatten()
@@ -899,6 +931,7 @@ fn prepare(
         summary_mode,
         humanize,
         memory_inject,
+        memory_token_budget,
         // M9⑪：六条采样参数按朋友保存后真生效（旧实现恒 None，保存即摆设）。
         sampling_overrides: persona.sampling.as_ref().map(|s| {
             let f = |k: &str| s.get(k).and_then(Value::as_f64);
@@ -1016,7 +1049,11 @@ pub fn chat_init(state: State<'_, AppState>, friend_id: String) -> Result<ChatIn
             .unwrap_or_else(|| default.to_string())
     };
     let setting_u64 = |key: &str, default: u64| -> u64 {
-        setting(key, "").trim().parse::<u64>().ok().unwrap_or(default)
+        setting(key, "")
+            .trim()
+            .parse::<u64>()
+            .ok()
+            .unwrap_or(default)
     };
 
     let now = now_ms();
@@ -1026,7 +1063,11 @@ pub fn chat_init(state: State<'_, AppState>, friend_id: String) -> Result<ChatIn
     let today_start = chrono::Local::now()
         .date_naive()
         .and_hms_opt(0, 0, 0)
-        .map(|d| d.and_local_timezone(chrono::Local).single().map(|t| t.timestamp_millis()))
+        .map(|d| {
+            d.and_local_timezone(chrono::Local)
+                .single()
+                .map(|t| t.timestamp_millis())
+        })
         .flatten()
         .unwrap_or(now - (now % day));
     let today_tokens = usage_summary(conn, &friend_id, Some(today_start))
@@ -1100,8 +1141,14 @@ pub fn chat_messages(
     let db = crate::state::lock_recover(&state.db);
     let conn = db.conn();
     // M5 修复轮 P1-34：复合游标 (created_at, rowid)——同毫秒消息翻页不跳过。
-    let mut rows = list_chat_messages(conn, &friend_id, limit.unwrap_or(200), before_ms, before_rowid)
-        .map_err(|e| e.to_string())?;
+    let mut rows = list_chat_messages(
+        conn,
+        &friend_id,
+        limit.unwrap_or(200),
+        before_ms,
+        before_rowid,
+    )
+    .map_err(|e| e.to_string())?;
     // M9③：引用删除标记——meta.quoteId 指向的消息已删/不存在时补 quoteDeleted，
     // 前端引用块据此渲染墓碑样式；跳转按 quoteId 精确匹配。
     // quote 存在性一次 IN 查询取齐（旧实现逐行查，200 行 = 200 次查询）。
@@ -1139,11 +1186,16 @@ pub fn chat_messages(
         }
     }
     for row in rows.iter_mut() {
-        let Some(meta_str) = row.meta.as_deref() else { continue };
+        let Some(meta_str) = row.meta.as_deref() else {
+            continue;
+        };
         let Ok(mut meta) = serde_json::from_str::<serde_json::Value>(meta_str) else {
             continue;
         };
-        let Some(quote_id) = meta.get("quoteId").and_then(|v| v.as_str()).map(|s| s.to_string())
+        let Some(quote_id) = meta
+            .get("quoteId")
+            .and_then(|v| v.as_str())
+            .map(|s| s.to_string())
         else {
             continue;
         };
@@ -1220,7 +1272,8 @@ pub fn chat_send(
 pub fn chat_stop(state: State<'_, AppState>, friend_id: String) -> Result<(), String> {
     let job = {
         let jobs = crate::state::lock_recover(&state.jobs);
-        jobs.get(&friend_id).map(|j| (j.cancelled.clone(), j.inner.abort()))
+        jobs.get(&friend_id)
+            .map(|j| (j.cancelled.clone(), j.inner.abort()))
     };
     if let Some((cancelled, ())) = job {
         cancelled.store(true, Ordering::SeqCst);
@@ -1250,8 +1303,8 @@ pub fn chat_retry(
     let retry_target = (|| -> Result<_, String> {
         let db = crate::state::lock_recover(&state.db);
         let conn = db.conn();
-        let group = list_reply_group(conn, &friend_id, &reply_group_id)
-            .map_err(|e| e.to_string())?;
+        let group =
+            list_reply_group(conn, &friend_id, &reply_group_id).map_err(|e| e.to_string())?;
         if group.is_empty() {
             return Err("回复已不存在".to_string());
         }
@@ -1273,12 +1326,16 @@ pub fn chat_retry(
                 .and_then(|q| q.as_str())
                 .map(|s| s.to_string())
         });
-        let quote_id = meta_val
-            .as_ref()
-            .and_then(|v| v.get("quoteId").and_then(|q| q.as_str()).map(|s| s.to_string()));
-        let quote_author = meta_val
-            .as_ref()
-            .and_then(|v| v.get("quoteRole").and_then(|q| q.as_str()).map(|s| s.to_string()));
+        let quote_id = meta_val.as_ref().and_then(|v| {
+            v.get("quoteId")
+                .and_then(|q| q.as_str())
+                .map(|s| s.to_string())
+        });
+        let quote_author = meta_val.as_ref().and_then(|v| {
+            v.get("quoteRole")
+                .and_then(|q| q.as_str())
+                .map(|s| s.to_string())
+        });
         delete_reply_group(conn, &friend_id, &reply_group_id).map_err(|e| e.to_string())?;
         Ok((user.id, user.content, quote, quote_id, quote_author))
     })();
@@ -1308,12 +1365,10 @@ pub fn chat_retry(
     };
     // M5 修复轮 P0-3：history 已含本条用户消息（未删），引擎侧会再 push 一次本条正文，
     // 这里从 history 移除最后一条同文 user 行，避免重复注入。
-    if let Some(pos) = prepared
-        .params
-        .history
-        .iter()
-        .rposition(|m| m.get("role").and_then(|r| r.as_str()) == Some("user") && m.get("content").and_then(|c| c.as_str()) == Some(content.as_str()))
-    {
+    if let Some(pos) = prepared.params.history.iter().rposition(|m| {
+        m.get("role").and_then(|r| r.as_str()) == Some("user")
+            && m.get("content").and_then(|c| c.as_str()) == Some(content.as_str())
+    }) {
         prepared.params.history.remove(pos);
     }
     fill_api_key(state.inner(), &prepared.provider_id, &mut prepared.params);
@@ -1337,7 +1392,10 @@ pub struct CompressResult {
 /// 减少注入的摘要与记忆条目；不删任何消息原文。
 /// M3 审计⑫：与生成同持全局生成锁，避免与流式生成并发触碰共享 Memory 状态。
 #[tauri::command]
-pub async fn chat_compress(state: State<'_, AppState>, friend_id: String) -> Result<CompressResult, String> {
+pub async fn chat_compress(
+    state: State<'_, AppState>,
+    friend_id: String,
+) -> Result<CompressResult, String> {
     let _gen_guard = state.gen_lock.lock().await;
     let report = state.engine.memory.dream_report(&friend_id);
     Ok(CompressResult {
@@ -1370,8 +1428,7 @@ fn reserve_slot(state: &AppState, friend_id: &str) -> bool {
 
 /// M5 修复轮 P0-4：预备失败时释放占位，避免幽灵占用挡住后续发送。
 fn release_slot(state: &AppState, friend_id: &str) {
-    crate::state::lock_recover(&state.jobs)
-        .remove(friend_id);
+    crate::state::lock_recover(&state.jobs).remove(friend_id);
 }
 
 /// 取消全部在途生成（清空/导入前调用）：标记 cancelled + abort 引擎任务。
@@ -1393,12 +1450,7 @@ pub(crate) fn cancel_job(state: &AppState, friend_id: &str) {
     }
 }
 
-fn start_generation(
-    app: AppHandle,
-    state: &AppState,
-    prepared: Prepared,
-    group_id: String,
-) {
+fn start_generation(app: AppHandle, state: &AppState, prepared: Prepared, group_id: String) {
     let friend_id = prepared.params.friend_id.clone();
     let model_name = prepared.model_name.clone();
     let conversation_id = prepared.conversation_id.clone();
@@ -1523,9 +1575,10 @@ fn start_generation(
         // M9④：本轮真实记忆注入量落库——引擎组 prompt 时按实际注入计，
         // take 后清除防旧值冒充；本轮未组 prompt（模板/跳过/早期中止）记真实 0。
         {
+            // 不在此写死钳制：record_inject_tokens 按三层预算+摘要 200 口径钳。
             let injected = engine2
                 .take_last_inject_tokens(&friend2)
-                .map(|n| n.min(600) as i64)
+                .map(|n| n as i64)
                 .unwrap_or(0);
             {
                 let db_guard = crate::state::lock_recover(&db);
@@ -1545,20 +1598,37 @@ fn start_generation(
                 (parts.join("\n"), parts)
             } else {
                 let partial_text = crate::state::lock_recover(&partial2).clone();
-                let t = if partial_text.is_empty() { accumulated.clone() } else { partial_text };
-                let b = if t.trim().is_empty() { Vec::new() } else { split_message(&t) };
+                let t = if partial_text.is_empty() {
+                    accumulated.clone()
+                } else {
+                    partial_text
+                };
+                let b = if t.trim().is_empty() {
+                    Vec::new()
+                } else {
+                    split_message(&t)
+                };
                 (t, b)
             }
         };
 
-        let (status, error_kind, error_detail): (&str, Option<String>, Option<String>) = match &result {
-            Some(Ok(_)) if was_cancelled => ("stopped", None, None),
-            Some(Ok(_)) => ("done", None, None),
-            Some(Err(_)) if was_cancelled => ("stopped", None, None),
-            Some(Err(err)) => ("failed", Some(classify_error(err).to_string()), Some(err.clone())),
-            None if was_cancelled => ("stopped", None, None),
-            None => ("failed", Some("unknown".to_string()), Some("生成任务异常结束".to_string())),
-        };
+        let (status, error_kind, error_detail): (&str, Option<String>, Option<String>) =
+            match &result {
+                Some(Ok(_)) if was_cancelled => ("stopped", None, None),
+                Some(Ok(_)) => ("done", None, None),
+                Some(Err(_)) if was_cancelled => ("stopped", None, None),
+                Some(Err(err)) => (
+                    "failed",
+                    Some(classify_error(err).to_string()),
+                    Some(err.clone()),
+                ),
+                None if was_cancelled => ("stopped", None, None),
+                None => (
+                    "failed",
+                    Some("unknown".to_string()),
+                    Some("生成任务异常结束".to_string()),
+                ),
+            };
 
         let (rows_written, write_error) = write_reply_rows(
             &db,
@@ -1573,9 +1643,7 @@ fn start_generation(
             error_detail.as_deref(),
         );
         // 全部写行失败时不得报 done（旧实现静默吞插入失败仍报成功）。
-        let (status, error_kind, error_detail) = if rows_written.is_empty()
-            && status == "done"
-        {
+        let (status, error_kind, error_detail) = if rows_written.is_empty() && status == "done" {
             (
                 "failed",
                 Some("storage".to_string()),
@@ -1822,17 +1890,32 @@ mod tests {
         .unwrap();
         // 有锚点条目时兜底估算 >0；落库后必须以落库真实值为准。
         xuyu_engine::db::m9_ops::add_anchor(conn, "f1", "生日是三月五日喜欢雨天").unwrap();
-        assert!(super::memory_usage_tokens(conn, "f1") > 0, "未发送过走条目估算兜底");
+        assert!(
+            super::memory_usage_tokens(conn, "f1") > 0,
+            "未发送过走条目估算兜底"
+        );
         xuyu_engine::db::m9_ops::record_inject_tokens(conn, "f1", 420).unwrap();
         assert_eq!(super::memory_usage_tokens(conn, "f1"), 420);
         xuyu_engine::db::m9_ops::record_inject_tokens(conn, "f1", 37).unwrap();
-        assert_eq!(super::memory_usage_tokens(conn, "f1"), 37, "新一轮真实值必须覆盖旧值");
+        assert_eq!(
+            super::memory_usage_tokens(conn, "f1"),
+            37,
+            "新一轮真实值必须覆盖旧值"
+        );
         xuyu_engine::db::m9_ops::record_inject_tokens(conn, "f1", 0).unwrap();
-        assert_eq!(super::memory_usage_tokens(conn, "f1"), 0, "真实 0 不得回落条目估算");
+        assert_eq!(
+            super::memory_usage_tokens(conn, "f1"),
+            0,
+            "真实 0 不得回落条目估算"
+        );
         // 注入记忆关：即使有上轮落库值，用量同步为 0；再开恢复落库值。
         xuyu_engine::db::m9_ops::record_inject_tokens(conn, "f1", 420).unwrap();
         xuyu_engine::db::ops::set_setting(conn, "memory.inject.f1", "0", 1).unwrap();
-        assert_eq!(super::memory_usage_tokens(conn, "f1"), 0, "关注入用量必须为 0");
+        assert_eq!(
+            super::memory_usage_tokens(conn, "f1"),
+            0,
+            "关注入用量必须为 0"
+        );
         xuyu_engine::db::ops::set_setting(conn, "memory.inject.f1", "1", 1).unwrap();
         assert_eq!(super::memory_usage_tokens(conn, "f1"), 420);
     }
@@ -1849,7 +1932,10 @@ mod tests {
         let err = prepare(&state, FRIEND, "你好", None, None, None, true, None)
             .err()
             .expect("公网 http 必须拒绝，防止 Key 明文发出");
-        assert!(err.contains("不安全") || err.contains("https"), "错误文案应说明原因: {err}");
+        assert!(
+            err.contains("不安全") || err.contains("https"),
+            "错误文案应说明原因: {err}"
+        );
     }
 
     #[test]
@@ -1873,7 +1959,10 @@ mod tests {
         let err = prepare(&state, FRIEND, "你好", None, None, None, true, None)
             .err()
             .expect("私网 http 未勾选必须拒绝");
-        assert!(err.contains("局域网") || err.contains("明文"), "错误文案应说明原因: {err}");
+        assert!(
+            err.contains("局域网") || err.contains("明文"),
+            "错误文案应说明原因: {err}"
+        );
     }
 
     // ---- M2 审计④：并发生成不串话（全局生成锁，回归）----
@@ -1897,7 +1986,10 @@ mod tests {
                 .expect("bind b");
             let addr_a = listener_a.local_addr().expect("addr a");
             let addr_b = listener_b.local_addr().expect("addr b");
-            for (listener, reply) in [(listener_a, "这是A的回复内容"), (listener_b, "这是B的回复内容")] {
+            for (listener, reply) in [
+                (listener_a, "这是A的回复内容"),
+                (listener_b, "这是B的回复内容"),
+            ] {
                 rt.spawn(async move {
                     use tokio::io::{AsyncReadExt, AsyncWriteExt};
                     loop {
@@ -2007,6 +2099,7 @@ mod tests {
                     summary_mode: "local".to_string(),
                     humanize: false,
                     memory_inject: true,
+                    memory_token_budget: 600,
                     sampling_overrides: None,
                 }
             };
@@ -2048,12 +2141,18 @@ mod tests {
                 memory.mutate_session(FRIEND_B, |s| s.raw.iter().map(|m| m.c.clone()).collect());
             (a, b)
         };
-        assert!(raw_a.iter().any(|t| t.contains("A")), "A 记忆应有自己的消息: {raw_a:?}");
+        assert!(
+            raw_a.iter().any(|t| t.contains("A")),
+            "A 记忆应有自己的消息: {raw_a:?}"
+        );
         assert!(
             raw_a.iter().all(|t| !t.contains('B') && !t.contains("B的")),
             "A 的记忆混入了 B 的内容: {raw_a:?}"
         );
-        assert!(raw_b.iter().any(|t| t.contains("B")), "B 记忆应有自己的消息: {raw_b:?}");
+        assert!(
+            raw_b.iter().any(|t| t.contains("B")),
+            "B 记忆应有自己的消息: {raw_b:?}"
+        );
         assert!(
             raw_b.iter().all(|t| !t.contains('A') && !t.contains("A的")),
             "B 的记忆混入了 A 的内容: {raw_b:?}"
@@ -2118,7 +2217,9 @@ mod tests {
 
         let history = list_chat_messages(conn, FRIEND, 10, None, None).expect("history");
         assert!(
-            history.iter().all(|r| !r.meta.as_deref().unwrap_or("").contains("summary")),
+            history
+                .iter()
+                .all(|r| !r.meta.as_deref().unwrap_or("").contains("summary")),
             "摘要记账行不得出现在聊天列表"
         );
     }
@@ -2134,7 +2235,11 @@ mod tests {
     const PROVIDER: &str = "prov-1";
 
     fn seed(temp: &std::path::Path, base_url: &str) -> AppState {
-        seed_with_persona(temp, base_url, r#"{"mode":"structured","fields":{"description":"测试人设"}}"#)
+        seed_with_persona(
+            temp,
+            base_url,
+            r#"{"mode":"structured","fields":{"description":"测试人设"}}"#,
+        )
     }
 
     fn seed_with_persona(temp: &std::path::Path, base_url: &str, persona: &str) -> AppState {
@@ -2219,7 +2324,9 @@ mod tests {
             FRIEND,
             &conversation_id,
             "group-1",
-            &split_message("第一条分句。第二条分句！第三条分句。第四条分句？第五条分句。第六条分句！"),
+            &split_message(
+                "第一条分句。第二条分句！第三条分句。第四条分句？第五条分句。第六条分句！",
+            ),
             "done",
             Some(&usage),
             "mock-model",
@@ -2257,7 +2364,11 @@ mod tests {
         );
         assert!(!rows2.is_empty());
         for row in &rows2 {
-            assert!(row.usage_input.is_none() && row.usage_output.is_none() && row.usage_total.is_none());
+            assert!(
+                row.usage_input.is_none()
+                    && row.usage_output.is_none()
+                    && row.usage_total.is_none()
+            );
             assert!(row.usage_source.is_none());
         }
 
@@ -2309,10 +2420,16 @@ mod tests {
     fn retry_targets_latest_user_and_history_excludes_it() {
         let temp = tempfile::tempdir().expect("tempdir");
         let state = seed(temp.path(), "https://api.example.com");
-        let conversation_id = ensure_conversation(crate::state::lock_recover(&state.db).conn(), FRIEND)
-            .expect("conversation");
+        let conversation_id =
+            ensure_conversation(crate::state::lock_recover(&state.db).conn(), FRIEND)
+                .expect("conversation");
 
-        let mk = |id: &str, role: &str, content: &str, meta: Option<String>, gid: Option<&str>, ts: i64| {
+        let mk = |id: &str,
+                  role: &str,
+                  content: &str,
+                  meta: Option<String>,
+                  gid: Option<&str>,
+                  ts: i64| {
             let db = crate::state::lock_recover(&state.db);
             insert_chat_message(
                 db.conn(),
@@ -2336,7 +2453,14 @@ mod tests {
             .expect("insert")
         };
         mk("u-old", "user", "旧消息", None, None, 1_000);
-        mk("u-target", "user", "重试目标", Some(r#"{"quote":"被引用的话"}"#.into()), None, 2_000);
+        mk(
+            "u-target",
+            "user",
+            "重试目标",
+            Some(r#"{"quote":"被引用的话"}"#.into()),
+            None,
+            2_000,
+        );
         mk("r-g1", "assistant", "失败一", None, Some("g-p03"), 3_000);
         mk("r-g2", "assistant", "失败二", None, Some("g-p03"), 3_001);
 
@@ -2354,29 +2478,50 @@ mod tests {
             .meta
             .as_deref()
             .and_then(|m| serde_json::from_str::<serde_json::Value>(m).ok());
-        let quote = meta_val
-            .as_ref()
-            .and_then(|v| v.get("quote").and_then(|q| q.as_str()).map(|s| s.to_string()));
-        let quote_id = meta_val
-            .as_ref()
-            .and_then(|v| v.get("quoteId").and_then(|q| q.as_str()).map(|s| s.to_string()));
-        let quote_author = meta_val
-            .as_ref()
-            .and_then(|v| v.get("quoteRole").and_then(|q| q.as_str()).map(|s| s.to_string()));
-        assert_eq!(quote.as_deref(), Some("被引用的话"), "引用必须随 meta.quote 恢复");
+        let quote = meta_val.as_ref().and_then(|v| {
+            v.get("quote")
+                .and_then(|q| q.as_str())
+                .map(|s| s.to_string())
+        });
+        let quote_id = meta_val.as_ref().and_then(|v| {
+            v.get("quoteId")
+                .and_then(|q| q.as_str())
+                .map(|s| s.to_string())
+        });
+        let quote_author = meta_val.as_ref().and_then(|v| {
+            v.get("quoteRole")
+                .and_then(|q| q.as_str())
+                .map(|s| s.to_string())
+        });
+        assert_eq!(
+            quote.as_deref(),
+            Some("被引用的话"),
+            "引用必须随 meta.quote 恢复"
+        );
         drop(db);
 
         // ③ prepare(exclude=u-target) 的 history 不含 u-target 本条（防重复注入）。
-        let prepared = prepare(&state, FRIEND, "重试目标", quote.as_deref(), quote_id.as_deref(), quote_author.as_deref(), false, Some("u-target"))
-            .expect("prepare");
+        let prepared = prepare(
+            &state,
+            FRIEND,
+            "重试目标",
+            quote.as_deref(),
+            quote_id.as_deref(),
+            quote_author.as_deref(),
+            false,
+            Some("u-target"),
+        )
+        .expect("prepare");
         let has_target = prepared.params.history.iter().any(|m| {
             m.get("role").and_then(|r| r.as_str()) == Some("user")
                 && m.get("content").and_then(|c| c.as_str()) == Some("重试目标")
         });
         assert!(!has_target, "重试 history 不得重复注入原用户消息");
-        let has_old = prepared.params.history.iter().any(|m| {
-            m.get("content").and_then(|c| c.as_str()) == Some("旧消息")
-        });
+        let has_old = prepared
+            .params
+            .history
+            .iter()
+            .any(|m| m.get("content").and_then(|c| c.as_str()) == Some("旧消息"));
         assert!(has_old, "其余历史消息仍应保留");
     }
 
@@ -2392,7 +2537,11 @@ mod tests {
             let s = state.clone();
             handles.push(std::thread::spawn(move || reserve_slot(&s, FRIEND)));
         }
-        let wins: usize = handles.into_iter().map(|h| h.join().unwrap()).filter(|w| *w).count();
+        let wins: usize = handles
+            .into_iter()
+            .map(|h| h.join().unwrap())
+            .filter(|w| *w)
+            .count();
         assert_eq!(wins, 1, "并发 reserve 必须只有一个赢家（单朋友单生成）");
 
         release_slot(&state, FRIEND);
@@ -2411,8 +2560,13 @@ mod tests {
                 r#"{{"providerId":"{}","model":"mock-model","contextWindow":300}}"#,
                 PROVIDER
             );
-            xuyu_engine::db::ops::set_friend_model_binding(conn, FRIEND, Some(&binding_json), now_ms())
-                .expect("binding");
+            xuyu_engine::db::ops::set_friend_model_binding(
+                conn,
+                FRIEND,
+                Some(&binding_json),
+                now_ms(),
+            )
+            .expect("binding");
             let conversation_id = ensure_conversation(conn, FRIEND).expect("conv");
             for i in 0..10 {
                 let content = format!("第{i}条历史内容：") + &"甲".repeat(80);
@@ -2438,15 +2592,21 @@ mod tests {
                 .expect("insert");
             }
         }
-        let prepared = prepare(&state, FRIEND, "新消息", None, None, None, true, None).expect("prepare");
+        let prepared =
+            prepare(&state, FRIEND, "新消息", None, None, None, true, None).expect("prepare");
         assert!(
             prepared.params.history.len() < 10,
             "超窗历史必须裁剪，实际保留 {}",
             prepared.params.history.len()
         );
         assert!(prepared.params.history.len() >= 1, "至少保留最近轮次");
-        let last = prepared.params.history.last().unwrap()["content"].as_str().unwrap();
-        assert!(last.contains('9'), "必须优先保留最近消息，实际最后一条: {last}");
+        let last = prepared.params.history.last().unwrap()["content"]
+            .as_str()
+            .unwrap();
+        assert!(
+            last.contains('9'),
+            "必须优先保留最近消息，实际最后一条: {last}"
+        );
     }
 
     /// 验收②后半：本地 mock 服务商（SSE 返回 usage）→ 引擎流式 → 落库数值与服务商返回一致。
@@ -2490,7 +2650,8 @@ mod tests {
         assert!(prepared.params.history.is_empty());
 
         let (tx, mut rx) = stream_channel();
-        let send_result = rt.block_on(async { state.engine.send_stream(prepared.params, tx).await });
+        let send_result =
+            rt.block_on(async { state.engine.send_stream(prepared.params, tx).await });
 
         let mut usage: Option<TokenUsage> = None;
         let mut full = String::new();
@@ -2533,7 +2694,9 @@ mod tests {
         {
             let db = crate::state::lock_recover(&state.db);
             let history = list_chat_messages(db.conn(), FRIEND, 10, None, None).expect("history");
-            assert!(history.iter().any(|m| m.role == "user" && m.content == "在吗"));
+            assert!(history
+                .iter()
+                .any(|m| m.role == "user" && m.content == "在吗"));
         }
     }
 
@@ -2564,9 +2727,11 @@ mod tests {
         });
 
         let state = seed(temp.path(), &base_url);
-        let prepared = prepare(&state, FRIEND, "你好", None, None, None, true, None).expect("prepare");
+        let prepared =
+            prepare(&state, FRIEND, "你好", None, None, None, true, None).expect("prepare");
         let (tx, mut rx) = stream_channel();
-        let send_result = rt.block_on(async { state.engine.send_stream(prepared.params, tx).await });
+        let send_result =
+            rt.block_on(async { state.engine.send_stream(prepared.params, tx).await });
         let mut usage: Option<TokenUsage> = None;
         rt.block_on(async {
             while let Some(event) = rx.recv().await {
@@ -2605,7 +2770,10 @@ mod tests {
         use xuyu_engine::chara::rough_tokens;
 
         let persona_long = "你是一位温柔细致的陪伴者，说话简短自然。".repeat(28); // 约 500+ 字
-        assert!(rough_tokens(&persona_long) > 400, "人设长度应达到基准场景量级");
+        assert!(
+            rough_tokens(&persona_long) > 400,
+            "人设长度应达到基准场景量级"
+        );
 
         let temp = tempfile::tempdir().expect("tempdir");
         let rt = tokio::runtime::Runtime::new().expect("tokio rt");
@@ -2648,11 +2816,23 @@ mod tests {
         let turns = ["今天过得怎么样？", "有点累。", "谢谢你陪着我。"];
         let mut per_turn = Vec::new();
         for (i, text) in turns.iter().enumerate() {
-            let prepared = prepare(&state, FRIEND, text, None, None, None, true, None).expect("prepare");
-            assert_eq!(prepared.params.history.len(), i * 2, "第 {} 轮历史应为前几轮 user+assistant", i + 1);
+            let prepared =
+                prepare(&state, FRIEND, text, None, None, None, true, None).expect("prepare");
+            assert_eq!(
+                prepared.params.history.len(),
+                i * 2,
+                "第 {} 轮历史应为前几轮 user+assistant",
+                i + 1
+            );
             let (tx, mut rx) = stream_channel();
-            let send_result = rt.block_on(async { state.engine.send_stream(prepared.params, tx).await });
-            assert!(send_result.is_ok(), "第 {} 轮 send_stream: {:?}", i + 1, send_result);
+            let send_result =
+                rt.block_on(async { state.engine.send_stream(prepared.params, tx).await });
+            assert!(
+                send_result.is_ok(),
+                "第 {} 轮 send_stream: {:?}",
+                i + 1,
+                send_result
+            );
             let mut usage: Option<TokenUsage> = None;
             let mut full = String::new();
             rt.block_on(async {
@@ -2685,8 +2865,14 @@ mod tests {
         }
 
         // 趋势断言：历史累积后输入 Token 逐轮不降
-        assert!(per_turn[1].0 >= per_turn[0].0, "第二轮输入应 ≥ 第一轮: {per_turn:?}");
-        assert!(per_turn[2].0 >= per_turn[1].0, "第三轮输入应 ≥ 第二轮: {per_turn:?}");
+        assert!(
+            per_turn[1].0 >= per_turn[0].0,
+            "第二轮输入应 ≥ 第一轮: {per_turn:?}"
+        );
+        assert!(
+            per_turn[2].0 >= per_turn[1].0,
+            "第三轮输入应 ≥ 第二轮: {per_turn:?}"
+        );
         // 打印基准数字（MOBILE-BASELINE.md 抄录口径）
         let avg_in = per_turn.iter().map(|p| p.0).sum::<u64>() / 3;
         let avg_out = per_turn.iter().map(|p| p.1).sum::<u64>() / 3;
@@ -2696,42 +2882,60 @@ mod tests {
     }
 }
 
-    /// M5 修复轮 P1-31：examples（示例对话）注入 persona_prompt（旧只存不注入）。
-    #[test]
-    fn persona_injects_examples_into_prompt() {
-        let raw = r#"{"mode":"text","text":"她喜欢雨天","examples":"示例：晚安呀，明天见。"}"#;
-        let p = parse_persona(raw);
-        assert!(p.persona_prompt.contains("示例对话"), "{}", p.persona_prompt);
-        assert!(p.persona_prompt.contains("晚安呀"), "{}", p.persona_prompt);
-        let s = parse_persona(r#"{"mode":"structured","fields":{"personality":"温柔"},"examples":"示例：好呀"}"#);
-        // 1.0.3 证据链：结构化五字段全部进 persona_prompt（最终进 system 人设段）
-        let full = parse_persona(r#"{"mode":"structured","fields":{"personality":"毒舌","background":"退役剑客","speaking":"短句","relation":"损友","bottomLine":"不提往事"}}"#);
-        for kw in ["毒舌", "退役剑客", "短句", "损友", "不提往事"] {
-            assert!(full.persona_prompt.contains(kw), "人设字段 {kw} 必须进 prompt: {}", full.persona_prompt);
-        }
-        assert!(s.persona_prompt.contains("示例对话") && s.persona_prompt.contains("好呀"));
+/// M5 修复轮 P1-31：examples（示例对话）注入 persona_prompt（旧只存不注入）。
+#[test]
+fn persona_injects_examples_into_prompt() {
+    let raw = r#"{"mode":"text","text":"她喜欢雨天","examples":"示例：晚安呀，明天见。"}"#;
+    let p = parse_persona(raw);
+    assert!(
+        p.persona_prompt.contains("示例对话"),
+        "{}",
+        p.persona_prompt
+    );
+    assert!(p.persona_prompt.contains("晚安呀"), "{}", p.persona_prompt);
+    let s = parse_persona(
+        r#"{"mode":"structured","fields":{"personality":"温柔"},"examples":"示例：好呀"}"#,
+    );
+    // 1.0.3 证据链：结构化五字段全部进 persona_prompt（最终进 system 人设段）
+    let full = parse_persona(
+        r#"{"mode":"structured","fields":{"personality":"毒舌","background":"退役剑客","speaking":"短句","relation":"损友","bottomLine":"不提往事"}}"#,
+    );
+    for kw in ["毒舌", "退役剑客", "短句", "损友", "不提往事"] {
+        assert!(
+            full.persona_prompt.contains(kw),
+            "人设字段 {kw} 必须进 prompt: {}",
+            full.persona_prompt
+        );
     }
+    assert!(s.persona_prompt.contains("示例对话") && s.persona_prompt.contains("好呀"));
+}
 
+/// D 组边界审计：断网/额度错误分类产出前端已有文案类别；rate 子串不误判。
+#[test]
+fn classify_error_network_quota_and_no_rate_substring_false_positive() {
+    assert_eq!(
+        classify_error("API 调用失败: error sending request: dns error"),
+        "network"
+    );
+    assert_eq!(classify_error("connection reset by peer"), "network");
+    assert_eq!(classify_error("insufficient_quota: 额度不足"), "quota");
+    assert_eq!(classify_error("429 rate limit exceeded"), "rateLimited");
+    assert_eq!(classify_error("generated separate content"), "unknown");
+    assert_eq!(classify_error("request timed out"), "timeout");
+}
 
-    /// D 组边界审计：断网/额度错误分类产出前端已有文案类别；rate 子串不误判。
-    #[test]
-    fn classify_error_network_quota_and_no_rate_substring_false_positive() {
-        assert_eq!(classify_error("API 调用失败: error sending request: dns error"), "network");
-        assert_eq!(classify_error("connection reset by peer"), "network");
-        assert_eq!(classify_error("insufficient_quota: 额度不足"), "quota");
-        assert_eq!(classify_error("429 rate limit exceeded"), "rateLimited");
-        assert_eq!(classify_error("generated separate content"), "unknown");
-        assert_eq!(classify_error("request timed out"), "timeout");
-    }
-
-    /// D 组边界审计：坏作息值不溢出 panic，钳制后判定稳定。
-    #[test]
-    fn resting_now_clamps_corrupt_schedule() {
-        let cfg = ScheduleCfg { enabled: true, rest_reply: "normal".into(), pat_suffix: String::new() };
-        let now = chrono::Local::now();
-        // 99999999:99 钳为 23:59，-5:-9 钳为 00:00：清醒段 23:59→00:00 跨夜，
-        // 任意时刻判定不 panic 即可（结果随当前时间，不作具体断言）。
-        let _ = is_resting_now(&cfg, r#"{"start":"99999999:99","end":"-5:-9"}"#, now);
-        let _ = is_resting_now(&cfg, "坏 JSON", now);
-        let _ = is_resting_now(&cfg, "{}", now);
-    }
+/// D 组边界审计：坏作息值不溢出 panic，钳制后判定稳定。
+#[test]
+fn resting_now_clamps_corrupt_schedule() {
+    let cfg = ScheduleCfg {
+        enabled: true,
+        rest_reply: "normal".into(),
+        pat_suffix: String::new(),
+    };
+    let now = chrono::Local::now();
+    // 99999999:99 钳为 23:59，-5:-9 钳为 00:00：清醒段 23:59→00:00 跨夜，
+    // 任意时刻判定不 panic 即可（结果随当前时间，不作具体断言）。
+    let _ = is_resting_now(&cfg, r#"{"start":"99999999:99","end":"-5:-9"}"#, now);
+    let _ = is_resting_now(&cfg, "坏 JSON", now);
+    let _ = is_resting_now(&cfg, "{}", now);
+}

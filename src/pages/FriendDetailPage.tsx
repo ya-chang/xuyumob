@@ -10,7 +10,11 @@ import { hideBrokenImg } from "../lib/img-fallback";
 import { clampNumStr, formatTokens } from "../lib/num";
 import { presetById } from "../data/providerPresets";
 import {
+  MEMORY_SUMMARY_TOKEN_BUDGET,
+  MEMORY_TOKEN_BUDGET_DEFAULT,
+  SETTING_KEYS,
   api,
+  parseMemoryTokenBudget,
   socialApi,
   type FriendView,
   type ModelBinding,
@@ -121,6 +125,9 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
   const [selfPatDraft, setSelfPatDraft] = useState("");
   // 批次C：记忆抽屉分层明细（memory_stats / memory_entries 真数据）
   const [memStats, setMemStats] = useState<MemoryLayerStatsView | null>(null);
+  // 记忆三层注入预算（settings memory.token_budget，默认 600、200–2000）：
+  // 抽屉/记忆行文案读设置值，不写死；注入合计含摘要，上限另 +200。
+  const [memoryBudget, setMemoryBudget] = useState(MEMORY_TOKEN_BUDGET_DEFAULT);
   const [memEntries, setMemEntries] = useState<MemoryEntryView[] | null>(null);
   const [anchorDraft, setAnchorDraft] = useState("");
   const [memBusy, setMemBusy] = useState(false);
@@ -221,6 +228,11 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
       // 记忆行副文案：核心锚点条数 + 本轮注入量（后端 memory_stats）
       if (typeof m9Api.memoryStats === "function") {
         m9Api.memoryStats(friendId).then(setMemStats).catch(() => undefined);
+      }
+      if (typeof api.settingGet === "function") {
+        api.settingGet(SETTING_KEYS.memoryTokenBudget)
+          .then((v) => setMemoryBudget(parseMemoryTokenBudget(v)))
+          .catch(() => undefined);
       }
       socialApi
         .conversationList()
@@ -348,6 +360,11 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
     setMemClearConfirm(false);
     if (typeof m9Api.memoryStats === "function") {
       m9Api.memoryStats(friendId).then(setMemStats).catch(() => undefined);
+    }
+    if (typeof api.settingGet === "function") {
+      api.settingGet(SETTING_KEYS.memoryTokenBudget)
+        .then((v) => setMemoryBudget(parseMemoryTokenBudget(v)))
+        .catch(() => undefined);
     }
     setMemLoadError(false);
     if (typeof m9Api.memoryEntries === "function") {
@@ -673,7 +690,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                   记忆
                   <small>
                     {memStats
-                      ? `核心锚点 ${memStats.anchorCount} 条 · 本轮注入 ${memStats.lastInjectTokens} / 600 Token`
+                      ? `核心锚点 ${memStats.anchorCount} 条 · 本轮注入 ${memStats.lastInjectTokens} / ${memoryBudget + MEMORY_SUMMARY_TOKEN_BUDGET} Token`
                       : `${stats?.memoryCount ?? 0} 条`}
                   </small>
                 </span>
@@ -1066,8 +1083,8 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
             沿用桌面版 NMAFC 三层衰减，本地运行、不调模型、不耗 Token。每位朋友一份，互不串话。
           </p>
           <p className="hint-line" data-testid="p06-memory-cap">
-            每轮注入上限 600 Token（只算记忆三层：核心锚点 / 活跃上下文 / 临时状态）。
-            人设、世界书、已启用提示词包、最近对话与摘要不占这 600，另行计入上下文。
+            每轮注入上限 {memoryBudget} Token（只算记忆三层：核心锚点 / 活跃上下文 / 临时状态，可在设置里调整）。
+            人设、世界书、已启用提示词包、最近对话与摘要不占这 {memoryBudget}，另行计入上下文；摘要另有 {MEMORY_SUMMARY_TOKEN_BUDGET} Token 上限。
             超限时先裁临时状态、再裁活跃命中的低权重条，核心锚点最后裁；单条记忆最长 120 字。
           </p>
           {memStats ? (
@@ -1077,8 +1094,8 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
               <div className="memory-kv"><span>③ 临时状态 · 当下情绪与场景</span><b>{memStats.ephemeralCount} 项</b></div>
               <div className="memory-kv"><span>对话摘要</span><b>{memStats.summaryCount} 条</b></div>
               <div className="memory-kv" data-testid="p06-memory-inject">
-                <span>本轮记忆注入合计</span>
-                <b>{memStats.lastInjectTokens} / 600 Token</b>
+                <span>本轮记忆注入合计（含摘要）</span>
+                <b>{memStats.lastInjectTokens} / {memoryBudget + MEMORY_SUMMARY_TOKEN_BUDGET} Token</b>
               </div>
             </div>
           ) : (

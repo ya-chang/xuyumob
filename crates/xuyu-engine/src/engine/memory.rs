@@ -35,7 +35,27 @@ pub const KW_WEIGHT: f64 = 0.5;
 pub const COS_WEIGHT: f64 = 1.5;
 pub const IMP_WEIGHT: f64 = 0.1;
 pub const K_WEIGHT: f64 = 0.05;
+/// 记忆三层（锚点/活跃/临时）注入预算默认值。规格口径（2026-12-20 澄清）：
+/// 上限只算三层，摘要与最近对话不占此预算（摘要另有 SUMMARY_TOKEN_BUDGET）。
+/// 用户可调：settings 键 `memory.token_budget`，范围 200–2000，默认 600；
+/// 读取点在壳层 chat_bridge（get_setting 后经 SendParams.memory_token_budget 传入）。
 pub const TOKEN_BUDGET: usize = 600;
+pub const TOKEN_BUDGET_MIN: usize = 200;
+pub const TOKEN_BUDGET_MAX: usize = 2000;
+/// 摘要注入独立小上限（不占三层预算）：摘要再多也只注入约 200 Token。
+pub const SUMMARY_TOKEN_BUDGET: usize = 200;
+
+/// 三层注入预算钳制到用户可调范围 200–2000。
+pub fn clamp_token_budget(value: usize) -> usize {
+    value.clamp(TOKEN_BUDGET_MIN, TOKEN_BUDGET_MAX)
+}
+
+/// 解析 settings `memory.token_budget` 原始值：缺失/非法回默认 600，越界钳制。
+pub fn parse_token_budget(raw: Option<&str>) -> usize {
+    raw.and_then(|v| v.trim().parse::<i64>().ok())
+        .map(|n| clamp_token_budget(n.max(0) as usize))
+        .unwrap_or(TOKEN_BUDGET)
+}
 pub const SUMMARY_CHAR_CAP: usize = 100;
 /// 单条检索命中的字符上限：命中条目永不裁剪数量，但限制单条长度以免挤爆预算。
 pub const RELEVANT_CHAR_CAP: usize = 120;
@@ -52,10 +72,40 @@ pub const TAU_ACTIVE: u8 = 1;
 pub const TAU_EPHEMERAL: u8 = 2;
 
 const RECALL_HINTS: &[&str] = &[
-    "还记得", "记得吗", "之前", "上次", "说过", "那个", "之前说", "之前聊", "之前提",
-    "你说过", "我们说", "约定", "他", "她", "它", "那件事", "那个人", "为什么", "怎么",
-    "后来", "然后呢", "继续说", "那时候", "那时候的事", "当时", "从前", "早先", "之前的事",
-    "那回", "那阵", "上次聊的", "之前聊的", "提到的", "说过的",
+    "还记得",
+    "记得吗",
+    "之前",
+    "上次",
+    "说过",
+    "那个",
+    "之前说",
+    "之前聊",
+    "之前提",
+    "你说过",
+    "我们说",
+    "约定",
+    "他",
+    "她",
+    "它",
+    "那件事",
+    "那个人",
+    "为什么",
+    "怎么",
+    "后来",
+    "然后呢",
+    "继续说",
+    "那时候",
+    "那时候的事",
+    "当时",
+    "从前",
+    "早先",
+    "之前的事",
+    "那回",
+    "那阵",
+    "上次聊的",
+    "之前聊的",
+    "提到的",
+    "说过的",
 ];
 const NO_RECALL_PATTERNS: &[&str] = &[
     "^(你好|嗨|哈喽|hi|hello|早|晚安|再见|拜拜|谢谢|感谢)",
@@ -64,13 +114,37 @@ const NO_RECALL_PATTERNS: &[&str] = &[
     "^(继续|好的吧|知道了)",
 ];
 const RECALL_QUESTION_WORDS: &[&str] = &[
-    "怎么", "为什么", "如何", "哪", "哪个", "什么时候", "在哪", "哪里", "多少", "怎样",
+    "怎么",
+    "为什么",
+    "如何",
+    "哪",
+    "哪个",
+    "什么时候",
+    "在哪",
+    "哪里",
+    "多少",
+    "怎样",
 ];
 const RECALL_PAST_REFS: &[&str] = &[
-    "后来", "然后", "接着", "再然后", "最后", "结果怎样", "怎么样了", "后来呢",
+    "后来",
+    "然后",
+    "接着",
+    "再然后",
+    "最后",
+    "结果怎样",
+    "怎么样了",
+    "后来呢",
 ];
 const VAGUE_REFS: &[&str] = &[
-    "那时候", "那回", "当时", "从前", "早先", "之前的事", "提到的", "说过的", "聊过的",
+    "那时候",
+    "那回",
+    "当时",
+    "从前",
+    "早先",
+    "之前的事",
+    "提到的",
+    "说过的",
+    "聊过的",
 ];
 
 // ---------------------------------------------------------------------------
@@ -383,7 +457,10 @@ fn ascii_words(content: &str) -> Vec<String> {
 }
 
 fn meaningful_cjk(content: &str) -> Vec<char> {
-    content.chars().filter(|c| is_cjk(*c) && !is_stop(*c)).collect()
+    content
+        .chars()
+        .filter(|c| is_cjk(*c) && !is_stop(*c))
+        .collect()
 }
 
 /// 索引词：中文单字 + 双字短语 + 英文/数字词。
@@ -473,7 +550,11 @@ fn idx_remove_prefix(sess: &mut SessionMemory, sid: &str, prefix: &str) {
     }
 }
 
-pub fn idx_candidates(sess: &SessionMemory, sid: &str, query_terms: &BTreeSet<String>) -> HashSet<String> {
+pub fn idx_candidates(
+    sess: &SessionMemory,
+    sid: &str,
+    query_terms: &BTreeSet<String>,
+) -> HashSet<String> {
     let mut expanded: BTreeSet<String> = query_terms.iter().cloned().collect();
     for term in query_terms {
         for ch in term.chars() {
@@ -694,6 +775,11 @@ pub fn dream(sess: &mut SessionMemory, sid: &str) -> DreamReport {
 // ---------------------------------------------------------------------------
 const RULES: &[(&str, &[&str])] = &[
     (
+        // 1.0.20 记忆修复：生日此前无规则，用户说「我生日 3 月 7 日」永不进锚点。
+        "生日",
+        &[r"(?:我的)?生日(?:是|在|:|：)?\s*(.{1,15})"],
+    ),
+    (
         "设定",
         &[
             r"我是(.{1,20})",
@@ -734,10 +820,7 @@ const RULES: &[(&str, &[&str])] = &[
     ),
     (
         "喜好",
-        &[
-            r"(?:喜欢|爱好|爱)(.{1,15})",
-            r"(?:不喜欢|讨厌|怕)(.{1,15})",
-        ],
+        &[r"(?:喜欢|爱好|爱)(.{1,15})", r"(?:不喜欢|讨厌|怕)(.{1,15})"],
     ),
     (
         "时间",
@@ -787,16 +870,35 @@ fn clean_captured(raw: &str) -> Option<String> {
 
 /// M5 修复轮 P1-35：前缀否定检测（丢否定造假记忆）。
 fn prefix_ends_with_negation(prefix: &str) -> bool {
-    const NEG: &[&str] = &["不", "没", "没有", "别", "未", "无", "从未", "不再", "不是", "绝非"];
+    const NEG: &[&str] = &[
+        "不", "没", "没有", "别", "未", "无", "从未", "不再", "不是", "绝非",
+    ];
     NEG.iter().any(|n| prefix.ends_with(n))
+}
+
+/// 规则正则只编译一次：即时抽取在每条用户消息上跑，逐条重编译浪费明显。
+fn compiled_rules() -> &'static Vec<(&'static str, Vec<Regex>)> {
+    static RULES_COMPILED: std::sync::OnceLock<Vec<(&'static str, Vec<Regex>)>> =
+        std::sync::OnceLock::new();
+    RULES_COMPILED.get_or_init(|| {
+        RULES
+            .iter()
+            .map(|(category, patterns)| {
+                (
+                    *category,
+                    patterns.iter().filter_map(|p| Regex::new(p).ok()).collect(),
+                )
+            })
+            .collect()
+    })
 }
 
 pub fn local_extract(texts: &[String]) -> Vec<(String, String, i32)> {
     let mut found: BTreeMap<String, BTreeSet<String>> = BTreeMap::new();
     for text in texts {
-        for (category, patterns) in RULES {
-            for pattern in *patterns {
-                if let Ok(re) = Regex::new(pattern) {
+        for (category, patterns) in compiled_rules() {
+            for re in patterns {
+                {
                     for captures in re.captures_iter(text) {
                         // M5 修复轮 P1-35：否定前置检测——「我不喜欢猫」不得抽成「喜欢猫」。
                         // 命中片段前缀以否定词结尾则整条丢弃（丢弃优于造假记忆）。
@@ -821,8 +923,97 @@ pub fn local_extract(texts: &[String]) -> Vec<(String, String, i32)> {
     }
     found
         .into_iter()
-        .map(|(category, values)| (category, values.into_iter().collect::<Vec<_>>().join("；"), 5))
+        .map(|(category, values)| {
+            (
+                category,
+                values.into_iter().collect::<Vec<_>>().join("；"),
+                5,
+            )
+        })
         .collect()
+}
+
+/// 一条即时抽取的事实：(类别, 带类别标签的内容, 重要度, 目标层 tau)。
+pub type ExtractedFact = (String, String, i32, u8);
+
+/// 生日值清洗：须含日期成分（数字/中文数字 + 月/日/号），否则「生日快到了」
+/// 这类无日期碎片不入库；值截到「日/号」为止，丢掉尾随的「，记得哦」。
+fn clean_birthday_value(value: &str) -> Option<String> {
+    let has_digit = value
+        .chars()
+        .any(|c| c.is_ascii_digit() || "一二三四五六七八九十".contains(c));
+    let has_unit = value.chars().any(|c| matches!(c, '月' | '日' | '号'));
+    if !has_digit || !has_unit {
+        return None;
+    }
+    let mut out = String::new();
+    for c in value.chars() {
+        if matches!(c, '，' | ',' | '。' | '！' | '？' | '；' | ';') {
+            break;
+        }
+        out.push(c);
+        if matches!(c, '日' | '号') {
+            break;
+        }
+    }
+    let out = out.trim().to_string();
+    if out.chars().count() >= 2 {
+        Some(out)
+    } else {
+        None
+    }
+}
+
+/// 1.0.20 记忆修复①：事实即时本地抽取（零 Token）。按句跑 local_extract，
+/// 内容带类别标签入库（如「生日：3月7日」「喜好：颜色是蓝色」），注入时模型
+/// 能读懂、召回关键词也命中标签词。高重要度类别直接进核心锚点（tau 0）：
+/// 生日（须有日期）、约定类承诺（约定/答应/承诺/说好，非「以后」泛指）、
+/// 喜好（喜欢/爱好/不喜欢/讨厌，非裸「爱/怕」）、名字类设定（我叫/本人是，
+/// 「我是…」碎片只进活跃层防锚点污染）；其余事实进活跃层（tau 1）。
+/// 不喜欢/讨厌单独标注，绝不抽成喜欢（丢否定造假记忆的反面）。
+pub fn extract_facts(content: &str) -> Vec<ExtractedFact> {
+    let mut facts: Vec<ExtractedFact> = Vec::new();
+    // 按句与逗号分段：同句「喜欢蓝色，不喜欢红色」分开标注，捕获也不跨子句带碎片。
+    for segment in content.split(['。', '！', '？', '；', '，', '\n']) {
+        let segment = segment.trim();
+        if segment.is_empty() {
+            continue;
+        }
+        for (category, value, _imp) in local_extract(&[segment.to_string()]) {
+            let dislike =
+                category == "喜好" && (segment.contains("不喜欢") || segment.contains("讨厌"));
+            let (label, value, importance, tau) = match category.as_str() {
+                "生日" => match clean_birthday_value(&value) {
+                    Some(date) => ("生日".to_string(), date, 10, TAU_CORE),
+                    None => continue,
+                },
+                "承诺"
+                    if ["约定", "答应", "承诺", "说好"]
+                        .iter()
+                        .any(|w| segment.contains(w)) =>
+                {
+                    ("约定".to_string(), value, 9, TAU_CORE)
+                }
+                "喜好"
+                    if ["喜欢", "爱好", "不喜欢", "讨厌"]
+                        .iter()
+                        .any(|w| segment.contains(w)) =>
+                {
+                    let label = if dislike { "不喜欢" } else { "喜好" };
+                    (label.to_string(), value, 8, TAU_CORE)
+                }
+                "设定" if segment.contains("我叫") || segment.contains("本人是") => {
+                    ("设定".to_string(), value, 9, TAU_CORE)
+                }
+                _ => (category.clone(), value, 5, TAU_ACTIVE),
+            };
+            let text = format!("{label}：{value}");
+            if !facts.iter().any(|(_, c, _, _)| *c == text) {
+                facts.push((category, text, importance, tau));
+            }
+        }
+    }
+    facts
 }
 
 /// 按句分割、信息密度排序、过滤纯语气句，截断到 120 字。
@@ -838,7 +1029,10 @@ pub fn local_summary(texts: &[String]) -> String {
     }
     let mut scored: Vec<(usize, String)> = Vec::new();
     for sentence in sentences {
-        let density = sentence.chars().filter(|c| is_cjk(*c) && !is_stop(*c)).count();
+        let density = sentence
+            .chars()
+            .filter(|c| is_cjk(*c) && !is_stop(*c))
+            .count();
         if density >= 2 {
             scored.push((density, sentence));
         }
@@ -854,6 +1048,23 @@ pub fn local_summary(texts: &[String]) -> String {
     )
 }
 
+/// 新建一条 local 摘要并登记索引（sum 为空与全部满额后新建共用）。
+fn push_local_summary(sess: &mut SessionMemory, sid: &str, content: &str, from: i64, cur: i64) {
+    let mut entry = Entry::new_summary(
+        &truncate_chars(content.trim(), LOCAL_SUMMARY_MAX_CHARS),
+        from,
+        cur,
+        vec![],
+        sess.sum.len(),
+        cur,
+    );
+    entry.method = "local".to_string();
+    let i = sess.sum.len();
+    let c = entry.c.clone();
+    sess.sum.push(entry);
+    idx_add(sess, sid, &format!("sum:{i}"), &c);
+}
+
 fn update_summaries(sess: &mut SessionMemory, sid: &str, cur: i64) {
     if sess.sum.len() > 50 {
         return;
@@ -862,42 +1073,25 @@ fn update_summaries(sess: &mut SessionMemory, sid: &str, cur: i64) {
     if recent.is_empty() {
         return;
     }
-    let recent_text: String = recent.iter().map(|m| m.c.as_str()).collect::<Vec<_>>().join(" ");
+    let recent_text: String = recent
+        .iter()
+        .map(|m| m.c.as_str())
+        .collect::<Vec<_>>()
+        .join(" ");
     let recent_lines: Vec<String> = recent.iter().map(|m| m.c.clone()).collect();
     let new_part = local_summary(&recent_lines);
+    let from = recent.iter().map(|m| m.id).min().unwrap_or(0);
 
     // M5 修复轮 P1-11：local 摘要允许新建——旧实现 sum 为空直接 return，
     // 摘要永不新建（只能在已有摘要上合并），长聊记忆链从第一步就断。
     if sess.sum.is_empty() {
-        let trimmed = new_part.trim();
-        if !trimmed.is_empty() {
-            let from = recent.iter().map(|m| m.id).min().unwrap_or(0);
-            sess.sum.push(Entry {
-                c: truncate_chars(trimmed, LOCAL_SUMMARY_MAX_CHARS),
-                cat: String::new(),
-                from,
-                to: cur,
-                src_ids: vec![],
-                seq: sess.sum.len(),
-                ts: now(),
-                w: 1.0,
-                k: 0,
-                tau: TAU_ACTIVE,
-                layer: layer_name(TAU_ACTIVE).to_string(),
-                lr: cur,
-                imp: 5,
-                lu: now(),
-                state: "done".to_string(),
-                method: "local".to_string(),
-                tokens: None,
-            });
-            let i = sess.sum.len() - 1;
-            let c = sess.sum[i].c.clone();
-            idx_add(sess, sid, &format!("sum:{i}"), &c);
+        if !new_part.trim().is_empty() {
+            push_local_summary(sess, sid, &new_part, from, cur);
         }
         return;
     }
 
+    let mut merged_any = false;
     for i in 0..sess.sum.len() {
         if sess.sum[i].state != "done" || sess.sum[i].c.chars().count() >= LOCAL_SUMMARY_MAX_CHARS {
             continue;
@@ -921,6 +1115,17 @@ fn update_summaries(sess: &mut SessionMemory, sid: &str, cur: i64) {
             sess.sum[i].lr = cur;
             sess.sum[i].lu = now();
             idx_add(sess, sid, &format!("sum:{}", i), &combined);
+            merged_any = true;
+        }
+    }
+    // 1.0.20 记忆修复②：无可合并摘要时新建一条——旧实现全部摘要满 120 字
+    // （或主题不合）后只推进水位，长聊后段话题永远进不了「最近话题」，
+    // 本地摘要停产。新建内容与已有摘要同文时不重复建（只推进水位防重触发）。
+    if !merged_any && !new_part.trim().is_empty() {
+        let candidate = truncate_chars(new_part.trim(), LOCAL_SUMMARY_MAX_CHARS);
+        if !sess.sum.iter().any(|s| s.c == candidate) {
+            push_local_summary(sess, sid, &candidate, from, cur);
+            return;
         }
     }
     // M5 修复轮 P1-11：即便本轮无内容合并（全部跳过/合并无变化），也推进最新水位到 cur，
@@ -961,15 +1166,40 @@ pub fn store_memory(
             rebuild_mem_index(sess, sid);
         }
     }
+    store_memory_layered(sess, sid, category, content, importance, TAU_ACTIVE, cur);
+}
+
+/// 分层写入：语义去重（cos ≥ 阈值）命中已有条目时不重复存，只 LTP 强化；
+/// 目标层为核心锚点时把已有条目晋升 tau 0（先以活跃层存入、后被高重要度
+/// 事实重复确认的条目不留在活跃层），反之永不降级已有锚点。
+pub fn store_memory_layered(
+    sess: &mut SessionMemory,
+    sid: &str,
+    category: &str,
+    content: &str,
+    importance: i32,
+    tau: u8,
+    cur: i64,
+) {
+    let content = content.trim();
+    if content.is_empty() {
+        return;
+    }
     let vec_c = embed(content);
     for item in sess.mem.iter_mut() {
-        if cos(&vec_c, &embed(&item.c)) >= MEM_DEDUP_THRESHOLD {
+        if item.c == content || cos(&vec_c, &embed(&item.c)) >= MEM_DEDUP_THRESHOLD {
             item.imp = item.imp.max(importance);
+            if tau == TAU_CORE && item.tau != TAU_CORE {
+                item.tau = TAU_CORE;
+                item.layer = layer_name(TAU_CORE).to_string();
+            }
             ltp(item, cur); // 语义命中同样触发 LTP
             return;
         }
     }
-    let entry = Entry::new_memory(category, content, importance, cur);
+    let mut entry = Entry::new_memory(category, content, importance, cur);
+    entry.tau = tau;
+    entry.layer = layer_name(tau).to_string();
     idx_add(sess, sid, &format!("mem:{}", sess.mem.len()), &entry.c);
     sess.mem.push(entry);
 }
@@ -1168,17 +1398,12 @@ fn compress_entries(sess: &mut SessionMemory, sid: &str, message_ids: &[i64], cu
         );
         idx_add(sess, sid, &format!("sum:{}", sess.sum.len()), &entry.c);
         sess.sum.push(entry);
-        for (category, content, importance) in local_extract(&texts) {
-            store_memory(
-                sess,
-                sid,
-                &category,
-                &content,
-                importance,
-                "add",
-                None,
-                cur,
-            );
+        // 与即时抽取同一格式化/分层口径：压缩时重复抽到同一事实走语义去重，
+        // 不再另存一份无标签碎片；只抽用户消息，助手的话不冒充用户事实进锚点。
+        for message in messages.iter().filter(|m| m.r == "user") {
+            for (category, content, importance, tau) in extract_facts(&message.c) {
+                store_memory_layered(sess, sid, &category, &content, importance, tau, cur);
+            }
         }
     }
 }
@@ -1252,6 +1477,14 @@ fn add_text(sess: &mut SessionMemory, sid: &str, role: &str, content: &str) {
     idx_add(sess, sid, &format!("raw:{}", id), content);
 
     let cur = current_turn(sess);
+    // 1.0.20 记忆修复①：用户消息入记忆时同步本地抽取事实（零 Token）——
+    // 旧实现只在 raw 被召回 ≥3 次压缩时才抽取，生日/约定/喜好聊远了就丢。
+    // 高重要度进锚点、其余进活跃层，语义去重防重复存（见 extract_facts）。
+    if role == "user" {
+        for (category, fact, importance, tau) in extract_facts(content) {
+            store_memory_layered(sess, sid, &category, &fact, importance, tau, cur);
+        }
+    }
     if sess.raw.len() > RAW_MAX {
         let keep_recent = RAW_MAX / 2;
         let split = sess.raw.len() - keep_recent;
@@ -1332,7 +1565,9 @@ fn local_recall_heuristic(message: &str) -> bool {
     if message.chars().count() < 8 {
         return false;
     }
-    let has_question = RECALL_QUESTION_WORDS.iter().any(|word| message.contains(word));
+    let has_question = RECALL_QUESTION_WORDS
+        .iter()
+        .any(|word| message.contains(word));
     let has_past = RECALL_PAST_REFS.iter().any(|word| message.contains(word));
     if has_question && has_past {
         return true;
@@ -1340,12 +1575,11 @@ fn local_recall_heuristic(message: &str) -> bool {
     has_question && message.chars().count() >= 12
 }
 
-/// 分层预算分配：groups 按保留优先级从高到低排列，依次占用 TOKEN_BUDGET
-/// （600 Token 注入硬上限）。即裁剪顺序与优先级相反——排在后面的组先被裁：
-/// 临时状态最先裁，其次活跃上下文，核心锚点最后裁（锚点组排第一位）。
+/// 分层预算分配：groups 按保留优先级从高到低排列，依次占用 budget。
+/// 即裁剪顺序与优先级相反——排在后面的组先被裁。
 /// 每组参数：(条目, 单条字符上限 0=不截断, 超预算时是否允许把首个放不下的
 /// 条目截短到剩余预算)。组内顺序即保留顺序，首个放不下（且不可截短）即停。
-fn fit_groups(groups: Vec<(Vec<String>, usize, bool)>) -> Vec<Vec<String>> {
+fn fit_groups(groups: Vec<(Vec<String>, usize, bool)>, budget: usize) -> Vec<Vec<String>> {
     let mut used: usize = 0;
     let mut out: Vec<Vec<String>> = Vec::with_capacity(groups.len());
     for (items, char_cap, allow_partial) in groups {
@@ -1357,17 +1591,17 @@ fn fit_groups(groups: Vec<(Vec<String>, usize, bool)>) -> Vec<Vec<String>> {
                 line
             };
             let cost = est_tokens(&truncated);
-            if used + cost <= TOKEN_BUDGET {
+            if used + cost <= budget {
                 used += cost;
                 kept.push(truncated);
                 continue;
             }
             // 超预算：允许截短的组把该条截到剩余预算（中文 1 字 1 token），
             // 剩余不足 2 字则舍弃该条与本组后续条目。
-            let remain = TOKEN_BUDGET - used;
+            let remain = budget.saturating_sub(used);
             if allow_partial && remain >= 2 {
                 let shortened: String = truncated.chars().take(remain).collect();
-                used = TOKEN_BUDGET;
+                used = budget;
                 kept.push(shortened);
             }
             break;
@@ -1377,10 +1611,7 @@ fn fit_groups(groups: Vec<(Vec<String>, usize, bool)>) -> Vec<Vec<String>> {
     out
 }
 
-/// 三层记忆分层裁剪（600 Token 注入上限内）：保留优先级
-/// 核心锚点 > 活跃上下文 > 摘要 > 临时状态 > 最近对话，
-/// 即裁剪顺序：临时先裁、活跃其次、锚点最后裁。
-/// 返回 (锚点, 相关记忆[活跃在前+临时在后], 摘要, 最近对话)。
+/// 三层记忆分层裁剪（默认预算 600）：见 fit_budget_layered_with_budget。
 pub fn fit_budget_layered(
     anchors: Vec<String>,
     active: Vec<String>,
@@ -1388,41 +1619,78 @@ pub fn fit_budget_layered(
     summaries: Vec<String>,
     recent: Vec<String>,
 ) -> (Vec<String>, Vec<String>, Vec<String>, Vec<String>) {
-    let mut groups = fit_groups(vec![
-        (anchors, RELEVANT_CHAR_CAP, true),
-        (active, RELEVANT_CHAR_CAP, true),
-        (summaries, SUMMARY_CHAR_CAP, false),
-        (ephemeral, RELEVANT_CHAR_CAP, false),
-        (recent, 0, false),
-    ])
+    fit_budget_layered_with_budget(anchors, active, ephemeral, summaries, recent, TOKEN_BUDGET)
+}
+
+/// 1.0.20 记忆修复③ + 预算可调：注入上限只算记忆三层（锚点/活跃/临时），
+/// 预算 = settings `memory.token_budget`（默认 600、钳制 200–2000）；
+/// 保留优先级锚点 > 活跃 > 临时，即临时先裁、活跃其次、锚点最后裁。
+/// 摘要不占三层预算，单独 SUMMARY_TOKEN_BUDGET（200）小上限；
+/// 最近对话不占三层预算、原样透传（条数已由 RECENT=15 在来源处限定，
+/// 且实际注入走消息数组历史，不经记忆块），不再挤掉三层记忆。
+/// 返回 (锚点, 相关记忆[活跃在前+临时在后], 摘要, 最近对话)。
+pub fn fit_budget_layered_with_budget(
+    anchors: Vec<String>,
+    active: Vec<String>,
+    ephemeral: Vec<String>,
+    summaries: Vec<String>,
+    recent: Vec<String>,
+    token_budget: usize,
+) -> (Vec<String>, Vec<String>, Vec<String>, Vec<String>) {
+    let mut layers = fit_groups(
+        vec![
+            (anchors, RELEVANT_CHAR_CAP, true),
+            (active, RELEVANT_CHAR_CAP, true),
+            (ephemeral, RELEVANT_CHAR_CAP, false),
+        ],
+        clamp_token_budget(token_budget),
+    )
     .into_iter();
-    let anchors = groups.next().unwrap_or_default();
-    let mut relevant = groups.next().unwrap_or_default();
-    let summaries = groups.next().unwrap_or_default();
-    relevant.extend(groups.next().unwrap_or_default());
-    let recent = groups.next().unwrap_or_default();
+    let anchors = layers.next().unwrap_or_default();
+    let mut relevant = layers.next().unwrap_or_default();
+    relevant.extend(layers.next().unwrap_or_default());
+    let summaries = fit_groups(
+        vec![(summaries, SUMMARY_CHAR_CAP, false)],
+        SUMMARY_TOKEN_BUDGET,
+    )
+    .into_iter()
+    .next()
+    .unwrap_or_default();
     (anchors, relevant, summaries, recent)
 }
 
-/// 检索命中条目按优先级保留（单条内容按 RELEVANT_CHAR_CAP 截断），但整体受
-/// TOKEN_BUDGET 硬上限约束（M2 审计⑤：「永不裁」不得突破预算）——命中超预算时
-/// 先截短最后一条到剩余预算，仍放不下则舍弃其后条目；摘要与最近对话随后按剩余预算逐条淘汰。
+/// 检索命中条目按优先级保留（单条内容按 RELEVANT_CHAR_CAP 截断），整体受
+/// 三层预算硬上限约束（M2 审计⑤：「永不裁」不得突破预算）；摘要单独 200
+/// 小上限、最近对话原样透传，均不占三层预算（与分层版同口径）。
 pub fn fit_budget(
     relevant: Vec<String>,
     summaries: Vec<String>,
     recent: Vec<String>,
 ) -> (Vec<String>, Vec<String>, Vec<String>) {
-    let mut groups = fit_groups(vec![
-        (relevant, RELEVANT_CHAR_CAP, true),
-        (summaries, SUMMARY_CHAR_CAP, false),
-        (recent, 0, false),
-    ])
-    .into_iter();
-    (
-        groups.next().unwrap_or_default(),
-        groups.next().unwrap_or_default(),
-        groups.next().unwrap_or_default(),
+    fit_budget_with_budget(relevant, summaries, recent, TOKEN_BUDGET)
+}
+
+pub fn fit_budget_with_budget(
+    relevant: Vec<String>,
+    summaries: Vec<String>,
+    recent: Vec<String>,
+    token_budget: usize,
+) -> (Vec<String>, Vec<String>, Vec<String>) {
+    let relevant = fit_groups(
+        vec![(relevant, RELEVANT_CHAR_CAP, true)],
+        clamp_token_budget(token_budget),
     )
+    .into_iter()
+    .next()
+    .unwrap_or_default();
+    let summaries = fit_groups(
+        vec![(summaries, SUMMARY_CHAR_CAP, false)],
+        SUMMARY_TOKEN_BUDGET,
+    )
+    .into_iter()
+    .next()
+    .unwrap_or_default();
+    (relevant, summaries, recent)
 }
 
 // ---------------------------------------------------------------------------
@@ -1454,11 +1722,17 @@ impl Memory {
     }
 
     pub fn set_embedder(&self, embedder: Embedder) {
-        *self.embedder.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(embedder);
+        *self
+            .embedder
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = Some(embedder);
     }
 
     pub fn embed(&self, text: &str) -> Vec<f32> {
-        let guard = self.embedder.read().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let guard = self
+            .embedder
+            .read()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         if let Some(custom) = *guard {
             return custom(text);
         }
@@ -1476,7 +1750,10 @@ impl Memory {
     where
         F: FnOnce(&mut SessionMemory, &str) -> R,
     {
-        let mut map = self.sessions.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut map = self
+            .sessions
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         // M5 修复轮 P0-5：加载失败的会话只在临时副本上执行本次操作——
         // 不进缓存（防空会话在内存层长期占位）、不回写存储（防一次读失败把持久记忆清库）。
         if !map.contains_key(id) {
@@ -1538,6 +1815,11 @@ impl Memory {
     }
 
     pub fn context(&self, query: &str) -> MemoryContext {
+        self.context_with_budget(query, TOKEN_BUDGET)
+    }
+
+    /// 带用户可调三层预算取上下文（settings `memory.token_budget`，钳制 200–2000）。
+    pub fn context_with_budget(&self, query: &str, token_budget: usize) -> MemoryContext {
         let id = self.current_character();
         let recall = should_recall(query);
         let vec_q = self.embed(query);
@@ -1554,16 +1836,14 @@ impl Memory {
             // 核心锚点强制注入：旧实现锚点（mem tau=0）只作为普通检索候选，
             // 本轮不触发召回或关键词不命中时永不进 prompt，「核心锚点」名存实亡。
             // 现每轮无条件取全部锚点（mem 与已晋升 core 的 sum），按重要度排序，
-            // 在 600 Token 上限内最后裁（fit_budget_layered 第一优先级）。
+            // 在三层预算（默认 600、可调）内最后裁（fit_budget_layered 第一优先级）。
             let mut anchor_entries: Vec<&Entry> = session
                 .mem
                 .iter()
                 .chain(session.sum.iter())
                 .filter(|e| e.tau == TAU_CORE && !e.c.trim().is_empty())
                 .collect();
-            anchor_entries.sort_by(|a, b| {
-                (b.imp, b.k, b.ts).cmp(&(a.imp, a.k, a.ts))
-            });
+            anchor_entries.sort_by(|a, b| (b.imp, b.k, b.ts).cmp(&(a.imp, a.k, a.ts)));
             let anchors: Vec<String> = anchor_entries
                 .into_iter()
                 .map(|e| e.c.clone())
@@ -1579,7 +1859,11 @@ impl Memory {
                 if seen_text.contains(&hit.content) {
                     continue;
                 }
-                let tag = if hit.kind == "raw" { "原文" } else { "压缩" };
+                let tag = if hit.kind == "raw" {
+                    "原文"
+                } else {
+                    "压缩"
+                };
                 let layer_tag = match hit.tau {
                     TAU_CORE => "核心",
                     TAU_EPHEMERAL => "临时",
@@ -1625,7 +1909,7 @@ impl Memory {
                 .collect();
 
             let (anchors, relevant, summaries, recent) =
-                fit_budget_layered(anchors, active, ephemeral, summaries, recent);
+                fit_budget_layered_with_budget(anchors, active, ephemeral, summaries, recent, token_budget);
             MemoryContext {
                 core_anchors: anchors,
                 relevant_memories: relevant,
@@ -1636,7 +1920,10 @@ impl Memory {
     }
 
     pub fn flush(&self) {
-        let mut map = self.sessions.write().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let mut map = self
+            .sessions
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         for (id, session) in map.iter_mut() {
             sync_layers(session);
             self.store.save_session(id, session);
@@ -1699,7 +1986,10 @@ impl Memory {
 // chat_engine 直接调用固有方法（set_character / add_message / get_context / save）。
 impl Memory {
     pub fn set_character(&self, id: &str) {
-        *self.current.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = id.to_string();
+        *self
+            .current
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner()) = id.to_string();
         // 预加载该角色会话，确保存储与索引在首条消息前就绪。
         self.with_session(id, |_, _| ());
     }
@@ -1712,11 +2002,14 @@ impl Memory {
         self.context(query)
     }
 
+    pub fn get_context_with_budget(&self, query: &str, token_budget: usize) -> MemoryContext {
+        self.context_with_budget(query, token_budget)
+    }
+
     pub fn save(&self) {
         self.flush();
     }
 }
-
 
 #[cfg(test)]
 mod tests {
@@ -1793,33 +2086,59 @@ mod tests {
 
         mem.mutate_session("f1", |_| {});
         mem.mutate_session("f1", |_| {});
-        assert_eq!(loads_ref.loads.load(Ordering::SeqCst), 1, "缓存命中不应重复加载");
+        assert_eq!(
+            loads_ref.loads.load(Ordering::SeqCst),
+            1,
+            "缓存命中不应重复加载"
+        );
 
         // 外部直写库（删朋友/导入）后失效缓存 → 下次操作必须重新加载。
         mem.invalidate_session("f1");
         mem.mutate_session("f1", |_| {});
-        assert_eq!(loads_ref.loads.load(Ordering::SeqCst), 2, "invalidate 后必须重新加载");
+        assert_eq!(
+            loads_ref.loads.load(Ordering::SeqCst),
+            2,
+            "invalidate 后必须重新加载"
+        );
 
         mem.invalidate_all();
         mem.mutate_session("f1", |_| {});
-        assert_eq!(loads_ref.loads.load(Ordering::SeqCst), 3, "invalidate_all 后必须重新加载");
+        assert_eq!(
+            loads_ref.loads.load(Ordering::SeqCst),
+            3,
+            "invalidate_all 后必须重新加载"
+        );
     }
-    // ---- M2 审计⑤：600 Token 注入硬上限 + 中文估算口径（回归） ----
+    // ---- M2 审计⑤ + 1.0.20：三层预算（默认600可调）硬上限 + 中文估算口径（回归） ----
 
     #[test]
     fn fit_budget_hard_cap_under_600_with_many_hits() {
         let relevant: Vec<String> = (0..30)
-            .map(|i| format!("命中条目{}：这是一段很长的中文记忆内容，用于测试预算裁剪是否生效。", i))
+            .map(|i| {
+                format!(
+                    "命中条目{}：这是一段很长的中文记忆内容，用于测试预算裁剪是否生效。",
+                    i
+                )
+            })
             .collect();
-        let kept = fit_budget(relevant, vec!["摘要一".to_string()], vec!["最近一条".to_string()]);
-        let total: usize = kept
-            .0
-            .iter()
-            .chain(kept.1.iter())
-            .chain(kept.2.iter())
-            .map(|line| est_tokens(line))
-            .sum();
-        assert!(total <= TOKEN_BUDGET, "注入总量 {total} 突破 600 硬上限");
+        let kept = fit_budget(
+            relevant,
+            vec!["摘要一".to_string()],
+            vec!["最近一条".to_string()],
+        );
+        // 1.0.20 口径：600 只算记忆层（相关命中），摘要独立 200 上限，
+        // 最近对话不占预算原样透传。
+        let relevant_total: usize = kept.0.iter().map(|line| est_tokens(line)).sum();
+        let summary_total: usize = kept.1.iter().map(|line| est_tokens(line)).sum();
+        assert!(
+            relevant_total <= TOKEN_BUDGET,
+            "记忆层 {relevant_total} 突破 600 硬上限"
+        );
+        assert!(
+            summary_total <= SUMMARY_TOKEN_BUDGET,
+            "摘要 {summary_total} 突破独立 200 上限"
+        );
+        assert_eq!(kept.2, vec!["最近一条".to_string()], "最近对话不占预算、原样透传");
     }
 
     #[test]
@@ -1836,7 +2155,10 @@ mod tests {
         assert!(
             kept_relevant.iter().all(|l| l.starts_with('活')),
             "临时条目应先于活跃被裁光: {:?}",
-            kept_relevant.iter().map(|l| l.chars().next()).collect::<Vec<_>>()
+            kept_relevant
+                .iter()
+                .map(|l| l.chars().next())
+                .collect::<Vec<_>>()
         );
         assert!(kept_summaries.is_empty() && kept_recent.is_empty());
         let total: usize = kept_anchors
@@ -1845,17 +2167,30 @@ mod tests {
             .map(|l| est_tokens(l))
             .sum();
         assert!(total <= TOKEN_BUDGET, "总量 {total} 突破 600 上限");
-        assert!(total > TOKEN_BUDGET - 100, "预算应被活跃条目填满而非浪费: {total}");
+        assert!(
+            total > TOKEN_BUDGET - 100,
+            "预算应被活跃条目填满而非浪费: {total}"
+        );
     }
 
     #[test]
     fn layered_budget_anchors_alone_over_budget_truncated_within_cap() {
         // 锚点自身超 600：按顺序保留、末条截短，总量仍 ≤600（强制注入≠突破上限）。
         let anchors: Vec<String> = (0..10)
-            .map(|i| format!("锚点{i}").chars().chain("锚".repeat(118).chars()).collect())
+            .map(|i| {
+                format!("锚点{i}")
+                    .chars()
+                    .chain("锚".repeat(118).chars())
+                    .collect()
+            })
             .collect();
-        let (kept, relevant, _, _) =
-            fit_budget_layered(anchors, vec!["活跃条目".to_string()], vec![], vec![], vec![]);
+        let (kept, relevant, _, _) = fit_budget_layered(
+            anchors,
+            vec!["活跃条目".to_string()],
+            vec![],
+            vec![],
+            vec![],
+        );
         let total: usize = kept.iter().map(|l| est_tokens(l)).sum();
         assert!(total <= TOKEN_BUDGET, "锚点总量 {total} 突破 600");
         assert!(kept.len() >= 5, "锚点应尽量多留: {}", kept.len());
@@ -1950,9 +2285,11 @@ mod tests {
     fn compression_keeps_original_and_src_ids_traceable() {
         let memory = mem();
         memory.set_character("trace-character");
-        memory.record("user", "我们约定一起去海边看日出");
+        // 无可即时抽取事实的句子：验 raw 召回≥3 次压缩链（约定句现即时进锚点，
+        // 检索会先命中压缩层，不再走 raw 计数）。
+        memory.record("user", "海边日出的照片拍得真好看");
         for _ in 0..3 {
-            let (hits, layer) = memory.retrieve("还记得去海边的约定吗");
+            let (hits, layer) = memory.retrieve("还记得海边日出照片吗");
             assert!(!hits.is_empty());
             assert_eq!(layer, "raw");
         }
@@ -1993,7 +2330,11 @@ mod tests {
             assert!(cur >= last, "轮次时钟倒退: {} -> {}", last, cur);
             last = cur;
         }
-        assert!(last >= (RAW_MAX * 3) as i64 - 1, "轮次未随消息累积: {}", last);
+        assert!(
+            last >= (RAW_MAX * 3) as i64 - 1,
+            "轮次未随消息累积: {}",
+            last
+        );
     }
 
     #[test]
@@ -2043,16 +2384,16 @@ mod tests {
         let summaries = vec!["这是一条很长很长的摘要内容，包含许多主题信息".repeat(20); 30];
         let recent = vec!["user: 这是一条很长很长的历史对话消息".repeat(20); 30];
         let (relevant, kept_summaries, kept_recent) =
-            fit_budget(fixed.clone(), summaries, recent);
+            fit_budget(fixed.clone(), summaries, recent.clone());
         assert_eq!(relevant, fixed);
-        let total: usize = relevant
-            .iter()
-            .chain(kept_summaries.iter())
-            .chain(kept_recent.iter())
-            .map(|line| est_tokens(line))
-            .sum();
-        assert!(total <= TOKEN_BUDGET, "total={} budget={}", total, TOKEN_BUDGET);
+        // 1.0.20 口径：摘要独立 200 上限（不占三层 600），最近对话原样透传不挤三层。
+        let summary_total: usize = kept_summaries.iter().map(|l| est_tokens(l)).sum();
+        assert!(
+            summary_total <= SUMMARY_TOKEN_BUDGET,
+            "摘要 {summary_total} 突破独立 200 上限"
+        );
         assert!(!kept_summaries.is_empty());
+        assert_eq!(kept_recent, recent, "最近对话不占三层预算、原样透传");
     }
 
     /// 移植改造回归（M1-D）：raw 环形 + uses/lr 计数经存储层往返后语义不变。
@@ -2062,9 +2403,9 @@ mod tests {
         {
             let memory = Memory::with_store(store.clone());
             memory.set_character("rt");
-            memory.record("user", "我们约定去海边看日出");
+            memory.record("user", "海边日出的照片拍得真好看");
             for _ in 0..3 {
-                let _ = memory.retrieve("还记得去海边的约定吗");
+                let _ = memory.retrieve("还记得海边日出照片吗");
             }
         }
         let reopened = Memory::with_store(store);
@@ -2108,10 +2449,26 @@ mod tests {
             .cloned()
             .collect::<Vec<_>>()
             .join("\n");
-        assert!(joined_a.contains("蓝色"), "A 的召回应含自己的内容：{}", joined_a);
-        assert!(!joined_a.contains("爬山"), "A 不应召回 B 的内容：{}", joined_a);
-        assert!(joined_b.contains("爬山"), "B 的召回应含自己的内容：{}", joined_b);
-        assert!(!joined_b.contains("蓝色"), "B 不应召回 A 的内容：{}", joined_b);
+        assert!(
+            joined_a.contains("蓝色"),
+            "A 的召回应含自己的内容：{}",
+            joined_a
+        );
+        assert!(
+            !joined_a.contains("爬山"),
+            "A 不应召回 B 的内容：{}",
+            joined_a
+        );
+        assert!(
+            joined_b.contains("爬山"),
+            "B 的召回应含自己的内容：{}",
+            joined_b
+        );
+        assert!(
+            !joined_b.contains("蓝色"),
+            "B 不应召回 A 的内容：{}",
+            joined_b
+        );
     }
 
     #[test]
@@ -2135,8 +2492,22 @@ mod tests {
                 lr: 0,
             });
         }
-        session.sum.push(Entry::new_summary("海边日出计划", 1, 5, vec![1, 2, 3], 1, 0));
-        session.sum.push(Entry::new_summary("海边日出细节", 4, 9, vec![3, 4, 5], 2, 0));
+        session.sum.push(Entry::new_summary(
+            "海边日出计划",
+            1,
+            5,
+            vec![1, 2, 3],
+            1,
+            0,
+        ));
+        session.sum.push(Entry::new_summary(
+            "海边日出细节",
+            4,
+            9,
+            vec![3, 4, 5],
+            2,
+            0,
+        ));
         let report = dream(&mut session, "dream");
         assert_eq!(report.summaries_before, 2);
         assert_eq!(report.summaries_after, 1);
@@ -2179,14 +2550,17 @@ mod tests {
             );
         }
         assert!(
-            extracted.iter().all(|(_, content, _)| content != "的颜色" && content != "的，对吧。"),
+            extracted
+                .iter()
+                .all(|(_, content, _)| content != "的颜色" && content != "的，对吧。"),
             "碎片原文不得直接入库：{:?}",
             extracted
         );
 
         let keep = local_extract(&["我很喜欢日出".to_string()]);
         assert!(
-            keep.iter().any(|(category, content, _)| category == "喜好" && content == "日出"),
+            keep.iter()
+                .any(|(category, content, _)| category == "喜好" && content == "日出"),
             "正常短捕获应保留：{:?}",
             keep
         );
@@ -2201,28 +2575,197 @@ mod tests {
         let sid = "s-sum";
         // 前 50 条消息（< INTERVAL×2=100）不应触发摘要。
         for i in 0..50 {
-            add_text(&mut sess, sid, "user", &format!("消息{}：今天在写絮语安卓版的测试。", i));
+            add_text(
+                &mut sess,
+                sid,
+                "user",
+                &format!("消息{}：今天在写絮语安卓版的测试。", i),
+            );
         }
         assert!(sess.sum.is_empty(), "水位未到不应触发摘要");
         // 补到 100+ 条达到 INTERVAL×2：触发，且 sum 为空时应新建摘要。
         for i in 50..110 {
-            add_text(&mut sess, sid, "user", &format!("消息{}：继续写絮语的回归测试用例。", i));
+            add_text(
+                &mut sess,
+                sid,
+                "user",
+                &format!("消息{}：继续写絮语的回归测试用例。", i),
+            );
         }
         assert!(!sess.sum.is_empty(), "local 摘要应新建");
         let to1 = sess.sum.iter().map(|s| s.to).max().unwrap();
         // 再来少量消息（水位差 < INTERVAL×2）不应再次触发。
         let n = sess.sum.len();
         for i in 0..20 {
-            add_text(&mut sess, sid, "user", &format!("补充{}：聊点别的，天气不错。", i));
+            add_text(
+                &mut sess,
+                sid,
+                "user",
+                &format!("补充{}：聊点别的，天气不错。", i),
+            );
         }
         assert_eq!(sess.sum.len(), n, "水位差不足不应重复触发");
         // 再补足差值应再次触发并推进水位。
         for i in 0..110 {
-            add_text(&mut sess, sid, "user", &format!("长聊{}：絮语记忆系统的水位推进测试。", i));
+            add_text(
+                &mut sess,
+                sid,
+                "user",
+                &format!("长聊{}：絮语记忆系统的水位推进测试。", i),
+            );
         }
         assert!(
             sess.sum.iter().map(|s| s.to).max().unwrap() > to1,
             "再次触发后摘要水位应推进"
         );
+    }
+
+    /// 1.0.20 记忆修复①回归：用户消息入记忆即时本地抽取——生日/喜好进锚点
+    /// （tau 0）、普通事实进活跃层、重复说不重复存、助手的话不抽、不喜欢不抽成喜欢。
+    #[test]
+    fn immediate_fact_extraction_anchor_active_and_dedup() {
+        let memory = mem();
+        memory.set_character("fact-friend");
+        memory.record("user", "我生日是3月7日，我最喜欢的颜色是蓝色");
+        memory.record("user", "我生日是3月7日，我最喜欢的颜色是蓝色");
+        memory.record("assistant", "我生日是1月1日");
+        memory.record("user", "今天去了海边");
+        memory.record("user", "我不喜欢吃香菜");
+        let mems = memory.memories("fact-friend");
+        let birthdays: Vec<&Entry> = mems.iter().filter(|e| e.c.contains("3月7日")).collect();
+        assert_eq!(birthdays.len(), 1, "重复说生日不得重复存: {:?}", mems.iter().map(|e| &e.c).collect::<Vec<_>>());
+        assert_eq!(birthdays[0].tau, TAU_CORE, "生日必须进核心锚点");
+        assert!(
+            !mems.iter().any(|e| e.c.contains("1月1日")),
+            "助手的话不得抽成用户事实"
+        );
+        assert!(
+            mems.iter().any(|e| e.tau == TAU_CORE && e.c.contains("蓝色")),
+            "喜好必须进锚点: {:?}",
+            mems.iter().map(|e| &e.c).collect::<Vec<_>>()
+        );
+        assert!(
+            mems.iter().any(|e| e.c.starts_with("不喜欢") && e.c.contains("香菜")),
+            "不喜欢必须单独标注、不得抽成喜欢: {:?}",
+            mems.iter().map(|e| &e.c).collect::<Vec<_>>()
+        );
+        assert!(
+            mems.iter().any(|e| e.tau == TAU_ACTIVE && e.c.contains("海边")),
+            "普通事实进活跃层: {:?}",
+            mems.iter().map(|e| &e.c).collect::<Vec<_>>()
+        );
+        // 锚点每轮强制注入：无召回触发词也带生日。
+        let ctx = memory.get_context("今天天气不错呀");
+        assert!(
+            ctx.core_anchors.iter().any(|a| a.contains("3月7日")),
+            "生日锚点应强制注入: {:?}",
+            ctx.core_anchors
+        );
+    }
+
+    /// 1.0.20 记忆修复②回归：全部摘要满 120 字后本地摘要新建一条（旧实现停产），
+    /// 同文不重复建。
+    #[test]
+    fn local_summary_new_entry_when_all_full() {
+        let mut sess = SessionMemory::default();
+        let sid = "s-full";
+        sess.sum.push(Entry::new_summary(
+            &"旧话题".repeat(40),
+            1,
+            10,
+            vec![],
+            0,
+            10,
+        ));
+        assert_eq!(sess.sum[0].c.chars().count(), LOCAL_SUMMARY_MAX_CHARS);
+        for i in 101..=115 {
+            sess.raw.push(RawMessage {
+                id: i,
+                r: "user".to_string(),
+                c: "新话题聊聊登山装备和露营计划".to_string(),
+                ts: now(),
+                uses: 0,
+                lr: 0,
+            });
+        }
+        update_summaries(&mut sess, sid, 115);
+        assert_eq!(sess.sum.len(), 2, "全部满 120 字后必须新建摘要");
+        assert!(
+            sess.sum[1].c.contains("登山") || sess.sum[1].c.contains("露营"),
+            "新摘要应含后段话题: {}",
+            sess.sum[1].c
+        );
+        assert_eq!(sess.sum[1].to, 115, "新摘要水位推进到 cur");
+        update_summaries(&mut sess, sid, 115);
+        assert_eq!(sess.sum.len(), 2, "同文摘要不得重复新建");
+    }
+
+    /// 1.0.20 记忆修复③+预算可调回归：预算只算三层，摘要独立 200 上限，
+    /// 最近对话不占预算；settings 值默认 600、钳制 200–2000。
+    #[test]
+    fn budget_only_three_layers_summary_recent_separate_and_clamp() {
+        let anchors = vec!["锚".repeat(100)];
+        let active: Vec<String> = (0..10).map(|_| "活".repeat(100)).collect();
+        let ephemeral: Vec<String> = (0..10).map(|_| "临".repeat(100)).collect();
+        let summaries: Vec<String> = (0..10).map(|_| "摘".repeat(100)).collect();
+        let recent: Vec<String> = (0..5).map(|_| "近".repeat(100)).collect();
+        let (kept_anchors, kept_relevant, kept_summaries, kept_recent) = fit_budget_layered(
+            anchors.clone(),
+            active.clone(),
+            ephemeral.clone(),
+            summaries.clone(),
+            recent.clone(),
+        );
+        let layers_total: usize = kept_anchors
+            .iter()
+            .chain(kept_relevant.iter())
+            .map(|l| est_tokens(l))
+            .sum();
+        assert!(layers_total <= TOKEN_BUDGET, "三层 {layers_total} 突破 600");
+        assert!(
+            kept_relevant.iter().all(|l| l.starts_with('活')),
+            "临时层应先于活跃层被裁"
+        );
+        let summary_total: usize = kept_summaries.iter().map(|l| est_tokens(l)).sum();
+        assert!(
+            summary_total <= SUMMARY_TOKEN_BUDGET && !kept_summaries.is_empty(),
+            "摘要独立 200 上限: {summary_total}"
+        );
+        assert_eq!(kept_recent, recent, "最近对话不占三层预算、原样透传");
+
+        // 可调：200 下限档三层 ≤200；超上限值钳到 2000，三层可超 600 但摘要仍 ≤200。
+        let (a2, r2, _, _) = fit_budget_layered_with_budget(
+            anchors.clone(),
+            active.clone(),
+            ephemeral.clone(),
+            vec![],
+            vec![],
+            200,
+        );
+        let total2: usize = a2.iter().chain(r2.iter()).map(|l| est_tokens(l)).sum();
+        assert!(total2 <= 200, "预算 200 时三层 {total2} 越限");
+        let (a3, r3, s3, _) = fit_budget_layered_with_budget(
+            anchors,
+            active,
+            ephemeral,
+            summaries,
+            vec![],
+            99_999,
+        );
+        let total3: usize = a3.iter().chain(r3.iter()).map(|l| est_tokens(l)).sum();
+        assert!(
+            total3 > TOKEN_BUDGET && total3 <= TOKEN_BUDGET_MAX,
+            "预算钳到 2000 后三层应可超 600: {total3}"
+        );
+        assert!(
+            s3.iter().map(|l| est_tokens(l)).sum::<usize>() <= SUMMARY_TOKEN_BUDGET,
+            "预算调大摘要仍独立 200 上限"
+        );
+
+        assert_eq!(parse_token_budget(None), 600);
+        assert_eq!(parse_token_budget(Some("800")), 800);
+        assert_eq!(parse_token_budget(Some("100")), 200);
+        assert_eq!(parse_token_budget(Some("5000")), 2000);
+        assert_eq!(parse_token_budget(Some("abc")), 600);
     }
 }

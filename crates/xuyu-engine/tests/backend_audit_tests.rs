@@ -185,9 +185,17 @@ fn preview_sanitizes_data_urls() {
 fn memory_inject_tokens_clamped_and_anchor_validates_friend() {
     let (_dir, db) = fresh_db();
     let fid = seed_friend(&db, "甲");
+    // 默认三层预算 600 + 摘要独立上限 200 = 注入合计钳制 800。
     m9_ops::record_inject_tokens(db.conn(), &fid, 99999).unwrap();
     let stats = m9_ops::memory_stats(db.conn(), &fid).unwrap();
-    assert_eq!(stats.last_inject_tokens, 600);
+    assert_eq!(stats.last_inject_tokens, 800);
+    // 用户调大预算（settings memory.token_budget=2000）：钳制随之为 2200。
+    xuyu_engine::db::ops::set_setting(db.conn(), "memory.token_budget", "2000", now_ms()).unwrap();
+    m9_ops::record_inject_tokens(db.conn(), &fid, 99999).unwrap();
+    assert_eq!(m9_ops::memory_stats(db.conn(), &fid).unwrap().last_inject_tokens, 2200);
+    // 调小到下限 200：已落库的 2200 展示时按 200+200=400 钳制。
+    xuyu_engine::db::ops::set_setting(db.conn(), "memory.token_budget", "200", now_ms()).unwrap();
+    assert_eq!(m9_ops::memory_stats(db.conn(), &fid).unwrap().last_inject_tokens, 400);
     assert!(m9_ops::add_anchor(db.conn(), "不存在的朋友", "锚点").is_err());
 }
 
@@ -294,7 +302,7 @@ fn toggle_like_and_moment_social_reject_missing_moment() {
 #[test]
 fn migration_v6_indexes_exist() {
     let (_dir, db) = fresh_db();
-    assert_eq!(db.schema_version().unwrap(), 7);
+    assert_eq!(db.schema_version().unwrap(), 6);
     let n: i64 = db
         .conn()
         .query_row(

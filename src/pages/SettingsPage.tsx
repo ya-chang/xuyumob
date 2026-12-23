@@ -12,7 +12,16 @@ import { useEffect, useState, type ReactNode } from "react";
 import type { ReactElement } from "react";
 import { Icon, type IconName } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
-import { SETTING_KEYS, api, appApi, pluginApi, type LockTiming } from "../lib/api";
+import {
+  MEMORY_TOKEN_BUDGET_MAX,
+  MEMORY_TOKEN_BUDGET_MIN,
+  SETTING_KEYS,
+  api,
+  appApi,
+  parseMemoryTokenBudget,
+  pluginApi,
+  type LockTiming,
+} from "../lib/api";
 import { useLang, type I18nKey } from "../lib/i18n";
 import { speakWithVoice, vibrateIfEnabled } from "../lib/notify";
 import { goBack, navigate, type TabKey } from "../lib/router";
@@ -257,6 +266,20 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
                 ))}
               </div>
             </div>
+            <label className="form-field">
+              <span className="form-label">{t("chat.memoryTokenBudget")}<small>{t("chat.memoryTokenBudgetHint")}</small></span>
+              <input
+                type="range"
+                min={MEMORY_TOKEN_BUDGET_MIN}
+                max={MEMORY_TOKEN_BUDGET_MAX}
+                step={100}
+                value={parseMemoryTokenBudget(values[SETTING_KEYS.memoryTokenBudget])}
+                data-testid="p14-memory-token-budget"
+                aria-label={t("chat.memoryTokenBudget")}
+                onChange={(e) => void set(SETTING_KEYS.memoryTokenBudget, e.target.value)}
+              />
+              <span className="form-label">{parseMemoryTokenBudget(values[SETTING_KEYS.memoryTokenBudget])} Token</span>
+            </label>
           </>,
         )}
 
