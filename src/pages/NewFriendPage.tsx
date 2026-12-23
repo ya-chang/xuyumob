@@ -302,7 +302,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
   return (
     <section className="secondary-page page-push" data-testid="secondary-P08" data-page-id="P08">
       <PageHeader title="新建朋友" onBack={() => goBack(parentTab)} testId="secondary-header-P08" />
-      <div className="page-scroll grouped-bg" data-testid="secondary-scroll-P08">
+      <div className="page-scroll" data-testid="secondary-scroll-P08">
         <div className="segmented" data-testid="p08-tabs">
 <SegmentedThumb />
           {([["template", "从模板"], ["blank", "空白新建"], ["import", "导入"]] as const).map(([v, label]) => (

@@ -324,7 +324,7 @@ function MessagesTab() {
 
   return (
     <>
-            <div className="page-scroll grouped-bg" data-testid="scroll-messages" data-scroll-key="messages">
+            <div className="page-scroll" data-testid="scroll-messages" data-scroll-key="messages">
         <PageHeader
           title="消息"
           testId="header-messages"
@@ -828,7 +828,7 @@ function ContactsTab() {
   return (
     <>
             <div
-        className="page-scroll grouped-bg contacts-scroll"
+        className="page-scroll contacts-scroll"
         data-testid="scroll-contacts"
         data-scroll-key="contacts"
       >
@@ -1336,7 +1336,7 @@ function MomentsTab() {
 
   return (
     <>
-            <div className="page-scroll grouped-bg" data-testid="scroll-moments" data-scroll-key="moments">
+            <div className="page-scroll" data-testid="scroll-moments" data-scroll-key="moments">
         <PageHeader
           title="动态"
           testId="header-moments"
@@ -1611,7 +1611,7 @@ function MeTab() {
 
   return (
     <>
-            <div className="page-scroll grouped-bg" data-testid="scroll-me" data-scroll-key="me">
+            <div className="page-scroll" data-testid="scroll-me" data-scroll-key="me">
         <PageHeader title="我的" testId="header-me" right={<PluginSlot id="topbar.slot" />} />
         {!profile && !stats && !statsError ? (
           <TabSkeleton tab="me" rows={3} />

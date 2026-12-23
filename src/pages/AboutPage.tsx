@@ -135,7 +135,7 @@ export function AboutPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElem
   return (
     <section className="secondary-page" data-testid="secondary-P15" data-page-id="P15">
       <PageHeader title="关于絮语" onBack={() => goBack(parentTab ?? "me")} testId="secondary-header-P15" />
-      <div className="page-scroll grouped-bg" data-testid="secondary-scroll-P15">
+      <div className="page-scroll" data-testid="secondary-scroll-P15">
         <div className="about-hero">
           <div className="about-hero__logo">絮</div>
           <div className="about-hero__name">絮语 Xuyu</div>

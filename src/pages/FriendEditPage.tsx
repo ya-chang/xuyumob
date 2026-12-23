@@ -467,7 +467,7 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
 
   return (
     <section className="secondary-page page-push" data-testid="secondary-P07" data-page-id="P07">
-      <div className="page-scroll grouped-bg" data-testid="secondary-scroll-P07">
+      <div className="page-scroll" data-testid="secondary-scroll-P07">
               <PageHeader
           title={isNew ? "新建朋友" : "编辑朋友"}
           onBack={() => goBack(parentTab)}

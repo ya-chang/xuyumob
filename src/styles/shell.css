@@ -13,7 +13,7 @@
   padding: var(--space-2) var(--space-3);
   background: var(--warning-soft);
   border: 1px solid rgba(217, 154, 43, 0.35);
-  border-radius: var(--radius-card);
+  border-radius: var(--radius-sm);
   color: var(--text);
   font-size: var(--font-sm);
 }
@@ -64,7 +64,7 @@
   margin: 0 var(--page-pad);
   padding: var(--space-2);
   min-height: 60px;
-  border-radius: var(--radius-card);
+  border-radius: var(--radius-md);
   border: none;
   background: transparent;
   text-align: left;
@@ -213,7 +213,7 @@
   padding: var(--space-2);
   border: none;
   background: transparent;
-  border-radius: var(--radius-card);
+  border-radius: var(--radius-md);
   text-align: left;
   min-height: 52px;
 }
@@ -272,7 +272,7 @@
   gap: var(--space-1);
   background: var(--surface);
   border: 0.5px solid var(--hairline);
-  border-radius: var(--radius-card);
+  border-radius: var(--radius-md);
   font-size: var(--font-xs);
   color: var(--text-2);
 }
@@ -307,7 +307,7 @@
   margin: 0 var(--page-pad);
   padding: var(--space-2) var(--space-2);
   min-height: 56px;
-  border-radius: var(--radius-card);
+  border-radius: var(--radius-md);
   border: none;
   background: transparent;
   text-align: left;
@@ -396,7 +396,7 @@
 .friend-chip {
   min-height: 32px;
   padding: var(--space-1) var(--space-3);
-  border-radius: var(--radius-chip);
+  border-radius: var(--radius-pill);
   border: 1px solid var(--hairline);
   background: var(--surface);
   color: var(--text-2);
@@ -463,7 +463,7 @@
 .moment-card {
   background: var(--surface);
   border: 0.5px solid var(--hairline);
-  border-radius: var(--radius-card);
+  border-radius: var(--radius-md);
   padding: var(--space-3);
 }
 
@@ -518,7 +518,7 @@
   width: 100%;
   aspect-ratio: 1;
   object-fit: cover;
-  border-radius: var(--radius-card);
+  border-radius: var(--radius-xs);
   background: var(--surface-3);
 }
 
@@ -546,7 +546,7 @@
   padding: var(--space-4);
   background: var(--surface);
   border: 0.5px solid var(--hairline);
-  border-radius: var(--radius-card);
+  border-radius: var(--radius-md);
 }
 
 .profile-card__text {
@@ -583,7 +583,7 @@
 .stats-cell {
   background: var(--surface);
   border: 0.5px solid var(--hairline);
-  border-radius: var(--radius-card);
+  border-radius: var(--radius-md);
   padding: var(--space-3);
   display: flex;
   flex-direction: column;
@@ -608,7 +608,7 @@
   padding: var(--space-4);
   background: var(--surface);
   border: 0.5px solid var(--hairline);
-  border-radius: var(--radius-card);
+  border-radius: var(--radius-md);
 }
 
 .token-card__row {
@@ -641,7 +641,7 @@
   gap: var(--space-1);
   background: var(--surface);
   border: 0.5px solid var(--hairline);
-  border-radius: var(--radius-card);
+  border-radius: var(--radius-md);
   font-size: var(--font-xs);
   color: var(--text-2);
 }
@@ -665,7 +665,7 @@
 }
 
 /* 顶栏（二级页/一级页/引导页统一复用 .page-header，视觉=06 Demo .topbar：
-   52 毛玻璃、hairline 底边、标题 17/500）。
+   52 纯白平铺、无底边无毛玻璃、标题 17/500）。
    安全区只在此叠一次：padding-top var(--safe-top)，总高 calc(52px + safe-top)——
    无论页头在滚动区内（Tab 页 sticky）还是滚动区外（二级页/引导页），
    都不钻状态栏。social.css .page-scroll > .page-header 的同值 padding-top
@@ -676,11 +676,8 @@
   position: relative;
   z-index: 6;
   padding-top: var(--safe-top);
-  background: var(--glass-bg);
-  -webkit-backdrop-filter: blur(var(--glass-blur));
-  backdrop-filter: blur(var(--glass-blur));
-  border-bottom: 1px solid var(--glass-hairline);
-  box-shadow: none;
+  background: var(--bg);
+  border-bottom: none;
 }
 
 .page-header__row {
@@ -734,7 +731,7 @@
 }
 .page-skeleton__card {
   border: 1px solid var(--line);
-  border-radius: var(--radius-card);
+  border-radius: var(--r-lg);
   padding: var(--sp-2) var(--sp-4);
 }
 .page-skeleton__row {
@@ -750,7 +747,7 @@
   flex: none;
   width: 40px;
   height: 40px;
-  border-radius: var(--radius-avatar);
+  border-radius: 50%;
 }
 .page-skeleton__lines {
   flex: 1;
@@ -780,7 +777,7 @@
 .page-skeleton__bubble {
   height: 40px;
   width: 58%;
-  border-radius: var(--radius-card);
+  border-radius: var(--r-lg);
 }
 .page-skeleton__bubble--self {
   align-self: flex-end;
@@ -832,7 +829,7 @@
   font-size: var(--font-2xs);
   color: var(--text-4);
   border: 1px solid var(--hairline);
-  border-radius: var(--radius-chip);
+  border-radius: var(--radius-xs);
   padding: 0 var(--space-1);
 }
 
@@ -851,8 +848,8 @@
 }
 
 .entry-row:first-of-type {
-  border-top-left-radius: var(--radius-card);
-  border-top-right-radius: var(--radius-card);
+  border-top-left-radius: var(--radius-md);
+  border-top-right-radius: var(--radius-md);
 }
 
 .entry-row__icon {
@@ -895,7 +892,7 @@
 .placeholder-row__avatar {
   width: 44px;
   height: 44px;
-  border-radius: var(--radius-avatar);
+  border-radius: 30%;
   background: var(--surface-2);
   flex-shrink: 0;
 }
@@ -928,7 +925,7 @@
   padding: var(--space-3);
   background: var(--surface);
   border: 0.5px solid var(--hairline);
-  border-radius: var(--radius-card);
+  border-radius: var(--radius-md);
   border-left: none;
   border-right: none;
   text-align: left;
@@ -936,7 +933,7 @@
 }
 
 .provider-row:first-of-type {
-  border-radius: var(--radius-card);
+  border-radius: var(--radius-md);
 }
 
 .provider-row__text {
@@ -981,7 +978,7 @@
   font-size: var(--font-sm);
   color: var(--danger);
   background: var(--danger-soft);
-  border-radius: var(--radius-card);
+  border-radius: var(--radius-sm);
   padding: var(--space-2) var(--space-3);
 }
 
@@ -992,7 +989,7 @@ textarea.text-input {
   min-height: var(--touch-min);
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--hairline-strong);
-  border-radius: var(--radius-input);
+  border-radius: var(--radius-sm);
   background: var(--surface);
   color: var(--text);
   font-size: var(--font-base);
@@ -1012,7 +1009,7 @@ textarea.text-input {
 
 .plugin-detail__preview {
   width: 100%;
-  border-radius: var(--radius-card);
+  border-radius: var(--radius-md);
   margin: var(--space-2) 0;
 }
 
@@ -1201,7 +1198,7 @@ textarea.text-input {
   width: 44px;
   height: 44px;
   color: var(--ink);
-  border-radius: var(--radius-btn);
+  border-radius: var(--r-pill);
   background: transparent;
   border: none;
 }
@@ -1213,11 +1210,10 @@ textarea.text-input {
 .app-shell > .tabbar {
   height: calc(var(--tab-h) + var(--safe-bottom));
   padding-bottom: var(--safe-bottom);
-  background: var(--glass-bg);
-  -webkit-backdrop-filter: blur(var(--glass-blur));
-  backdrop-filter: blur(var(--glass-blur));
-  border-top: 1px solid var(--glass-hairline);
-  box-shadow: none;
+  background: var(--surface);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  border-top: 1px solid var(--line);
 }
 .app-shell > .tabbar .tab-item {
   height: var(--tab-h);
@@ -1261,7 +1257,7 @@ textarea.text-input {
   background: var(--badge-bg);
 }
 
-/* —— 搜索：40 圆角12 surface-2（压 social 的 44 !important） —— */
+/* —— 搜索：40 胶囊 surface-2（压 social 的 44 !important） —— */
 .app-shell .tab-panel .search-box {
   height: 40px;
   min-height: 40px;
@@ -1270,7 +1266,7 @@ textarea.text-input {
   gap: var(--sp-2);
   background: var(--surface-2);
   border: none;
-  border-radius: var(--radius-input);
+  border-radius: var(--r-pill);
   color: var(--ink-3);
 }
 .app-shell .tab-panel .search-box__input {
@@ -1298,7 +1294,7 @@ textarea.text-input {
   gap: var(--sp-2);
   background: #f8f4ea;
   border: none;
-  border-radius: var(--radius-card);
+  border-radius: var(--r-md);
   color: #8a6a2f;
   font-size: var(--fs-sub);
   line-height: 1.45;
@@ -1341,7 +1337,7 @@ textarea.text-input {
   font-size: calc(10px * var(--font-scale, 1));
   line-height: 1.5;
   padding: 1px 6px;
-  border-radius: var(--radius-chip);
+  border-radius: var(--r-pill);
   background: var(--accent-soft);
   color: var(--accent);
   font-weight: 500;
@@ -1508,7 +1504,7 @@ textarea.text-input {
   width: calc(100% - 2 * var(--page-x));
   margin: var(--sp-3) var(--page-x);
   min-height: 44px;
-  border-radius: var(--radius-btn);
+  border-radius: var(--r-pill);
   background: var(--surface-2);
   border: none;
   color: var(--ink-2);
@@ -1577,7 +1573,7 @@ textarea.text-input {
   height: 36px;
   padding: 0 14px;
   border: none;
-  border-radius: var(--radius-chip);
+  border-radius: var(--r-pill);
   background: var(--surface-2);
   color: var(--ink-2);
   font-size: var(--fs-sub);
@@ -1770,7 +1766,7 @@ textarea.text-input {
 .app-shell .tab-panel .moments-cover__avatar {
   display: inline-flex;
   border: 2px solid var(--surface);
-  border-radius: var(--radius-avatar);
+  border-radius: 18px;
   background: var(--surface);
 }
 .app-shell .tab-panel .moments-cover__avatar {
@@ -1833,7 +1829,7 @@ textarea.text-input {
   height: 150px;
   aspect-ratio: auto;
   object-fit: cover;
-  border-radius: var(--radius-card);
+  border-radius: var(--r-md);
 }
 .app-shell .tab-panel .moment-card .moment-grid--2,
 .app-shell .tab-panel .moment-card .moment-grid--4 {
@@ -1851,7 +1847,7 @@ textarea.text-input {
   width: 100%;
   aspect-ratio: 1;
   object-fit: cover;
-  border-radius: var(--radius-card);
+  border-radius: var(--r-md);
   background: var(--surface-2);
 }
 .app-shell .tab-panel .moment-card__meta {
@@ -1935,7 +1931,7 @@ textarea.text-input {
   padding: var(--sp-4);
   background: var(--surface-2);
   border: none;
-  border-radius: var(--radius-card);
+  border-radius: var(--r-lg);
 }
 .app-shell .tab-panel .token-card__head {
   display: flex;
@@ -2024,7 +2020,7 @@ textarea.text-input {
 .app-shell .tab-panel .token-card .field__input {
   min-height: 44px;
   border: 1px solid transparent;
-  border-radius: var(--radius-input);
+  border-radius: var(--r-md);
   background: var(--surface);
   color: var(--ink);
   font-size: var(--fs-body);
@@ -2038,7 +2034,7 @@ textarea.text-input {
   min-height: 44px;
   padding: 0 var(--sp-4);
   border: none;
-  border-radius: var(--radius-btn);
+  border-radius: var(--r-pill);
   background: var(--surface);
   color: var(--ink);
   font-size: var(--fs-sub);
@@ -2051,7 +2047,7 @@ textarea.text-input {
   margin: 0 var(--page-x) var(--sp-3);
   padding: var(--sp-3) 0;
   background: var(--surface-2);
-  border-radius: var(--radius-card);
+  border-radius: var(--r-lg);
 }
 .app-shell .tab-panel .entry-grid__item {
   display: flex;
@@ -2071,7 +2067,7 @@ textarea.text-input {
 .app-shell .tab-panel .entry-grid__iconbox {
   width: 42px;
   height: 42px;
-  border-radius: var(--radius-card);
+  border-radius: var(--r-md);
   display: grid;
   place-items: center;
   background: var(--surface);
@@ -2100,7 +2096,7 @@ textarea.text-input {
   margin: 0 var(--page-x) var(--sp-3);
   padding: var(--sp-4) 0;
   background: var(--surface-2);
-  border-radius: var(--radius-card);
+  border-radius: var(--r-lg);
 }
 .app-shell .tab-panel .stats-cell {
   flex: 1;
@@ -2186,7 +2182,7 @@ textarea.text-input {
   margin-top: var(--sp-2);
   padding: 0 24px;
   border: none;
-  border-radius: var(--radius-btn);
+  border-radius: var(--r-pill);
   font-size: var(--fs-body);
   font-weight: var(--fw-medium);
 }

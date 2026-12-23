@@ -77,6 +77,20 @@ describe("首次引导（定版一屏三步）", () => {
     expect(localStorage.getItem("xuyu.onboarding.done")).toBe("1");
   });
 
+  it("看过即完成：只展示不点任何按钮也落标记，下次不再自动出现", async () => {
+    boot("/onboarding");
+    render(<OnboardingPage />);
+    await waitFor(() => expect(localStorage.getItem("xuyu.onboarding.done")).toBe("1"));
+  });
+
+  it("先逛逛：没建角色也能进主界面并落标记", async () => {
+    boot("/onboarding");
+    render(<OnboardingPage />);
+    await userEvent.click(screen.getByTestId("onboarding-skip"));
+    await waitFor(() => expect(window.location.pathname).toBe("/messages"));
+    expect(localStorage.getItem("xuyu.onboarding.done")).toBe("1");
+  });
+
   it("先添加模型服务落模型页", async () => {
     boot("/onboarding");
     render(<OnboardingPage />);

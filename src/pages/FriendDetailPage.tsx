@@ -472,7 +472,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
 
   return (
     <section className="secondary-page page-push" data-testid="secondary-P06" data-page-id="P06">
-      <div className="page-scroll grouped-bg" data-testid="secondary-scroll-P06">
+      <div className="page-scroll" data-testid="secondary-scroll-P06">
         {/* 透明顶栏叠封面（定版 P06）：无标题、白图标、随滚常驻于封面之上 */}
         <header className="detail-topbar" data-testid="secondary-header-P06">
           <button

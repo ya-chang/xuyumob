@@ -69,7 +69,7 @@ export function SelectSheet(props: {
           <div role="listbox" aria-label={ariaLabel ?? title}>
             {groups.map(([group, list]) => (
               <div key={group || "_"} className="select-sheet__group">
-                {group ? <p className="group-title">{group}</p> : null}
+                {group ? <p className="model-select__group-title">{group}</p> : null}
                 {list.map((o) => (
                   <button
                     key={o.value}

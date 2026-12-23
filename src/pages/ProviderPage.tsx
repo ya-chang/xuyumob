@@ -422,7 +422,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
           </button>
         }
       />
-      <div className="page-scroll grouped-bg" data-testid="secondary-scroll-P12">
+      <div className="page-scroll" data-testid="secondary-scroll-P12">
         {unbound.length > 0 ? (
           <div className="notice-card notice-card--warn" data-testid="p12-unbound-hint">
             <Icon name="user" size={16} />

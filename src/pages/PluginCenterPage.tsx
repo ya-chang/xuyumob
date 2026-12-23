@@ -399,7 +399,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
   return (
     <section className="secondary-page" data-testid="secondary-P11" data-page-id="P11">
       <PageHeader title="插件中心" onBack={() => goBack(parentTab ?? "me")} testId="secondary-header-P11" />
-      <div className="page-scroll grouped-bg" data-testid="secondary-scroll-P11">
+      <div className="page-scroll" data-testid="secondary-scroll-P11">
         <div className="search-bar">
           <Icon name="search" size={18} />
           <input

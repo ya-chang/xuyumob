@@ -20,7 +20,9 @@ export const onboardingDone = (): boolean => {
 };
 
 /** 标记完成：本地 + 后端 settings 双写。后端写失败不阻塞跳转，
- * 本地标记仍生效，下次冷启动回填重试。 */
+ * 本地标记仍生效，下次冷启动回填重试。
+ * 语义（2026-12-23）：看过/跳过/完成任一即完成——引导页一展示
+ * 就调用本函数落标记，只自动出现一次，不以创建角色为门槛。 */
 export const markOnboardingDone = (): void => {
   try {
     localStorage.setItem(ONBOARDING_FLAG, "1");

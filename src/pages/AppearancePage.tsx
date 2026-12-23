@@ -151,7 +151,7 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
           </button>
         }
       />
-      <div className="page-scroll grouped-bg" data-testid="secondary-scroll-P10">
+      <div className="page-scroll" data-testid="secondary-scroll-P10">
         {/* 实时预览区：迷你聊天 + 导航栏，调整立刻变 */}
         <div className="theme-preview" data-testid="p10-preview">
           <div className="theme-preview__chat">

@@ -160,7 +160,7 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
   return (
     <section className="secondary-page page-push" data-testid="secondary-P14" data-page-id="P14">
       <PageHeader title={t("settings.title")} onBack={() => goBack(parentTab ?? "me")} testId="secondary-header-P14" />
-      <div className="page-scroll grouped-bg" data-testid="secondary-scroll-P14">
+      <div className="page-scroll" data-testid="secondary-scroll-P14">
         {fold(
           "p14-fold-general",
           "group.general",

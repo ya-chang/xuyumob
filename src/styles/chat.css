@@ -33,11 +33,8 @@
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  background: var(--glass-bg);
-  -webkit-backdrop-filter: blur(var(--glass-blur));
-  backdrop-filter: blur(var(--glass-blur));
-  border-bottom: 1px solid var(--glass-hairline);
-  box-shadow: none;
+  background: var(--bg);
+  border-bottom: none;
   flex-shrink: 0;
   z-index: 6;
 }
@@ -46,7 +43,7 @@
   width: 44px;
   height: 44px;
   color: var(--ink);
-  border-radius: var(--radius-btn);
+  border-radius: var(--r-pill);
 }
 
 .chat-page .chat-topbar .icon-button:active {
@@ -118,7 +115,7 @@
   border: none;
   background: var(--surface-2);
   color: var(--ink-2);
-  border-radius: var(--radius-btn);
+  border-radius: var(--r-pill);
   font-size: var(--fs-sub);
 }
 
@@ -142,7 +139,7 @@
   background: var(--bubble-other);
   color: var(--ink);
   border: none;
-  border-radius: var(--radius-bubble);
+  border-radius: 18px;
   border-top-left-radius: 6px;
   padding: 10px 14px;
   font-size: var(--fs-body);
@@ -168,7 +165,7 @@
   color: var(--ink-3);
   background: var(--surface-2);
   padding: 2px 10px;
-  border-radius: var(--radius-btn);
+  border-radius: var(--r-pill);
   text-align: center;
 }
 
@@ -198,7 +195,7 @@
   padding: 0;
   border: none;
   background: transparent;
-  border-radius: var(--radius-avatar);
+  border-radius: 10px;
   flex-shrink: 0;
   cursor: pointer;
   touch-action: manipulation;
@@ -214,7 +211,7 @@
 .chat-page .msg-avatar {
   width: 36px;
   height: 36px;
-  border-radius: var(--radius-avatar);
+  border-radius: 10px;
   object-fit: cover;
   flex-shrink: 0;
   display: block;
@@ -263,11 +260,11 @@
   align-self: flex-end;
 }
 
-/* 气泡（Demo .bub）：padding 10/14、圆角 12 靠头像侧上角 6、无边框、字 15/1.6 */
+/* 气泡（Demo .bub）：padding 10/14、圆角 18 靠头像侧上角 6、无边框、字 15/1.6 */
 .chat-page .msg-bubble {
   position: relative;
   padding: 10px 14px;
-  border-radius: var(--bubble-radius, var(--radius-bubble));
+  border-radius: var(--bubble-radius, 18px);
   border: var(--bubble-border-width, 0px) solid var(--bubble-border-color, transparent);
   box-shadow: none;
   font-size: var(--fs-body);
@@ -285,8 +282,8 @@
 .chat-page .msg-bubble--mine {
   background: var(--bubble-self);
   color: var(--bubble-self-text, var(--ink));
-  border-radius: var(--bubble-radius-me, var(--radius-bubble));
-  border-top-left-radius: var(--radius-bubble);
+  border-radius: var(--bubble-radius-me, 18px);
+  border-top-left-radius: 18px;
   border-top-right-radius: 6px;
 }
 
@@ -324,7 +321,7 @@
 .chat-page .msg-bubble--emoji img {
   max-width: 120px;
   max-height: 120px;
-  border-radius: var(--radius-bubble);
+  border-radius: var(--r-md);
   display: block;
 }
 
@@ -341,7 +338,7 @@
   color: var(--ink-2);
   background: rgba(127, 140, 155, 0.14);
   border: none;
-  border-radius: var(--radius-btn);
+  border-radius: var(--r-sm);
   text-align: left;
   cursor: pointer;
   overflow-wrap: anywhere;
@@ -387,7 +384,7 @@
   margin: var(--sp-2) 0;
   padding: var(--sp-2) var(--sp-3);
   background: rgba(127, 140, 155, 0.14);
-  border-radius: var(--radius-btn);
+  border-radius: var(--r-sm);
   overflow-x: auto;
   -webkit-overflow-scrolling: touch;
   font-family: var(--font-mono);
@@ -415,7 +412,7 @@
 }
 
 /* 思考过程（1.0.14 定版）：回复组首、正文上方，与正文同列同宽；
-   折叠行无胶囊无边框小字灰行；展开区即气泡（圆角 12、靠头像侧上角 6、浅灰底）。
+   折叠行无胶囊无边框小字灰行；展开区即气泡（圆角 18、靠头像侧上角 6、浅灰底）。
    social.css 的旧 .msg-thinking border 残留由 B 组删除，本文件不再叠覆盖层。 */
 .chat-page .msg-thinking {
   width: 100%;
@@ -444,7 +441,7 @@
   padding: 10px 14px;
   background: var(--bubble-other);
   border: none;
-  border-radius: var(--radius-bubble);
+  border-radius: var(--bubble-radius, 18px);
   border-top-left-radius: 6px;
   font-size: var(--fs-sub);
   color: var(--ink-2);
@@ -557,7 +554,7 @@
   justify-content: center;
   border: none;
   background: transparent;
-  border-radius: var(--radius-btn);
+  border-radius: var(--r-pill);
   color: var(--ink-3);
   opacity: 0;
   pointer-events: none;
@@ -629,7 +626,7 @@
   gap: 4px;
   align-items: center;
   background: var(--bubble-other);
-  border-radius: var(--radius-bubble);
+  border-radius: 18px;
   border-top-left-radius: 6px;
   padding: 14px 16px;
 }
@@ -662,7 +659,7 @@
   bottom: calc(132px + var(--safe-bottom));
   border: 1px solid var(--line);
   background: var(--surface);
-  border-radius: var(--radius-btn);
+  border-radius: var(--r-pill);
   min-height: 36px;
   padding: 0 var(--sp-3);
   display: inline-flex;
@@ -689,7 +686,7 @@
   padding: 8px 12px;
   background: var(--surface-2);
   border: none;
-  border-radius: var(--radius-btn);
+  border-radius: var(--r-md);
   font-size: var(--fs-sub);
   color: var(--ink-2);
   text-align: left;
@@ -721,7 +718,7 @@
   margin: var(--sp-2) var(--sp-3) 0;
   padding: 8px 12px;
   background: var(--warning-soft);
-  border-radius: var(--radius-card);
+  border-radius: var(--r-md);
   font-size: var(--fs-sub);
   color: var(--ink);
 }
@@ -817,7 +814,7 @@
   margin: var(--sp-2) var(--sp-3) 0;
   padding: 8px 12px;
   background: var(--danger-soft);
-  border-radius: var(--radius-card);
+  border-radius: var(--r-md);
   font-size: var(--fs-sub);
   color: var(--ink);
 }
@@ -938,11 +935,8 @@
   gap: var(--sp-2);
   margin: 0;
   padding: var(--sp-1) var(--sp-3) calc(var(--sp-2) + max(var(--safe-bottom), var(--bottom-padding, 0px)));
-  background: var(--glass-bg);
-  -webkit-backdrop-filter: blur(var(--glass-blur));
-  backdrop-filter: blur(var(--glass-blur));
+  background: var(--bg);
   border: none;
-  border-top: 1px solid var(--glass-hairline);
   border-radius: 0;
   box-shadow: none;
 }
@@ -956,7 +950,7 @@
   place-items: center;
   color: var(--ink-2);
   background: transparent;
-  border-radius: var(--radius-btn);
+  border-radius: var(--r-pill);
   flex: none;
 }
 
@@ -1010,7 +1004,7 @@
   place-items: center;
   color: var(--ink-3);
   background: transparent;
-  border-radius: var(--radius-btn);
+  border-radius: var(--r-pill);
   flex: none;
 }
 
@@ -1102,7 +1096,7 @@
 .chat-page .chat-attach-panel__ic {
   width: 52px;
   height: 52px;
-  border-radius: var(--radius-card);
+  border-radius: var(--r-lg);
   background: var(--surface-2);
   display: grid;
   place-items: center;
@@ -1201,7 +1195,7 @@
   padding: 2px;
   border: none;
   background: transparent;
-  border-radius: var(--radius-btn);
+  border-radius: var(--r-sm);
 }
 
 .chat-page .chat-emoji-panel__item:active {
@@ -1242,7 +1236,7 @@
   padding: var(--sp-2);
   border: none;
   background: var(--surface-2);
-  border-radius: var(--radius-btn);
+  border-radius: var(--r-md);
   display: grid;
   place-items: center;
 }
@@ -1302,7 +1296,7 @@
   gap: var(--sp-1);
   min-height: 32px;
   padding: 0 12px;
-  border-radius: var(--radius-chip);
+  border-radius: var(--r-pill);
   border: none;
   background: var(--surface-2);
   color: var(--ink-2);
@@ -1364,7 +1358,7 @@
 .chat-page .chat-menu-item__ic {
   width: 36px;
   height: 36px;
-  border-radius: var(--radius-card);
+  border-radius: 10px;
   background: var(--surface-2);
   color: var(--ink-2);
   display: grid;
@@ -1461,7 +1455,7 @@
 
 .usage-list li {
   background: var(--surface-2);
-  border-radius: var(--radius-card);
+  border-radius: var(--r-md);
   padding: var(--sp-2) var(--sp-3);
   font-variant-numeric: tabular-nums;
   overflow-wrap: anywhere;
@@ -1565,7 +1559,7 @@
 }
 /* 消息操作预览（demo #msgact-quote：surface-2 底、圆角12、padding10/12、max96） */
 .chat-page .chat-menu-preview {
-  background: var(--surface-2); border-radius: var(--radius-card);
+  background: var(--surface-2); border-radius: var(--r-md);
   padding: 10px 12px; line-height: 1.6; max-height: 96px;
 }
 /* 菜单分隔线左缩进 40（demo .menu-item+.menu-item::before left:40px） */
@@ -1607,7 +1601,7 @@
 /* 位置预设 chips（demo .chiprow：36 高胶囊 surface-2） */
 .chat-page .chiprow { display: flex; flex-wrap: wrap; gap: var(--sp-2); margin: 0 0 var(--sp-3); }
 .chat-page .chiprow button {
-  min-height: 36px; padding: 0 14px; border: none; border-radius: var(--radius-chip);
+  min-height: 36px; padding: 0 14px; border: none; border-radius: var(--r-pill);
   background: var(--surface-2); font-size: var(--fs-sub); color: var(--ink-2);
 }
 .chat-page .chiprow button[aria-pressed="true"] {

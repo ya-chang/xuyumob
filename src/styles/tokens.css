@@ -153,6 +153,8 @@
   --dur: var(--dur-base);
   --dur-slow: var(--dur-sheet);
   --ease-spring: cubic-bezier(0.34, 1.56, 0.64, 1);
+  --ease-elastic: cubic-bezier(0.34, 1.56, 0.64, 1); /* toggle 过冲（动效） */
+  --ease-out: cubic-bezier(0.22, 1, 0.36, 1);
   --ease-standard: var(--ease);
 
   /* 阴影别名 */
@@ -313,4 +315,5 @@
 /* 全局 reduced-motion：压时长 */
 @media (prefers-reduced-motion: reduce) {
   :root { --dur-fast: 1ms; --dur-base: 1ms; --dur-sheet: 1ms; }
+  *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }

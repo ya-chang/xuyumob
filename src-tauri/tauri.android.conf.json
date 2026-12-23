@@ -3,7 +3,7 @@
   "bundle": {
     "android": {
       "minSdkVersion": 29,
-      "versionCode": 1000026
+      "versionCode": 1000027
     }
   }
 }

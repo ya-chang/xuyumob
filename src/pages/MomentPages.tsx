@@ -207,7 +207,7 @@ export function MomentPublishPage(): ReactElement {
           </button>
         }
       />
-      <div className="page-scroll grouped-bg">
+      <div className="page-scroll">
         {/* 身份切换收折叠（简洁）：默认以我自己发布，代朋友发点开选 */}
         <button type="button" className="fold-header pressable" data-testid="moment-identity-toggle"
           aria-expanded={identityOpen} onClick={() => setIdentityOpen((v) => !v)}>
@@ -787,7 +787,7 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
           ) : null
         }
       />
-      <div className="page-scroll grouped-bg">
+      <div className="page-scroll">
         {moment ? (
           <MomentCard
             m={moment}
@@ -1055,7 +1055,7 @@ export function MomentListPage({ author }: { parentTab?: string; author: string 
         onBack={() => goBack("me")}
         testId="moment-list-header"
       />
-      <div className="page-scroll grouped-bg">
+      <div className="page-scroll">
         {loaded && visibleRows.length === 0 ? (
           <div className="state-card" data-testid="moment-list-empty">
             <Icon name="image" size={28} />
