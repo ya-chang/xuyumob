@@ -12,6 +12,8 @@
 // 启用范围：用户切换存 settings 表（key plugin.scope.<id>，随备份），覆盖 manifest.scope，
 // 立即影响各 slot 出现位置并广播刷新；旧 localStorage 覆盖首次读取时迁移进 settings。
 // 提示词包的自动注入仍按包内范围，不在此伪造。
+import { HoldConfirmButton } from "./HoldConfirm";
+import { SegmentedThumb } from "./SegmentedThumb";
 import { Component, useCallback, useEffect, useState } from "react";
 import type { ReactElement, ReactNode } from "react";
 import { Icon } from "./Icon";
@@ -298,6 +300,7 @@ function PluginDetailSheet({
       <div className="field" style={{ marginTop: 16 }}>
         <label>启用范围</label>
         <div className="segmented" role="group" aria-label="启用范围" data-testid="plugin-detail-scope">
+<SegmentedThumb />
           <button
             type="button"
             className={`segmented__item${!perFriend ? " segmented__item--active" : ""}`}
@@ -387,12 +390,7 @@ function PluginDetailSheet({
           已安装
         </button>
         {confirmUninstall ? (
-          <button
-            type="button"
-            className="danger-button"
-            disabled={busy}
-            data-testid="plugin-detail-uninstall-confirm"
-            onClick={() => {
+          <HoldConfirmButton className="danger-button pressable hold-confirm" disabled={busy} testId="plugin-detail-uninstall-confirm" onConfirm={() => {
               setBusy(true);
               void pluginApi
                 .uninstall(plugin.id)
@@ -404,10 +402,9 @@ function PluginDetailSheet({
                   setBusy(false);
                   setNote("卸载没成功，再试一次");
                 });
-            }}
-          >
+            }}>
             确认卸载
-          </button>
+          </HoldConfirmButton>
         ) : (
           <button
             type="button"
@@ -721,7 +718,8 @@ export function PluginSlot({
         </>
       );
     }
-    // 空槽不占位：hidden 空节点（仅供挂点核对），生产无视觉
+    // 空槽不占位：mine.entries 整区不渲染（1.0.14 定版）；其余 hidden 空节点供挂点核对。
+    if (id === "mine.entries") return <>{sheets}</>;
     return (
       <>
         <div data-plugin-slot={id} hidden aria-hidden="true" />

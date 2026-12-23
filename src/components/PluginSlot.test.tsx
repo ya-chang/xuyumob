@@ -2,7 +2,6 @@ import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/re
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { PluginSlot, pluginScopeAllows, pluginSlotLimit } from "./PluginSlot";
 import { TabBar } from "./TabBar";
-import { navigate } from "../lib/router";
 
 const pluginApiMock = vi.hoisted(() => ({
   list: vi.fn(),
@@ -128,6 +127,7 @@ describe("PluginSlot 定版接线", () => {
     expect(container.firstChild).toBeNull();
 
     pluginApiMock.list.mockResolvedValue([plugin()]);
+    window.dispatchEvent(new Event("xuyu-plugins-changed"));
     rerender(<PluginSlot id="mine.entries" key="with-plugin" />);
     const item = await screen.findByTestId("plugin-slot-item-diary:日记");
     expect(item.textContent).toContain("朋友日记");

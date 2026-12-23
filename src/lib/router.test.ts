@@ -25,11 +25,11 @@ describe("router 基础匹配", () => {
     expect(matchRoute("/me")).toEqual({ kind: "tab", tab: "me" });
   });
 
-  it("16 个二级页路由齐全（P05–P15 + M2 社交壳页 + M8 规格页/引导）", () => {
+  it("15 个二级页路由齐全（P05–P15 + M2 社交壳页 + 引导，规格页已删）", () => {
     const ids = SECONDARY_ROUTES.map((r) => r.pageId);
     expect(ids).toEqual([
       "P05", "P06", "P07", "P08", "P09", "P09P", "P03L", "P04E",
-      "P10", "P11", "P12", "P13", "P14", "P15", "P16", "P00",
+      "P10", "P11", "P12", "P13", "P14", "P15", "P00",
     ]);
     for (const r of SECONDARY_ROUTES) {
       const route = matchRoute(r.path);

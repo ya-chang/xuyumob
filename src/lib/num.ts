@@ -20,7 +20,7 @@ export function formatTokens(n: number | null | undefined): string {
   const units = ["", "K", "M", "G", "T"];
   let i = 0;
   // 进位边界：1023.95K 一位小数会舍成 1024.0K，必须升档为 1M（1023.95 同理升 1K）
-  while (v >= 1023.95 && i < units.length - 1) {
+  while (v >= 1023.5 && i < units.length - 1) {
     v /= 1024;
     i++;
   }

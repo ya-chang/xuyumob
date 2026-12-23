@@ -1,124 +1,93 @@
+/**
+ * 自绘下拉（1.0.13 定版、1.0.16 补齐组件本体）：底部抽屉 + 搜索 + 分组，
+ * 全站零原生 <select>/<datalist>。触发钮显示当前项 label，点开抽屉选一项即关。
+ */
 import { useMemo, useState } from "react";
-import { Icon } from "./Icon";
 import { Sheet } from "./Sheet";
 
-/**
- * 自绘选择器（1.0.13 全项目规矩：禁止系统 select / 原生弹窗）。
- * 形态与 ModelSelect 一致：触发行 + 底部抽屉，抽屉内搜索实时过滤、
- * 可选分组、选中蓝字打勾、长名单行省略号。
- */
-export interface SelectSheetOption {
+export interface SelectOption {
   value: string;
   label: string;
-  sub?: string;
   group?: string;
+  hint?: string;
 }
 
-interface SelectSheetProps {
-  value: string;
-  options: SelectSheetOption[];
-  onChange: (value: string) => void;
+export function SelectSheet(props: {
   title: string;
-  testId?: string;
-  placeholder?: string;
-  triggerClassName?: string;
   ariaLabel?: string;
-}
-
-export function SelectSheet({
-  value,
-  options,
-  onChange,
-  title,
-  testId,
-  placeholder,
-  triggerClassName,
-  ariaLabel,
-}: SelectSheetProps) {
+  triggerClassName?: string;
+  testId?: string;
+  value: string;
+  options: SelectOption[];
+  onChange: (value: string) => void;
+  placeholder?: string;
+}) {
+  const { title, ariaLabel, triggerClassName, testId, value, options, onChange, placeholder } = props;
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState("");
   const current = options.find((o) => o.value === value);
   const filtered = useMemo(() => {
     const q = query.trim().toLowerCase();
-    return q
-      ? options.filter(
-          (o) => o.label.toLowerCase().includes(q) || (o.sub ?? "").toLowerCase().includes(q),
-        )
-      : options;
+    if (!q) return options;
+    return options.filter((o) => o.label.toLowerCase().includes(q) || (o.group ?? "").toLowerCase().includes(q));
   }, [options, query]);
   const groups = useMemo(() => {
-    const map = new Map<string, SelectSheetOption[]>();
+    const map = new Map<string, SelectOption[]>();
     for (const o of filtered) {
-      const key = o.group ?? "";
-      const arr = map.get(key) ?? [];
-      arr.push(o);
-      map.set(key, arr);
+      const g = o.group ?? "";
+      const list = map.get(g) ?? [];
+      list.push(o);
+      map.set(g, list);
     }
-    return Array.from(map.entries());
+    return [...map.entries()];
   }, [filtered]);
-
-  const pick = (v: string) => {
-    onChange(v);
-    setOpen(false);
-    setQuery("");
-  };
 
   return (
     <>
       <button
         type="button"
-        className={`select-sheet__trigger ${triggerClassName ?? ""}`}
+        className={triggerClassName ?? "text-input pressable"}
         data-testid={testId}
-        aria-haspopup="listbox"
-        aria-expanded={open}
         aria-label={ariaLabel ?? title}
-        onClick={() => setOpen(true)}
+        aria-haspopup="listbox"
+        onClick={() => { setQuery(""); setOpen(true); }}
       >
-        <span className="select-sheet__value">{current?.label ?? placeholder ?? "请选择"}</span>
-        <Icon name="chevron-down" size={18} />
+        {current?.label ?? placeholder ?? "请选择"}
       </button>
       {open ? (
-        <Sheet title={<>{title}</>} onClose={() => setOpen(false)} testId={testId ? `${testId}-sheet` : undefined}>
-          <div className="select-sheet__search">
-            <Icon name="search" size={16} />
+        <Sheet title={title} onClose={() => setOpen(false)} testId={testId ? `${testId}-sheet` : undefined}>
+          {options.length > 8 ? (
             <input
-              className="select-sheet__search-input"
+              className="text-input"
+              data-testid={testId ? `${testId}-search` : undefined}
+              aria-label={`搜索${title}`}
+              placeholder="搜索"
               value={query}
-              placeholder={`共 ${options.length} 项，输入可搜索`}
-              aria-label="搜索选项"
-              data-autofocus="true"
-              autoComplete="off"
               onChange={(e) => setQuery(e.target.value)}
             />
-          </div>
-          <div className="select-sheet__list" role="listbox" aria-label={title}>
-            {filtered.length === 0 ? (
-              <div className="model-select__empty">没有匹配的选项</div>
-            ) : (
-              groups.map(([group, opts]) => (
-                <div key={group || "_"} className="model-select__group">
-                  {group ? <div className="model-select__group-title">{group}</div> : null}
-                  {opts.map((o) => (
-                    <button
-                      key={o.value}
-                      type="button"
-                      role="option"
-                      aria-selected={o.value === value}
-                      className={`select-sheet__item ${o.value === value ? "select-sheet__item--active" : ""}`}
-                      data-testid={testId ? `${testId}-option` : undefined}
-                      data-value={o.value}
-                      onClick={() => pick(o.value)}
-                    >
-                      <span className="select-sheet__item-text">
-                        <span className="select-sheet__item-name">{o.label}</span>
-                        {o.sub ? <small>{o.sub}</small> : null}
-                      </span>
-                      {o.value === value ? <Icon name="check" size={16} /> : null}
-                    </button>
-                  ))}
-                </div>
-              ))
-            )}
+          ) : null}
+          <div role="listbox" aria-label={ariaLabel ?? title}>
+            {groups.map(([group, list]) => (
+              <div key={group || "_"} className="select-sheet__group">
+                {group ? <p className="group-title">{group}</p> : null}
+                {list.map((o) => (
+                  <button
+                    key={o.value}
+                    type="button"
+                    role="option"
+                    aria-selected={o.value === value}
+                    className="entry-row pressable"
+                    data-testid={testId ? `${testId}-option-${o.value}` : undefined}
+                    onClick={() => { onChange(o.value); setOpen(false); }}
+                  >
+                    <span>{o.label}</span>
+                    {o.hint ? <span className="sheet__hint">{o.hint}</span> : null}
+                    {o.value === value ? <span aria-hidden="true">✓</span> : null}
+                  </button>
+                ))}
+              </div>
+            ))}
+            {filtered.length === 0 ? <p className="sheet__hint">没有匹配项</p> : null}
           </div>
         </Sheet>
       ) : null}

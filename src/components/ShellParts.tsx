@@ -21,7 +21,7 @@ export function PageHeader({ title, onBack, right, children, testId }: PageHeade
             <Icon name="chevron-left" size={22} />
           </button>
         ) : null}
-        <h1 className="page-header__title">{title}</h1>
+        <h1 className={`page-header__title${onBack ? "" : " large-title"}`}>{title}</h1>
         {/* M8 插件挂点：顶栏动作区（PLUGIN_SLOT_IDS 注册表同源） */}
         <div className="page-header__right" data-plugin-slot="topbar.slot" hidden={!right}>
           {right}
@@ -44,7 +44,7 @@ interface EntryRowProps {
 /** 占位入口行：只负责导航到二级页占位。 */
 export function EntryRow({ icon, title, subtitle, badge, onClick, testId }: EntryRowProps) {
   return (
-    <button type="button" className="entry-row" onClick={onClick} data-testid={testId}>
+    <button type="button" className="entry-row group-row pressable" onClick={onClick} data-testid={testId}>
       <span className="entry-row__icon">{icon}</span>
       <span className="entry-row__text">
         <span className="entry-row__title">{title}</span>

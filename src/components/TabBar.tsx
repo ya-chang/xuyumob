@@ -1,4 +1,4 @@
-import { memo, useEffect, useState } from "react";
+import React, { memo, useEffect, useState } from "react";
 import { Icon, type IconName } from "./Icon";
 import { PluginSlot } from "./PluginSlot";
 import { socialApi } from "../lib/api";
@@ -58,7 +58,8 @@ export const TabBar = memo(function TabBar({ active }: { active: TabKey }) {
   }, [active]);
 
   return (
-    <nav className="tabbar" aria-label={t("tab.nav")} data-testid="tabbar">
+    <nav className="tabbar" aria-label={t("tab.nav")} data-testid="tabbar" style={{ "--tab-index": Math.max(0, TABS.findIndex((x) => x.key === active)), "--tab-count": TABS.length } as React.CSSProperties}>
+      <span className="tabbar__indicator" aria-hidden="true" />
       {TABS.flatMap((tab) => {
         // 定版 tabbar.slot：底栏「我的」之前，最多 1 个 Tab 形入口（限数/形状见 PluginSlot）；
         // 未装/停用/详情里关「显示在底栏」时不渲染，底栏恒为四项。

@@ -244,8 +244,9 @@ describe("移动壳骨架（M0）", () => {
     fireEvent.click(screen.getByTestId("tab-me"));
     for (const route of SECONDARY_ROUTES) {
       if (route.parentTab !== "me") continue;
-      // P12 是 M1 真实现（ProviderPage 保留 secondary-P12 根 testid）；其余占位页逐个走查。
-      if (!["P10", "P11", "P12", "P13", "P14", "P15"].includes(route.pageId)) continue;
+      // 1.0.16 简洁：宫格只留高频（P11 插件/P12 模型/P14 设置）；
+      // P10 外观/P13 备份/P15 关于与设置通用组去重，只保留设置内一处，不再从宫格走查。
+      if (!["P11", "P12", "P14"].includes(route.pageId)) continue;
       const entry = screen.getByTestId(`entry-${route.pageId.toLowerCase()}`);
       fireEvent.click(entry);
       expect(screen.getByTestId(`secondary-${route.pageId}`)).toBeInTheDocument();
@@ -308,6 +309,28 @@ describe("移动壳骨架（M0）", () => {
     expect(screen.queryByTestId("tabbar")).not.toBeInTheDocument();
   });
 
+  it("1.0.16 简洁：＋直达新建页无抽屉；搜索只剩消息页全局一份；通讯录无 chip/字母索引", async () => {
+    boot();
+    // 全局搜索一份：消息页搜索框带 .search-expand，空词只给提示不列全部朋友
+    const input = screen.getByTestId("messages-search-input");
+    expect(input.closest(".search-expand")).not.toBeNull();
+    fireEvent.focusIn(input);
+    expect(await screen.findByTestId("search-hint")).toBeInTheDocument();
+    expect(screen.queryByText("全部朋友")).not.toBeInTheDocument();
+    fireEvent.click(screen.getByText("取消"));
+    // 通讯录：无本地搜索、无分组 chip、无字母索引、无管理分组常驻入口
+    fireEvent.click(screen.getByTestId("tab-contacts"));
+    expect(screen.queryByTestId("contacts-search-input")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("contacts-filter")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("contacts-alpha-index")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("contacts-manage-groups")).not.toBeInTheDocument();
+    // ＋直达新建页（P08），不弹新建抽屉
+    fireEvent.click(screen.getByTestId("contacts-plus"));
+    expect(await screen.findByTestId("secondary-P08")).toBeInTheDocument();
+    expect(screen.queryByTestId("contacts-plus-sheet")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("messages-plus-sheet")).not.toBeInTheDocument();
+  });
+
   it("聚焦输入框时键盘状态打开（底栏据此隐藏），失焦后恢复", async () => {
     boot();
     const input = screen.getByTestId("messages-search-input");
@@ -341,12 +364,16 @@ describe("移动壳骨架（M0）", () => {
     // M5 修复轮 P1-18：懒挂载——先切到「我的」再断言其内容
     fireEvent.click(screen.getByTestId("tab-me"));
     const meScroll = screen.getByTestId("scroll-me");
-    expect(meScroll.textContent).toContain("主题外观");
+    // 宫格高频四项在；外观/备份/关于已移出宫格（设置内唯一处），数据概览已删
+    expect(meScroll.textContent).toContain("我的动态");
     expect(meScroll.textContent).toContain("插件中心");
     expect(meScroll.textContent).toContain("模型服务");
-    expect(meScroll.textContent).toContain("数据备份");
     expect(meScroll.textContent).toContain("设置");
-    expect(meScroll.textContent).toContain("关于");
+    expect(screen.queryByTestId("entry-p10")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("entry-p13")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("entry-p15")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("me-stats")).not.toBeInTheDocument();
+    expect(meScroll.textContent).not.toContain("数据概览");
   });
 });
 

@@ -203,7 +203,7 @@ export function parsePersonaFile(text: string, filename: string): PersonaFileRes
     const probe = line.replace(/^[-*+]\s+/, "").replace(/^>\s?/, "");
 
     // 世界书段内：### 子标题 / 条目： 起新条目；其余行进当前条目。
-    const inLorebook = current?.key === "lorebook" || current?.key === "lorebookEntry";
+    const inLorebook = (current as Section | null)?.key === "lorebook" || (current as Section | null)?.key === "lorebookEntry";
 
     // 式一：Markdown 标题
     const md = probe.match(/^(#{1,6})\s+(.+)$/);
@@ -272,8 +272,8 @@ export function parsePersonaFile(text: string, filename: string): PersonaFileRes
         label.length >= 2 && label.length <= 8 &&
         !SPEAKER_LABELS.has(label) &&
         /^[\p{L}\p{N}]+$/u.test(label) &&
-        !(current && LONG_FIELDS.has(current.key as FieldKey)) &&
-        (prevBlank || !current || SCALAR_FIELDS.has(current.key as FieldKey) || current.key === "unknown");
+        !((current as Section | null) && LONG_FIELDS.has((current as unknown as Section).key as FieldKey)) &&
+        (prevBlank || !(current as Section | null) || SCALAR_FIELDS.has((current as unknown as Section).key as FieldKey) || (current as unknown as Section).key === "unknown");
       if (maySplit && !inLorebook) {
         pushSection("unknown", colon[1].trim(), colon[2].trim());
         prevBlank = false;
@@ -282,7 +282,7 @@ export function parsePersonaFile(text: string, filename: string): PersonaFileRes
     }
 
     // 正文行
-    if (current) current.lines.push(rawLine);
+    if (current as Section | null) (current as unknown as Section).lines.push(rawLine);
     else preamble.push(rawLine);
     prevBlank = line === "";
   }

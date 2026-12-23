@@ -90,9 +90,8 @@ void api
       try {
         const enabled = await api.settingGet("backup.auto_enabled").catch(() => null);
         if (enabled !== "1") return;
-        const copies = Number((await api.settingGet("backup.auto_copies").catch(() => null)) ?? "3") || 3;
-        const days = Number((await api.settingGet("backup.auto_interval_days").catch(() => null)) ?? "7") || 7;
-        await backupApi.autoRun(copies, days);
+        // 1.0.16 简洁：备份份数/频率设置删，固定留 3 份、间隔 7 天，不再读旧键。
+        await backupApi.autoRun(3, 7);
       } catch {
         // 启动静默失败：不打扰用户，下次启动再判
       }

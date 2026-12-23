@@ -61,6 +61,7 @@ const RICH_CACHE_MAX = 128;
 const richCache = new Map<string, ReactNode[]>();
 
 export function renderRich(text: string): ReactNode[] {
+  if (text === "") return [""];
   const cacheable = text.length <= 4000;
   if (cacheable) {
     const hit = richCache.get(text);
