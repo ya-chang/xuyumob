@@ -252,6 +252,7 @@ pub fn backup_auto_run(
         max_copies.clamp(1, 100) as usize,
         interval_days.clamp(0, 3650),
         env!("CARGO_PKG_VERSION"),
+        Some(&mut on_progress),
     )
     .map_err(|e| e.to_string())
 }
