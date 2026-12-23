@@ -94,7 +94,7 @@ export function MeEditPage(): ReactElement {
 
   return (
     <section className="secondary-page" data-testid="me-edit-page">
-      <div className="page-scroll">
+      <div className="page-scroll grouped-bg">
               <PageHeader
           title="编辑资料"
           onBack={() => goBack("me")}

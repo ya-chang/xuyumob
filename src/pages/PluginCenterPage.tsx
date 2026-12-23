@@ -1,4 +1,6 @@
+import { HoldConfirmButton } from "../components/HoldConfirm";
 import { Sheet } from "../components/Sheet";
+import { SegmentedThumb } from "../components/SegmentedThumb";
 import { useToast } from "../hooks/useToast";
 // P11 插件中心（M3，L1A–L7A 全 A）：五分类页签 / 紧凑行卡片 / 搜索 / 本地导入 /
 // 详情先看权限再装 / 启停卸载更新红点 / registry 三源降级 + 缓存 + 重试不白屏 /
@@ -249,7 +251,8 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
 
   useEffect(() => {
     void refreshInstalled();
-    void loadMarket();
+    // 1.0.16 简洁/本地化：市场不自动联网，点「刷新市场」才拉 registry（缓存先显）。
+    try { const c = JSON.parse(localStorage.getItem(CACHE_KEY) ?? "null"); if (c?.items?.length) { setMarket(c.items); setMarketSource(c.sourceUrl + "（缓存）"); setMarketAt(c.at); } } catch { /* 无缓存 */ }
     void refreshOwnPacks();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 挂载时拉取一次市场/已安装/自建包，刷新走显式调用
   }, []);
@@ -396,7 +399,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
   return (
     <section className="secondary-page" data-testid="secondary-P11" data-page-id="P11">
       <PageHeader title="插件中心" onBack={() => goBack(parentTab ?? "me")} testId="secondary-header-P11" />
-      <div className="page-scroll" data-testid="secondary-scroll-P11">
+      <div className="page-scroll grouped-bg" data-testid="secondary-scroll-P11">
         <div className="search-bar">
           <Icon name="search" size={18} />
           <input
@@ -430,6 +433,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
         </div>
 
         <div className="segmented" data-testid="p11-seg">
+<SegmentedThumb />
           {([["market", "市场"], ["installed", "已安装"]] as const).map(([v, label]) => (
             <button key={v} type="button" className={`segmented__item ${seg === v ? "is-active" : ""}`}
               aria-pressed={seg === v} data-testid={`p11-seg-${v}`} onClick={() => setSeg(v)}>{label}</button>
@@ -444,6 +448,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
         </div>
         <p className="hint-line" data-testid="p11-instant-note">开关即时生效：关掉表情类插件，聊天表情面板立刻变空态；启用带入口的插件，底栏与顶栏立刻多出入口。</p>
         <div className="segmented segmented--scroll" data-testid="p11-cats">
+<SegmentedThumb />
           {CATS.map(([v, label]) => (
             <button key={v} type="button" className={`segmented__item ${cat === v ? "is-active" : ""}`}
               aria-pressed={cat === v} data-testid={`p11-cat-${v}`} onClick={() => setCat(v)}>{label}</button>
@@ -655,10 +660,13 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                     })()}`
                   : ""}
               </span>
+              <button type="button" className="ghost-button ghost-button--sm pressable" data-testid="p11-market-refresh" disabled={marketBusy} onClick={() => void loadMarket()}>
+                刷新市场（手动，零 Token）
+              </button>
             </h3>
             {visibleMarket.length === 0 && !marketError ? (
               <div className="empty-block" data-testid="p11-market-empty">
-                <p>{market.length === 0 ? "市场暂时没有可展示的插件，稍后再来看看。" : "没有匹配的插件。"}</p>
+                <p>{market.length === 0 ? "市场未联网拉取，点下方刷新（手动，零 Token）。" : "没有匹配的插件。"}</p>
                 <button type="button" className="ghost-button" disabled={marketBusy} onClick={() => void loadMarket()}>
                   刷新市场（手动，零 Token）
                 </button>
@@ -736,6 +744,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
             <div className="form-field">
               <span className="form-label">启用范围<small>随数据一起保存，立即影响各入口出现位置；提示词包自动注入仍按包内范围。</small></span>
               <div className="segmented" data-testid="p11-detail-scope-switch">
+<SegmentedThumb />
                 {([["global", "全局"], ["friend", "按朋友"]] as const).map(([v, label]) => (
                   <button key={v} type="button" className={`segmented__item ${scopeChoice === v ? "is-active" : ""}`}
                     aria-pressed={scopeChoice === v}
@@ -846,6 +855,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
           <p className="hint-line" data-testid="p11-pack-estimate">预计每轮约 {Math.ceil(packEdit.content.length / 2)} Token（按字数粗估，实际以接口 usage 为准）；启用的包每轮自动注入并计入上下文条，表情面板芯片只临时插入一次。</p>
           <div className="form-field"><span className="form-label">生效范围</span>
             <div className="segmented" data-testid="p11-pack-scope">
+<SegmentedThumb />
               {([["global", "全局"], ["friend", "按朋友"]] as const).map(([v, label]) => (
                 <button key={v} type="button" className={`segmented__item ${packEdit.scope === v ? "is-active" : ""}`}
                   aria-pressed={packEdit.scope === v} data-testid={`p11-pack-scope-${v}`}
@@ -871,12 +881,11 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
           </label>
           <div className="form-actions">
             {packEdit.id ? (
-              <button type="button" className="danger-button" data-testid="p11-pack-delete" disabled={packBusy}
-                onClick={async () => {
+              <HoldConfirmButton className="danger-button pressable hold-confirm" disabled={packBusy} testId="p11-pack-delete" onConfirm={async () => {
                   setPackBusy(true);
                   try { await m9Api.promptPackDelete(packEdit.id!); setPackEdit(null); await refreshOwnPacks(); setToast("已删除"); }
                   catch { setToast("删除没成功，再试一次"); } finally { setPackBusy(false); }
-                }}>删除</button>
+                }}>删除</HoldConfirmButton>
             ) : null}
             <button type="button" className="ghost-button" disabled={packBusy} onClick={() => setPackEdit(null)}>取消</button>
             <button type="button" className="primary-button" data-testid="p11-pack-save" disabled={packBusy}
@@ -906,12 +915,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
               <button type="button" className="ghost-button" disabled={removing} onClick={() => setConfirmRemove(null)}>
                 取消
               </button>
-              <button
-                type="button"
-                className="danger-button"
-                data-testid="p11-remove-confirm"
-                disabled={removing}
-                onClick={async () => {
+              <HoldConfirmButton className="danger-button pressable hold-confirm" disabled={removing} testId="p11-remove-confirm" onConfirm={async () => {
                   if (removing) return;
                   setRemoving(true);
                   try {
@@ -927,10 +931,9 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                   setConfirmRemove(null);
                   await refreshInstalled();
                   setRemoving(false);
-                }}
-              >
+                }}>
                 {removing ? "卸载中…" : "确认卸载"}
-              </button>
+              </HoldConfirmButton>
             </div>
         </Sheet>
       ) : null}

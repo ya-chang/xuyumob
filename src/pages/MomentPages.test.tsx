@@ -1,6 +1,6 @@
 import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { MomentDetailPage, MomentListPage, reducedAuthors } from "./MomentPages";
+import { MomentDetailPage, MomentListPage, MomentPublishPage } from "./MomentPages";
 
 const socialApiMock = vi.hoisted(() => ({
   momentGet: vi.fn(),
@@ -21,6 +21,15 @@ vi.mock("../lib/api", () => ({
   api: { friendList: vi.fn().mockResolvedValue([]) },
   socialApi: socialApiMock,
   m9Api: m9ApiMock,
+  pluginApi: {
+    list: vi.fn().mockResolvedValue([]),
+    setEnabled: vi.fn().mockResolvedValue(undefined),
+    promptEntries: vi.fn().mockResolvedValue([]),
+    emojiImages: vi.fn().mockResolvedValue([]),
+    sendEmoji: vi.fn().mockResolvedValue(undefined),
+    themeVariables: vi.fn().mockResolvedValue({}),
+  },
+  SETTING_KEYS: {},
 }));
 vi.mock("../lib/router", () => ({
   registerBackInterceptor: () => () => undefined,
@@ -31,7 +40,7 @@ vi.mock("../lib/router", () => ({
   navigate: vi.fn(),
   useNav: () => ({ route: { kind: "secondary" } }),
 }));
-vi.mock("./TabPages", () => ({
+vi.mock("../components/Avatar", () => ({
   Avatar: ({ name }: { name: string }) => <span>{name}</span>,
   LongPressable: ({
     children,
@@ -111,8 +120,9 @@ describe("MomentPages 批次A", () => {
     fireEvent.click(like);
     await waitFor(() => expect(m9ApiMock.momentLikeToggle).toHaveBeenCalledWith("m1"));
     await waitFor(() => expect(screen.getByTestId("moment-likes-m1").textContent).toContain("小暖，阿澈，林晚，我"));
-    fireEvent.click(screen.getByTestId("moment-dots"));
-    expect((await screen.findByTestId("moment-like")).textContent).toContain("取消");
+    // 1.0.15 微信式原地切换：点赞后浮动条不卸载，「赞」原地变「取消」（不再点 ·· 重开）
+    expect(screen.getByTestId("moment-dots").getAttribute("aria-expanded")).toBe("true");
+    expect(screen.getByTestId("moment-like").textContent).toContain("取消");
     expect(screen.getByTestId("moment-like").getAttribute("aria-pressed")).toBe("true");
 
     // 浮动条点评论 → 底部评论条（placeholder 评论）→ 发送后追加到互动区
@@ -148,9 +158,9 @@ describe("MomentPages 批次A", () => {
     expect(await screen.findByTestId("moment-actions")).toBeTruthy();
     expect(screen.getByTestId("moment-action-copy")).toBeTruthy();
     expect(screen.getByTestId("moment-detail-delete")).toBeTruthy();
-    fireEvent.click(screen.getByTestId("moment-action-reduce"));
-    expect(reducedAuthors()).toEqual(["f1"]);
-    await waitFor(() => expect(screen.getByTestId("moment-detail-toast").textContent).toContain("已减少这类动态"));
+    // 简洁剔除：菜单无「减少这类动态」
+    expect(screen.queryByTestId("moment-action-reduce")).toBeNull();
+    expect(screen.queryByText("减少这类动态")).toBeNull();
   });
 
   it("详情：图片全屏预览计数/翻页/关闭", async () => {
@@ -164,7 +174,28 @@ describe("MomentPages 批次A", () => {
     await waitFor(() => expect(screen.queryByTestId("moment-preview")).toBeNull());
   });
 
-  it("列表：微信式··浮动条点赞/点图预览/长按减少这类后隐藏且可恢复", async () => {
+  it("发布页：「谁可以看」UI 已删，visibility 字段仍透传落库（默认 all）", async () => {
+    socialApiMock.momentSave.mockResolvedValue({ ...moment, id: "m2" });
+    render(<MomentPublishPage />);
+    expect(screen.queryByTestId("moment-visibility")).toBeNull();
+    expect(screen.queryByText("谁可以看")).toBeNull();
+    expect(screen.queryByText("仅自己")).toBeNull();
+    fireEvent.change(screen.getByTestId("moment-content"), { target: { value: "新动态" } });
+    fireEvent.click(screen.getByTestId("moment-publish-btn"));
+    await waitFor(() => expect(socialApiMock.momentSave).toHaveBeenCalled());
+    // momentSave(content, images, thumbs, location, authorFriendId, visibility)
+    expect(socialApiMock.momentSave.mock.calls[0][5]).toBe("all");
+  });
+
+  it("详情：存量 private 动态照常显示，不打「仅自己」标签", async () => {
+    socialApiMock.momentGet.mockResolvedValue({ ...moment, visibility: "private" });
+    render(<MomentDetailPage momentId="m1" />);
+    expect(await screen.findByTestId("moment-detail-card")).toBeTruthy();
+    expect(screen.queryByTestId("moment-private")).toBeNull();
+    expect(screen.queryByText("仅自己")).toBeNull();
+  });
+
+  it("列表：微信式··浮动条点赞/点图预览/长按菜单无减少这类", async () => {
     render(<MomentListPage author="f1" />);
     expect((await screen.findByTestId("moment-list-likes-m1")).textContent).toContain("小暖，阿澈，林晚");
     fireEvent.click(screen.getByTestId("moment-list-dots-m1"));
@@ -179,11 +210,8 @@ describe("MomentPages 批次A", () => {
     fireEvent.click(screen.getByTestId("moment-preview-close"));
 
     fireEvent.click(screen.getByTestId("moment-list-m1-longpress"));
-    fireEvent.click(await screen.findByTestId("moment-list-action-reduce"));
-    await waitFor(() => expect(screen.queryByTestId("moment-list-m1")).toBeNull());
-    expect(reducedAuthors()).toEqual(["f1"]);
-    fireEvent.click(screen.getByTestId("moment-reduced-restore"));
-    expect(await screen.findByTestId("moment-list-m1")).toBeTruthy();
-    expect(reducedAuthors()).toEqual([]);
+    expect(await screen.findByTestId("moment-list-action-copy")).toBeTruthy();
+    expect(screen.queryByTestId("moment-list-action-reduce")).toBeNull();
+    expect(screen.getByTestId("moment-list-m1")).toBeTruthy();
   });
 });

@@ -1,4 +1,5 @@
 import { Sheet } from "../components/Sheet";
+import { SegmentedThumb } from "../components/SegmentedThumb";
 // P08 新建/导入页（G1A/G2A/G3A/G4A/G5B/G6B）：模板创建 / 空白创建 / 导入。
 // 导入 V2 JSON/PNG 与人设文件 md/txt（1.0.15 B 组，本地解析零 Token）
 // 均先预览再确认；解析失败给明确原因、不产生半成品；
@@ -10,7 +11,6 @@ import { PageHeader } from "../components/ShellParts";
 import { FRIEND_TEMPLATES } from "../data/friendTemplates";
 import {
   api,
-  roughTokens,
   type CharaCard,
   type FriendInput,
   type LorebookInput,
@@ -22,7 +22,6 @@ import {
   parsePersonaFile,
   personaFileSizeError,
 } from "../lib/persona-file";
-import { formatTokens } from "../lib/num";
 import { goBack, navigate, replaceRoute, type TabKey } from "../lib/router";
 import { takeFriendPageTab } from "../lib/nav-hint";
 import { emptyFriendDraft } from "./FriendEditPage";
@@ -106,6 +105,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
   const [templatePreview, setTemplatePreview] = useState<(typeof FRIEND_TEMPLATES)[number] | null>(FRIEND_TEMPLATES[0] ?? null);
   const [blank, setBlank] = useState({ name: "", remark: "", signature: "", groupName: "" });
   const [scanMsg, setScanMsg] = useState<string | null>(null);
+  const [cardImportOpen, setCardImportOpen] = useState(false); // 角色卡/扫码收高级区默认折叠
   const [scanning, setScanning] = useState(false);
   const scanStreamRef = useRef<MediaStream | null>(null);
   const scanCancelRef = useRef(false);
@@ -285,7 +285,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
     (w) => w.content.length > 500 || w.keywords.some((k) => k.length > 20),
   ).length;
   const personaSummary = [preview?.card?.description, preview?.card?.personality].filter(Boolean).join(" · ");
-  // 预计注入粗估：人设各段 + 开场白 + 示例对话全量（roughTokens 粗估，不计量不落库）。
+  // 人设字数（只报字数，不做本地 Token 估算；实际以接口 usage 为准）。
   const personaText = preview
     ? [
         preview.draft.persona.text,
@@ -300,10 +300,11 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
     : "";
 
   return (
-    <section className="secondary-page" data-testid="secondary-P08" data-page-id="P08">
+    <section className="secondary-page page-push" data-testid="secondary-P08" data-page-id="P08">
       <PageHeader title="新建朋友" onBack={() => goBack(parentTab)} testId="secondary-header-P08" />
-      <div className="page-scroll" data-testid="secondary-scroll-P08">
+      <div className="page-scroll grouped-bg" data-testid="secondary-scroll-P08">
         <div className="segmented" data-testid="p08-tabs">
+<SegmentedThumb />
           {([["template", "从模板"], ["blank", "空白新建"], ["import", "导入"]] as const).map(([v, label]) => (
             <button key={v} type="button" className={`segmented__item ${seg === v ? "is-active" : ""}`}
               data-testid={v === "blank" ? "p08-blank" : `p08-tab-${v}`} aria-pressed={seg === v}
@@ -315,7 +316,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
           <>
             <div className="template-grid" data-testid="p08-templates">
               {FRIEND_TEMPLATES.map((t) => (
-                <button type="button" key={t.id} className={`template-card ${templatePreview?.id === t.id ? "template-card--on" : ""}`}
+                <button type="button" key={t.id} className={`template-card pressable ${templatePreview?.id === t.id ? "template-card--on" : ""}`}
                   onClick={() => setTemplatePreview(t)}
                   aria-pressed={templatePreview?.id === t.id}
                   aria-label={`预览模板「${t.name}」`} data-testid={`p08-template-${t.id}`}>
@@ -360,6 +361,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
                 onChange={(e) => setBlank({ ...blank, signature: e.target.value })} placeholder="他是怎样的人" /></label>
             <div className="form-field"><span className="form-label">分组</span>
               <div className="segmented" data-testid="p08-blank-group">
+<SegmentedThumb />
                 {["", "朋友", "常聊", "家人", "工作"].map((g) => (
                   <button key={g || "none"} type="button" className={`segmented__item ${blank.groupName === g ? "is-active" : ""}`}
                     aria-pressed={blank.groupName === g} onClick={() => setBlank({ ...blank, groupName: g })}>{g || "未分组"}</button>
@@ -382,15 +384,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
 
         {seg === "import" ? (
           <div className="entry-list">
-            <button type="button" className="provider-row" onClick={() => fileInput.current?.click()} data-testid="p08-import">
-              <Icon name="folder-open" size={20} />
-              <span className="provider-row__text">
-                <span className="provider-row__name">选择角色卡文件（高级 · V2）</span>
-                <span className="provider-row__meta">JSON / PNG 格式，导入前先预览；密钥与聊天记录不在角色卡里</span>
-              </span>
-              <Icon name="chevron-right" size={18} className="entry-row__chevron" />
-            </button>
-            <button type="button" className="provider-row" ref={personaRowRef}
+            <button type="button" className="provider-row pressable" ref={personaRowRef}
               onClick={() => personaFileInput.current?.click()} data-testid="p08-import-persona">
               <Icon name="file" size={20} />
               <span className="provider-row__text">
@@ -399,7 +393,27 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
               </span>
               <Icon name="chevron-right" size={18} className="entry-row__chevron" />
             </button>
-            <button type="button" className="provider-row" data-testid="p08-scan" onClick={() => void startScan()}>
+            <div className="accordion" data-testid="p08-accordion-card">
+              <button
+                type="button"
+                className="fold-header pressable"
+                aria-expanded={cardImportOpen}
+                data-testid="p08-fold-card"
+                onClick={() => setCardImportOpen((v) => !v)}
+              >
+                角色卡 / 扫码导入（高级）<Icon name="chevron-right" size={16} className="fold-header__chevron" />
+              </button>
+              {cardImportOpen ? (
+                <>
+                  <button type="button" className="provider-row pressable" onClick={() => fileInput.current?.click()} data-testid="p08-import">
+                    <Icon name="folder-open" size={20} />
+                    <span className="provider-row__text">
+                      <span className="provider-row__name">选择角色卡文件（高级 · V2）</span>
+                      <span className="provider-row__meta">JSON / PNG 格式，导入前先预览；密钥与聊天记录不在角色卡里</span>
+                    </span>
+                    <Icon name="chevron-right" size={18} className="entry-row__chevron" />
+                  </button>
+            <button type="button" className="provider-row pressable" data-testid="p08-scan" onClick={() => void startScan()}>
               <Icon name="camera" size={20} />
               <span className="provider-row__text">
                 <span className="provider-row__name">扫一扫导入分享包</span>
@@ -423,6 +437,9 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
                   onClick={() => { stopScan(); setScanMsg("已取消扫码。"); }}>取消扫码</button>
               </div>
             ) : null}
+                </>
+              ) : null}
+            </div>
           </div>
         ) : null}
         <input ref={fileInput} type="file" accept=".json,.png,application/json,image/png"
@@ -517,7 +534,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
                 <div data-testid="p08-preview-examples">
                   示例对话：
                   {preview.card?.mesExample ? (
-                    <details data-testid="p08-preview-examples-body">
+                    <details className="accordion" data-testid="p08-preview-examples-body">
                       <summary>有（点击查看）</summary>
                       <pre className="preview-examples-text">{preview.card.mesExample}</pre>
                     </details>
@@ -527,15 +544,14 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
                 </div>
               </>
             )}
-            <div className="memory-kv"><span>预计注入</span><b>约 {formatTokens(roughTokens(personaText))} Token / 轮</b></div>
             <p data-testid="p08-preview-tokens">
-              粗略估算约 {formatTokens(roughTokens(personaText))} Token（粗略估算，不计量不落库）
-              {roughTokens(personaText) > 600 ? <span className="form-error"> 偏长，导入后建议拆到世界书</span> : null}
+              人设共 {personaText.length} 字（实际 Token 以接口 usage 为准，不做本地估算）
+              {personaText.length > 900 ? <span className="form-error"> 偏长，导入后建议拆到世界书</span> : null}
             </p>
             <div data-testid="p08-preview-worldbook">
               世界书：{preview.lorebook.length} 条
               {preview.lorebook.length > 0 ? (
-                <details data-testid="p08-preview-worldbook-body">
+                <details className="accordion" data-testid="p08-preview-worldbook-body">
                   <summary>查看条目</summary>
                   <ul className="preview-list">
                     {preview.lorebook.map((w, i) => (
@@ -569,7 +585,7 @@ export function NewFriendPage({ parentTab }: NewFriendPageProps) {
               <button type="button" className="ghost-button" onClick={() => setPreview(null)} disabled={busy} data-testid="p08-preview-cancel">
                 取消
               </button>
-              <button type="button" className="primary-button" onClick={() => void confirmImport("fresh")}
+              <button type="button" className={`primary-button${busy ? " btn-loading" : ""}`} onClick={() => void confirmImport("fresh")}
                 disabled={busy || !preview.draft.name.trim()} data-testid="p08-preview-confirm">
                 {busy ? "导入中…" : "确认导入"}
               </button>

@@ -1,7 +1,8 @@
+import { HoldConfirmButton } from "../components/HoldConfirm";
 import { Sheet } from "../components/Sheet";
 import { useToast } from "../hooks/useToast";
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { ReactElement, RefObject } from "react";
+import type { ReactElement, ReactNode, RefObject } from "react";
 import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
 import { api, socialApi, type FriendListItem, type MomentRow } from "../lib/api";
@@ -10,16 +11,8 @@ import { compressImage } from "../lib/image";
 import { forceLeave, goBack, navigate, setLeaveGuard, useNav, type LeaveIntent } from "../lib/router";
 import { Avatar, LongPressable } from "../components/Avatar";
 import { MomentPreview } from "../components/MomentPreview";
-import { clearReducedAuthors, momentAuthorKey, reduceAuthor, reducedAuthors } from "../lib/moment-reduced";
 
 export { MomentPreview } from "../components/MomentPreview";
-export {
-  REDUCED_AUTHORS_KEY,
-  clearReducedAuthors,
-  momentAuthorKey,
-  reduceAuthor,
-  reducedAuthors,
-} from "../lib/moment-reduced";
 import { hideBrokenImg } from "../lib/img-fallback";
 import { displayName } from "../lib/display";
 import { PluginSlot } from "../components/PluginSlot";
@@ -50,7 +43,7 @@ interface Draft {
   images: DraftImage[];
   location: string;
   authorFriendId: string | null;
-  /** M9⑦：可见范围 "all" | "private"（仅自己可见） */
+  /** 可见范围字段保留透传（旧草稿/存量数据兼容）；「谁可以看」UI 已删，不再可改 */
   visibility: string;
 }
 
@@ -85,6 +78,8 @@ function loadDraft(): Draft {
 export function MomentPublishPage(): ReactElement {
   const [friends, setFriends] = useState<FriendListItem[]>([]);
   const [draft, setDraft] = useState<Draft>(loadDraft);
+  // 简洁：身份 chip 收折叠「代朋友发」，预选朋友时默认展开
+  const [identityOpen, setIdentityOpen] = useState(() => loadDraft().authorFriendId != null);
   const [publishing, setPublishing] = useState(false);
   const publishLock = useRef(false);
   const [toast, setToast] = useToast();
@@ -203,7 +198,7 @@ export function MomentPublishPage(): ReactElement {
         right={
           <button
             type="button"
-            className="send-button"
+            className="send-button pressable"
             disabled={publishing || picking}
             onClick={() => void publish()}
             data-testid="moment-publish-btn"
@@ -212,13 +207,19 @@ export function MomentPublishPage(): ReactElement {
           </button>
         }
       />
-      <div className="page-scroll">
-        {/* 身份切换（定版：以谁的身份发布，备注优先显示） */}
+      <div className="page-scroll grouped-bg">
+        {/* 身份切换收折叠（简洁）：默认以我自己发布，代朋友发点开选 */}
+        <button type="button" className="fold-header pressable" data-testid="moment-identity-toggle"
+          aria-expanded={identityOpen} onClick={() => setIdentityOpen((v) => !v)}>
+          代朋友发{draft.authorFriendId ? `（${displayName(friends.find((f) => f.id === draft.authorFriendId) ?? { name: "朋友" })}）` : ""}
+          <Icon name="chevron-right" size={16} className="fold-header__chevron" />
+        </button>
+        {identityOpen ? (<>
         <p className="moment-field-label">以谁的身份发布</p>
         <div className="identity-switch" role="group" aria-label="以谁的身份发布" data-testid="moment-identity">
           <button
             type="button"
-            className={`identity-chip ${draft.authorFriendId ? "" : "identity-chip--active"}`}
+            className={`identity-chip pressable ${draft.authorFriendId ? "" : "identity-chip--active"}`}
             aria-pressed={!draft.authorFriendId}
             onClick={() => setDraft((d) => ({ ...d, authorFriendId: null }))}
           >
@@ -228,7 +229,7 @@ export function MomentPublishPage(): ReactElement {
             <button
               type="button"
               key={f.id}
-              className={`identity-chip ${draft.authorFriendId === f.id ? "identity-chip--active" : ""}`}
+              className={`identity-chip pressable ${draft.authorFriendId === f.id ? "identity-chip--active" : ""}`}
               aria-pressed={draft.authorFriendId === f.id}
               data-testid={`moment-identity-${f.id}`}
               onClick={() => setDraft((d) => ({ ...d, authorFriendId: f.id }))}
@@ -238,6 +239,7 @@ export function MomentPublishPage(): ReactElement {
           ))}
         </div>
         <p className="moment-field-hint">以朋友身份发布时，内容由你代写，不消耗 Token。</p>
+        </>) : null}
 
         <p className="moment-field-label">内容</p>
         <textarea
@@ -257,7 +259,7 @@ export function MomentPublishPage(): ReactElement {
               <img src={img.thumb} alt="" className="moment-grid__img" onError={hideBrokenImg} />
               <button
                 type="button"
-                className="moment-grid__remove"
+                className="moment-grid__remove pressable"
                 aria-label={`移除第 ${i + 1} 张图片`}
                 onClick={() =>
                   setDraft((d) => ({ ...d, images: d.images.filter((_, j) => j !== i) }))
@@ -265,46 +267,12 @@ export function MomentPublishPage(): ReactElement {
               >
                 <Icon name="x" size={14} />
               </button>
-              {i > 0 ? (
-                <button
-                  type="button"
-                  className="moment-grid__move moment-grid__move--left"
-                  aria-label={`第 ${i + 1} 张图片左移`}
-                  data-testid={`moment-move-left-${i}`}
-                  onClick={() =>
-                    setDraft((d) => {
-                      const images = [...d.images];
-                      [images[i - 1], images[i]] = [images[i], images[i - 1]];
-                      return { ...d, images };
-                    })
-                  }
-                >
-                  <Icon name="chevron-left" size={13} />
-                </button>
-              ) : null}
-              {i < draft.images.length - 1 ? (
-                <button
-                  type="button"
-                  className="moment-grid__move moment-grid__move--right"
-                  aria-label={`第 ${i + 1} 张图片右移`}
-                  data-testid={`moment-move-right-${i}`}
-                  onClick={() =>
-                    setDraft((d) => {
-                      const images = [...d.images];
-                      [images[i + 1], images[i]] = [images[i], images[i + 1]];
-                      return { ...d, images };
-                    })
-                  }
-                >
-                  <Icon name="chevron-right" size={13} />
-                </button>
-              ) : null}
             </div>
           ))}
           {draft.images.length < 9 ? (
             <button
               type="button"
-              className="moment-grid__add"
+              className="moment-grid__add pressable"
               aria-label="添加图片"
               data-testid="moment-add-image"
               disabled={picking}
@@ -326,42 +294,9 @@ export function MomentPublishPage(): ReactElement {
           }}
         />
 
-        <label className="moment-location">
-          <span className="moment-location__label">所在位置</span>
-          <input
-            type="text"
-            aria-label="所在位置"
-            maxLength={50}
-            placeholder="不显示"
-            value={draft.location}
-            onChange={(e) => setDraft((d) => ({ ...d, location: e.target.value }))}
-            data-testid="moment-location"
-          />
-        </label>
-        {/* M9⑦：谁可以看（全部朋友 / 仅自己）真生效，随 moment_save 的 visibility 入库 */}
-        <div className="moment-visibility" role="group" aria-label="谁可以看" data-testid="moment-visibility">
-          <p className="moment-visibility__title">谁可以看</p>
-          <div className="segmented moment-visibility__seg">
-            <button type="button" data-testid="moment-visibility-all" aria-pressed={draft.visibility !== "private"}
-              className={`segmented__item ${draft.visibility !== "private" ? "segmented__item--active" : ""}`}
-              onClick={() => setDraft((d) => ({ ...d, visibility: "all" }))}>全部朋友</button>
-            <button type="button" data-testid="moment-visibility-private" aria-pressed={draft.visibility === "private"}
-              className={`segmented__item ${draft.visibility === "private" ? "segmented__item--active" : ""}`}
-              onClick={() => setDraft((d) => ({ ...d, visibility: "private" }))}>仅自己</button>
-          </div>
-        </div>
         {/* 插件宿主：动态发布区槽 */}
         <PluginSlot id="moments.compose" />
 
-        <button
-          type="button"
-          className="primary-button"
-          disabled={publishing || picking}
-          onClick={() => void publish()}
-          data-testid="moment-publish-bottom"
-        >
-          {publishing ? "发表中…" : "发表"}
-        </button>
       </div>
 
       {toast ? (
@@ -374,12 +309,12 @@ export function MomentPublishPage(): ReactElement {
         // 审计⑪：返回三选一（保存草稿退出 / 不保存退出 / 继续编辑），非两选
         <Sheet onClose={() => setConfirmLeave(false)} title={<>离开发布页？</>}>
             <div className="form-actions">
-              <button type="button" className="ghost-button" onClick={() => setConfirmLeave(false)}>
+              <button type="button" className="ghost-button pressable" onClick={() => setConfirmLeave(false)}>
                 继续编辑
               </button>
               <button
                 type="button"
-                className="danger-button"
+                className="danger-button pressable"
                 data-testid="moment-leave-discard"
                 onClick={() => {
                   try {
@@ -396,7 +331,7 @@ export function MomentPublishPage(): ReactElement {
               </button>
               <button
                 type="button"
-                className="primary-button"
+                className="primary-button pressable"
                 data-testid="moment-leave-confirm"
                 onClick={() => {
                   // 草稿本就自动保存，这里直接离开
@@ -419,15 +354,20 @@ export function MomentPublishPage(): ReactElement {
 // ---------------------------------------------------------------------------
 
 // ---------------------------------------------------------------------------
-// 动态微信式互动（1.0.14 B 组，与 TabPages MomentsTab 同构复刻；二级页不
-// import TabPages 以免破坏懒加载 chunk 边界）。后端 moment_social 回 likers
-// 真名名单、comment 带 reply_to 回复对象（1.0.14 补齐，迁移 0007）。
+// 动态共享组件（1.0.16 简洁收口）：信息流（TabPages）/ 详情 / 个人列表三处
+// 共用同一份卡片、互动区、浮动条、评论条、操作抽屉与表情网格，不再各复制
+// 一份。定义在本文件并 export，TabPages import 引用；二级页仍走懒加载
+// chunk，共享部分由打包器抽公共 chunk，发布/详情/列表页本体不进 Tab 包。
+// 微信式浮动条形态不变（1.0.15）：点「··」左侧滑出深色条「♡赞|💬评论」，
+// 点赞原地切换「赞/取消」，浮动条不卸载（卸载重挂跑入场动画 = 双影）。
+// 「谁可以看」UI 已删（本地无观众，半假开关）：visibility 字段保留透传，
+// 存量 private 动态照常显示，不再打「仅自己」标签。
 // ---------------------------------------------------------------------------
 
-const MOMENT_EMOJIS = ["😀","😂","😊","😍","😘","😎","😢","😭","😡","👍","👏","🙏","💪","❤️","🎉","🌹","☀️","🌙","🍻","☕","🐱","🐶","🌸","🍀"] as const;
+export const MOMENT_EMOJIS = ["😀","😂","😊","😍","😘","😎","😢","😭","😡","👍","👏","🙏","💪","❤️","🎉","🌹","☀️","🌙","🍻","☕","🐱","🐶","🌸","🍀"] as const;
 
-function momentLikerText(social: MomentSocialView | null | undefined, meName: string): string | null {
-  // 1.0.14：后端 likers 真名名单（备注优先）；旧后端无名单时回退计数文案。
+export function momentLikerText(social: MomentSocialView | null | undefined, meName: string): string | null {
+  // 后端 likers 真名名单（备注优先）；旧后端无名单时回退计数文案。
   const likers = social?.likers ?? [];
   if (likers.length > 0) {
     return likers.map((l) => (l.kind === "me" ? meName : l.name)).join("，");
@@ -439,11 +379,12 @@ function momentLikerText(social: MomentSocialView | null | undefined, meName: st
 }
 
 /** 点哪条评论回复哪条：回复对象标识+显示名，随评论落库（reply_to）。 */
-function replyTargetOf(c: MomentCommentView, name: string): MomentReplyTo {
+export function replyTargetOf(c: MomentCommentView, name: string): MomentReplyTo {
   return { kind: c.authorKind, friendId: c.authorFriendId, name };
 }
 
-function MomentInteract({
+/** 互动区：点赞名单行 + 评论行（点评论回复；onDelete 给定时自己的评论可删）。 */
+export function MomentInteract({
   momentId, social, comments, meName, authorNameOf, onReply, onDelete, testIdPrefix,
 }: {
   momentId: string;
@@ -471,21 +412,21 @@ function MomentInteract({
         const name = authorNameOf(c);
         return (
           <div key={c.id} className="moment-interact__commentrow">
-            <button type="button" className="moment-interact__comment"
+            <button type="button" className="moment-interact__comment pressable"
               data-testid={`${testIdPrefix}-comment-${c.id}`}
               aria-label={`回复 ${name} 的评论`}
               onClick={() => onReply(c)}>
               <span className="moment-interact__cname">{name}</span>
-            {c.replyToName ? (
+              {c.replyToName ? (
                 <>
                   <span className="moment-interact__ctext"> 回复 </span>
                   <span className="moment-interact__cname">{c.replyToName}</span>
                 </>
-            ) : null}
+              ) : null}
               <span className="moment-interact__ctext">: {c.content}</span>
             </button>
             {onDelete && c.authorKind === "me" ? (
-              <button type="button" className="moment-interact__del"
+              <button type="button" className="moment-interact__del pressable"
                 data-testid="moment-comment-del" aria-label="删除这条评论"
                 onClick={() => onDelete(c)}>
                 删除
@@ -498,13 +439,16 @@ function MomentInteract({
   );
 }
 
-function MomentActionDots({
-  open, liked, likeBusy, dotsTestId, likeTestId, commentTestId, onToggle, onToggleLike, onComment,
+/** 微信式「··」+ 深色浮动条（赞/评论）：开合与点赞原地切换，形态不变。 */
+export function MomentActionDots({
+  open, liked, likeBusy, dotsTestId, barTestId, likeTestId, commentTestId,
+  onToggle, onToggleLike, onComment,
 }: {
   open: boolean;
   liked: boolean;
   likeBusy: boolean;
   dotsTestId: string;
+  barTestId: string;
   likeTestId: string;
   commentTestId: string;
   onToggle: () => void;
@@ -514,21 +458,21 @@ function MomentActionDots({
   return (
     <span className="moment-card__actions">
       {open ? (
-        <span className="moment-actionbar" data-testid={`${dotsTestId}-bar`}
+        <span className="moment-actionbar" data-testid={barTestId}
           onClick={(e) => e.stopPropagation()} onPointerDown={(e) => e.stopPropagation()}>
-          <button type="button" className="moment-actionbar__btn moment-actionbar__btn--like"
+          <button type="button" className="moment-actionbar__btn moment-actionbar__btn--like pressable"
             data-testid={likeTestId} aria-pressed={liked} disabled={likeBusy}
             onClick={onToggleLike}>
             <span aria-hidden="true">♡</span>{liked ? "取消" : "赞"}
           </button>
           <span className="moment-actionbar__sep" aria-hidden="true" />
-          <button type="button" className="moment-actionbar__btn"
+          <button type="button" className="moment-actionbar__btn pressable"
             data-testid={commentTestId} onClick={onComment}>
             <span aria-hidden="true">💬</span>评论
           </button>
         </span>
       ) : null}
-      <button type="button" className="moment-card__dots"
+      <button type="button" className="moment-card__dots pressable"
         aria-label="点赞或评论" aria-expanded={open} data-testid={dotsTestId}
         onPointerDown={(e) => e.stopPropagation()}
         onClick={(e) => { e.stopPropagation(); onToggle(); }}>
@@ -538,7 +482,8 @@ function MomentActionDots({
   );
 }
 
-function MomentCommentBar({
+/** 底部评论条（输入 + 表情网格一份 + 发送/关闭），三处共用。 */
+export function MomentCommentBar({
   replyName, text, busy, emojiOpen, inputRef, inputTestId,
   onText, onEmojiOpen, onSend, onClose, onFocus,
 }: {
@@ -559,7 +504,7 @@ function MomentCommentBar({
       {emojiOpen ? (
         <div className="moment-commentbar__emojis" data-testid="moment-commentbar-emojis">
           {MOMENT_EMOJIS.map((e) => (
-            <button key={e} type="button" className="moment-commentbar__emoji"
+            <button key={e} type="button" className="moment-commentbar__emoji pressable"
               aria-label={`插入表情 ${e}`}
               onClick={() => { onText((text + e).slice(0, 200)); inputRef.current?.focus(); }}>
               {e}
@@ -581,24 +526,179 @@ function MomentCommentBar({
           onFocus={onFocus}
           onKeyDown={(e) => { if (e.key === "Enter") onSend(); }}
         />
-        <button type="button" className="moment-commentbar__icon"
+        <button type="button" className="moment-commentbar__icon pressable"
           aria-label="表情" aria-expanded={emojiOpen} data-testid="moment-comment-emoji"
           onClick={() => onEmojiOpen(!emojiOpen)}>
           <span aria-hidden="true">😊</span>
         </button>
-        <button type="button" className="moment-commentbar__send"
+        <button type="button" className="moment-commentbar__send pressable"
           data-testid="moment-comment-send"
           disabled={!text.trim() || busy}
           onClick={onSend}>
           {busy ? "发送中" : "发送"}
         </button>
-        <button type="button" className="moment-commentbar__close"
+        <button type="button" className="moment-commentbar__close pressable"
           aria-label="关闭评论输入" data-testid="moment-comment-close"
           onClick={onClose}>
           ✕
         </button>
       </div>
     </div>
+  );
+}
+
+/**
+ * 动态卡一份（三处共用）：左头像、昵称、正文、九宫格、时间/位置、··浮动条、互动区。
+ * variant="detail" 时为静态 article（无点卡/长按）；其余为 LongPressable
+ * （点卡进详情、长按出操作抽屉）。时间文案与图片源（缩略/原图）由调用方给。
+ */
+export function MomentCard({
+  m, authorName, meName, social, comments, images, timeText, variant,
+  cardTestId, imgTestId, dotsTestId, barTestId, likeTestId, commentBtnTestId,
+  interactPrefix, actionOpen, likeBusy, authorNameOf, children,
+  onCardClick, onLongPress, onPreview, onToggleAction, onToggleLike, onComment, onReply, onDeleteComment,
+}: {
+  m: MomentRow;
+  authorName: string;
+  meName: string;
+  social: MomentSocialView | null | undefined;
+  comments: MomentCommentView[];
+  images: string[];
+  timeText: string;
+  variant?: "detail";
+  cardTestId: string;
+  imgTestId: (index: number) => string;
+  dotsTestId: string;
+  barTestId: string;
+  likeTestId: string;
+  commentBtnTestId: string;
+  interactPrefix: string;
+  actionOpen: boolean;
+  likeBusy: boolean;
+  authorNameOf: (c: MomentCommentView) => string;
+  children?: ReactNode;
+  onCardClick?: () => void;
+  onLongPress?: () => void;
+  onPreview: (index: number) => void;
+  onToggleAction: () => void;
+  onToggleLike: () => void;
+  onComment: () => void;
+  onReply: (c: MomentCommentView) => void;
+  onDeleteComment?: (c: MomentCommentView) => void;
+}) {
+  const body = (
+    <>
+      <Avatar src={m.authorAvatar} name={m.authorName} size={40} />
+      <div className="moment-card__body">
+        <p className="moment-card__name">{authorName}</p>
+        {m.content ? <p className="moment-card__text">{m.content}</p> : null}
+        {images.length > 0 ? (
+          <div className={`moment-grid moment-grid--${Math.min(images.length, 9)}`}>
+            {images.slice(0, 9).map((img, i) => (
+              <button
+                key={`img-${i}-${img.slice(0, 32)}`}
+                type="button"
+                className="moment-grid__imgbtn pressable"
+                aria-label={`查看第 ${i + 1} 张图片`}
+                data-testid={imgTestId(i)}
+                onPointerDown={(e) => e.stopPropagation()}
+                onClick={(e) => { e.stopPropagation(); onPreview(i); }}
+              >
+                <img src={img} alt="" className="moment-grid__img" onError={hideBrokenImg} />
+              </button>
+            ))}
+          </div>
+        ) : null}
+        <div className="moment-card__foot">
+          <span className="moment-card__time">{timeText}</span>
+          {m.location ? <span className="moment-card__location">{m.location}</span> : null}
+          <MomentActionDots
+            open={actionOpen}
+            liked={!!social?.likedByMe}
+            likeBusy={likeBusy}
+            dotsTestId={dotsTestId}
+            barTestId={barTestId}
+            likeTestId={likeTestId}
+            commentTestId={commentBtnTestId}
+            onToggle={onToggleAction}
+            onToggleLike={onToggleLike}
+            onComment={onComment}
+          />
+        </div>
+        <MomentInteract
+          momentId={m.id}
+          social={social}
+          comments={comments}
+          meName={meName}
+          authorNameOf={authorNameOf}
+          onReply={onReply}
+          onDelete={onDeleteComment}
+          testIdPrefix={interactPrefix}
+        />
+        {children}
+      </div>
+    </>
+  );
+  if (variant === "detail") {
+    return (
+      <article className="moment-card moment-card--detail" data-testid={cardTestId}>
+        {body}
+      </article>
+    );
+  }
+  return (
+    <LongPressable
+      className="moment-card pressable"
+      testId={cardTestId}
+      nested
+      onClick={() => onCardClick?.()}
+      onLongPress={() => onLongPress?.()}
+    >
+      {body}
+    </LongPressable>
+  );
+}
+
+/** 动态操作抽屉一份（复制文字 / 删除；减少这类动态 1.0.16 简洁已剔除），testId 由调用方给。 */
+export function MomentMenuSheet({
+  sheetTestId, copyTestId, deleteTestId, onClose, onCopy, onDelete,
+}: {
+  sheetTestId: string;
+  copyTestId: string;
+  deleteTestId: string;
+  onClose: () => void;
+  onCopy: () => void;
+  onDelete: () => void;
+}) {
+  return (
+    <Sheet onClose={onClose} testId={sheetTestId} title={<>动态操作</>}>
+      <div className="leave-actions">
+        <button type="button" className="ghost-button pressable" data-testid={copyTestId} onClick={onCopy}>
+          <Icon name="copy" size={18} /> 复制文字
+        </button>
+        <button type="button" className="danger-button pressable" data-testid={deleteTestId} onClick={onDelete}>
+          <Icon name="trash" size={18} /> 删除这条动态
+        </button>
+      </div>
+    </Sheet>
+  );
+}
+
+/* hold-confirm 长按门控见 components/HoldConfirm.tsx（1.0.16 补齐） */
+
+/** 复制动态文字（菜单共用逻辑）：无文字/不支持/失败各给 toast 文案。 */
+export function copyMomentText(content: string, setToast: (msg: string) => void): void {
+  if (!content) {
+    setToast("这条动态没有文字可复制");
+    return;
+  }
+  if (!navigator.clipboard) {
+    setToast("这台设备不支持复制");
+    return;
+  }
+  void navigator.clipboard.writeText(content).then(
+    () => setToast("已复制动态文字"),
+    () => setToast("复制没成功，再试一次"),
   );
 }
 
@@ -677,7 +777,7 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
           moment ? (
             <button
               type="button"
-              className="icon-button"
+              className="icon-button pressable"
               aria-label="动态操作"
               data-testid="moment-detail-more"
               onClick={() => setActionsOpen(true)}
@@ -687,79 +787,53 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
           ) : null
         }
       />
-      <div className="page-scroll">
+      <div className="page-scroll grouped-bg">
         {moment ? (
-          <article className="moment-card moment-card--detail" data-testid="moment-detail-card">
-            <Avatar src={moment.authorAvatar} name={moment.authorName} size={40} />
-            <div className="moment-card__body">
-              <p className="moment-card__name">{authorDisplay(moment, authorMap)}</p>
-              {moment.content ? <p className="moment-card__text">{moment.content}</p> : null}
-              {moment.images.length > 0 ? (
-                <div className={`moment-grid moment-grid--${Math.min(moment.images.length, 9)}`}>
-                  {moment.images.map((img, i) => (
-                    <button
-                      key={`img-${i}-${img.slice(0, 32)}`}
-                      type="button"
-                      className="moment-grid__imgbtn"
-                      aria-label={`查看第 ${i + 1} 张图片`}
-                      data-testid={`moment-img-${i}`}
-                      onClick={() => setPreview(i)}
-                    >
-                      <img src={img} alt="" className="moment-grid__img" onError={hideBrokenImg} />
-                    </button>
-                  ))}
-                </div>
-              ) : null}
-              <div className="moment-card__foot">
-                <span className="moment-card__time">
-                  {new Date(moment.createdAt).toLocaleString("zh-CN")}
-                </span>
-                {moment.location ? <span className="moment-card__location">{moment.location}</span> : null}
-                {moment.visibility === "private" ? (
-                  <span className="moment-card__private" data-testid="moment-private">仅自己</span>
-                ) : null}
-                <MomentActionDots
-                  open={actionOpen}
-                  liked={!!social?.likedByMe}
-                  likeBusy={likeBusy}
-                  dotsTestId="moment-dots"
-                  likeTestId="moment-like"
-                  commentTestId="moment-comment-btn"
-                  onToggle={() => setActionOpen((v) => !v)}
-                  onToggleLike={() => {
-                    if (likeBusy) return;
-                    setLikeBusy(true);
-                    // 浮动条不卸载：赞/取消原地变字（旧 setActionOpen(false) 卸载重挂跑动画=双影，已删）
-                    void m9Api.momentLikeToggle(moment.id).then(() => reloadSocial()).catch(() => setToast("点赞没成功，再试一次")).finally(() => setLikeBusy(false));
-                  }}
-                  onComment={() => openComment()}
-                />
-              </div>
-              <MomentInteract
-                momentId={moment.id}
-                social={social}
-                comments={comments}
-                meName={meName}
-                authorNameOf={commentAuthorName}
-                onReply={(c) => openComment(replyTargetOf(c, commentAuthorName(c)))}
-                onDelete={(c) => { void m9Api.momentCommentDelete(c.id).then(() => reloadSocial()).catch(() => setToast("删除评论没成功，再试一次")); }}
-                testIdPrefix="moment"
-              />
-              {comments.length === 0 && (social?.likeCount ?? 0) === 0 ? (
-                <p className="hint-line" data-testid="moment-comments-empty">还没有点赞和评论，点右下角 ·· 来互动。</p>
-              ) : null}
-            </div>
-          </article>
+          <MomentCard
+            m={moment}
+            authorName={authorDisplay(moment, authorMap)}
+            meName={meName}
+            social={social}
+            comments={comments}
+            images={moment.images}
+            timeText={new Date(moment.createdAt).toLocaleString("zh-CN")}
+            variant="detail"
+            cardTestId="moment-detail-card"
+            imgTestId={(i) => `moment-img-${i}`}
+            dotsTestId="moment-dots"
+            barTestId="moment-dots-bar"
+            likeTestId="moment-like"
+            commentBtnTestId="moment-comment-btn"
+            interactPrefix="moment"
+            actionOpen={actionOpen}
+            likeBusy={likeBusy}
+            authorNameOf={commentAuthorName}
+            onPreview={(i) => setPreview(i)}
+            onToggleAction={() => setActionOpen((v) => !v)}
+            onToggleLike={() => {
+              if (likeBusy) return;
+              setLikeBusy(true);
+              // 浮动条不卸载：赞/取消原地变字（旧 setActionOpen(false) 卸载重挂跑动画=双影，已删）
+              void m9Api.momentLikeToggle(moment.id).then(() => reloadSocial()).catch(() => setToast("点赞没成功，再试一次")).finally(() => setLikeBusy(false));
+            }}
+            onComment={() => openComment()}
+            onReply={(c) => openComment(replyTargetOf(c, commentAuthorName(c)))}
+            onDeleteComment={(c) => { void m9Api.momentCommentDelete(c.id).then(() => reloadSocial()).catch(() => setToast("删除评论没成功，再试一次")); }}
+          >
+            {comments.length === 0 && (social?.likeCount ?? 0) === 0 ? (
+              <p className="hint-line" data-testid="moment-comments-empty">还没有点赞和评论，点右下角 ·· 来互动。</p>
+            ) : null}
+          </MomentCard>
         ) : loadState === "missing" ? (
           <div className="state-card" data-testid="moment-detail-missing">
             <p className="state-card__title">这条动态不存在了</p>
             <p className="state-card__hint">可能已被删除，回到动态列表看看其他的</p>
-            <button type="button" className="primary-button" onClick={() => goBack("moments")}>
+            <button type="button" className="primary-button pressable" onClick={() => goBack("moments")}>
               回到动态
             </button>
           </div>
         ) : (
-          <div className="state-card" role="status">加载中…</div>
+          <div className="state-card skeleton" role="status">加载中…</div>
         )}
       </div>
 
@@ -808,64 +882,29 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
         </div>
       ) : null}
       {actionsOpen && moment ? (
-        <Sheet onClose={() => setActionsOpen(false)} testId="moment-actions" title={<>动态操作</>}>
-          <div className="leave-actions">
-            <button
-              type="button"
-              className="ghost-button"
-              data-testid="moment-action-copy"
-              onClick={() => {
-                setActionsOpen(false);
-                if (!moment.content) { setToast("这条动态没有文字可复制"); return; }
-                if (!navigator.clipboard) { setToast("这台设备不支持复制"); return; }
-                void navigator.clipboard.writeText(moment.content).then(
-                  () => setToast("已复制动态文字"),
-                  () => setToast("复制没成功，再试一次"),
-                );
-              }}
-            >
-              <Icon name="copy" size={18} /> 复制文字
-            </button>
-            <button
-              type="button"
-              className="ghost-button"
-              data-testid="moment-action-reduce"
-              onClick={() => {
-                reduceAuthor(momentAuthorKey(moment));
-                setActionsOpen(false);
-                setToast("已减少这类动态");
-                setTimeout(() => goBack("moments"), 350);
-              }}
-            >
-              <Icon name="eye-off" size={18} /> 减少这类动态
-            </button>
-            <button
-              type="button"
-              className="danger-button"
-              data-testid="moment-detail-delete"
-              onClick={() => {
-                setActionsOpen(false);
-                setConfirmDelete(true);
-              }}
-            >
-              <Icon name="trash" size={18} /> 删除这条动态
-            </button>
-          </div>
-        </Sheet>
+        <MomentMenuSheet
+          sheetTestId="moment-actions"
+          copyTestId="moment-action-copy"
+          deleteTestId="moment-detail-delete"
+          onClose={() => setActionsOpen(false)}
+          onCopy={() => {
+            setActionsOpen(false);
+            copyMomentText(moment.content, setToast);
+          }}
+          onDelete={() => {
+            setActionsOpen(false);
+            setConfirmDelete(true);
+          }}
+        />
       ) : null}
       {confirmDelete && moment ? (
         <Sheet onClose={() => setConfirmDelete(false)} closeOnMask={false} closeDisabled={deleteBusy} title={<>删除这条动态？</>}>
             <p className="form-error">删除后不可恢复。</p>
             <div className="form-actions">
-              <button type="button" className="ghost-button" disabled={deleteBusy} onClick={() => setConfirmDelete(false)}>
+              <button type="button" className="ghost-button pressable" disabled={deleteBusy} onClick={() => setConfirmDelete(false)}>
                 取消
               </button>
-              <button
-                type="button"
-                className="danger-button"
-                disabled={deleteBusy}
-                data-testid="moment-delete-confirm"
-                onClick={() => {
+              <HoldConfirmButton className="danger-button pressable hold-confirm" disabled={deleteBusy} testId="moment-delete-confirm" onConfirm={() => {
                   if (deleteBusy) return;
                   setDeleteBusy(true);
                   void socialApi
@@ -875,10 +914,9 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
                       setDeleteBusy(false);
                       setToast("删除没成功，再试一次");
                     });
-                }}
-              >
+                }}>
                 {deleteBusy ? "删除中…" : "确认删除"}
-              </button>
+              </HoldConfirmButton>
             </div>
         </Sheet>
       ) : null}
@@ -907,7 +945,6 @@ export function MomentListPage({ author }: { parentTab?: string; author: string 
   const [confirmDelete, setConfirmDelete] = useState<MomentRow | null>(null);
   const [preview, setPreview] = useState<{ images: string[]; index: number } | null>(null);
   const [listDeleteBusy, setListDeleteBusy] = useState(false);
-  const [reduced, setReduced] = useState<string[]>(() => reducedAuthors());
   const [toast, setToast] = useToast();
   const authorMap = useAuthorMap();
 
@@ -940,8 +977,7 @@ export function MomentListPage({ author }: { parentTab?: string; author: string 
     reload();
   }, [reload, route]);
 
-  // 减少这类动态：该作者动态在此列表隐藏（可恢复）；单作者页被减少时同样隐藏并给恢复入口
-  const visibleRows = rows.filter((m) => !reduced.includes(momentAuthorKey(m)));
+  const visibleRows = rows;
 
   useEffect(() => {
     void socialApi.meProfileGet?.().then((me) => { if (me?.name) setMeName(me.name); }).catch(() => undefined);
@@ -1019,118 +1055,61 @@ export function MomentListPage({ author }: { parentTab?: string; author: string 
         onBack={() => goBack("me")}
         testId="moment-list-header"
       />
-      <div className="page-scroll">
-        {reduced.length > 0 ? (
-          <div className="state-card" data-testid="moment-reduced-bar">
-            <p className="state-card__hint">已减少 {reduced.length} 位作者的动态</p>
-            <button
-              type="button"
-              className="ghost-button"
-              data-testid="moment-reduced-restore"
-              onClick={() => {
-                clearReducedAuthors();
-                setReduced([]);
-                setToast("已恢复显示");
-              }}
-            >
-              恢复显示
-            </button>
-          </div>
-        ) : null}
+      <div className="page-scroll grouped-bg">
         {loaded && visibleRows.length === 0 ? (
           <div className="state-card" data-testid="moment-list-empty">
             <Icon name="image" size={28} />
-            <p className="state-card__title">{rows.length > 0 ? "这类动态已减少" : "还没有动态"}</p>
-            {rows.length > 0 ? (
-              <p className="state-card__hint">点上方「恢复显示」可以看回来</p>
-            ) : author && author !== "me" ? (
+            <p className="state-card__title">还没有动态</p>
+            {author && author !== "me" ? (
               <>
                 <p className="state-card__hint">替他发一条，或先去聊聊天</p>
-                <button type="button" className="primary-button" onClick={() => navigate("/moment-publish")}>
+                <button type="button" className="primary-button pressable" onClick={() => navigate("/moment-publish")}>
                   发布动态
                 </button>
-                <button type="button" className="ghost-button" onClick={() => navigate(`/chat/${author}`)}>
+                <button type="button" className="ghost-button pressable" onClick={() => navigate(`/chat/${author}`)}>
                   发消息
                 </button>
               </>
             ) : (
               <>
                 <p className="state-card__hint">记录一段日常，只保存在本机</p>
-                <button type="button" className="primary-button" onClick={() => navigate("/moment-publish")}>
+                <button type="button" className="primary-button pressable" onClick={() => navigate("/moment-publish")}>
                   发布动态
                 </button>
               </>
             )}
           </div>
         ) : (
-          <div className="moment-list">
-            {visibleRows.map((m) => {
-              const social = socials.get(m.id);
-              const images = m.thumbs.length ? m.thumbs : m.images;
-              return (
-                <LongPressable
-                  key={m.id}
-                  className="moment-card"
-                  testId={`moment-list-${m.id}`}
-                  nested
-                  onClick={() => { if (actionFor === m.id) setActionFor(null); else navigate(`/moment/${m.id}`); }}
-                  onLongPress={() => setMenuFor(m)}
-                >
-                  <Avatar src={m.authorAvatar} name={m.authorName} size={40} />
-                  <div className="moment-card__body">
-                    <p className="moment-card__name">{authorDisplay(m, authorMap)}</p>
-                    {m.content ? <p className="moment-card__text">{m.content}</p> : null}
-                    {images.length > 0 ? (
-                      <div className={`moment-grid moment-grid--${Math.min(images.length, 9)}`}>
-                        {images.slice(0, 9).map((img, i) => (
-                          <button
-                            key={`img-${i}-${img.slice(0, 32)}`}
-                            type="button"
-                            className="moment-grid__imgbtn"
-                            aria-label={`查看第 ${i + 1} 张图片`}
-                            data-testid={`moment-list-img-${m.id}-${i}`}
-                            onPointerDown={(e) => e.stopPropagation()}
-                            onClick={(e) => {
-                              e.stopPropagation();
-                              setPreview({ images: m.images.length ? m.images : m.thumbs, index: i });
-                            }}
-                          >
-                            <img src={img} alt="" className="moment-grid__img" onError={hideBrokenImg} />
-                          </button>
-                        ))}
-                      </div>
-                    ) : null}
-                    <div className="moment-card__foot">
-                      <span className="moment-card__time">
-                        {new Date(m.createdAt).toLocaleDateString("zh-CN")}
-                      </span>
-                      {m.location ? <span className="moment-card__location">{m.location}</span> : null}
-                      {m.visibility === "private" ? <span className="moment-card__private">仅自己</span> : null}
-                      <MomentActionDots
-                        open={actionFor === m.id}
-                        liked={!!social?.likedByMe}
-                        likeBusy={likeBusy === m.id}
-                        dotsTestId={`moment-list-dots-${m.id}`}
-                        likeTestId={`moment-list-like-${m.id}`}
-                        commentTestId={`moment-list-comment-btn-${m.id}`}
-                        onToggle={() => setActionFor((v) => (v === m.id ? null : m.id))}
-                        onToggleLike={() => toggleLike(m)}
-                        onComment={() => openComment(m.id)}
-                      />
-                    </div>
-                    <MomentInteract
-                      momentId={m.id}
-                      social={social}
-                      comments={commentsMap.get(m.id) ?? []}
-                      meName={meName}
-                      authorNameOf={commentAuthorName}
-                      onReply={(c) => openComment(m.id, replyTargetOf(c, commentAuthorName(c)))}
-                      testIdPrefix="moment-list"
-                    />
-                  </div>
-                </LongPressable>
-              );
-            })}
+          <div className="moment-list stagger-in">
+            {visibleRows.map((m) => (
+              <MomentCard
+                key={m.id}
+                m={m}
+                authorName={authorDisplay(m, authorMap)}
+                meName={meName}
+                social={socials.get(m.id)}
+                comments={commentsMap.get(m.id) ?? []}
+                images={m.thumbs.length ? m.thumbs : m.images}
+                timeText={new Date(m.createdAt).toLocaleDateString("zh-CN")}
+                cardTestId={`moment-list-${m.id}`}
+                imgTestId={(i) => `moment-list-img-${m.id}-${i}`}
+                dotsTestId={`moment-list-dots-${m.id}`}
+                barTestId={`moment-list-dots-${m.id}-bar`}
+                likeTestId={`moment-list-like-${m.id}`}
+                commentBtnTestId={`moment-list-comment-btn-${m.id}`}
+                interactPrefix="moment-list"
+                actionOpen={actionFor === m.id}
+                likeBusy={likeBusy === m.id}
+                authorNameOf={commentAuthorName}
+                onCardClick={() => { if (actionFor === m.id) setActionFor(null); else navigate(`/moment/${m.id}`); }}
+                onLongPress={() => setMenuFor(m)}
+                onPreview={(index) => setPreview({ images: m.images.length ? m.images : m.thumbs, index })}
+                onToggleAction={() => setActionFor((v) => (v === m.id ? null : m.id))}
+                onToggleLike={() => toggleLike(m)}
+                onComment={() => openComment(m.id)}
+                onReply={(c) => openComment(m.id, replyTargetOf(c, commentAuthorName(c)))}
+              />
+            ))}
           </div>
         )}
       </div>
@@ -1162,66 +1141,31 @@ export function MomentListPage({ author }: { parentTab?: string; author: string 
       ) : null}
 
       {menuFor ? (
-        <Sheet onClose={() => setMenuFor(null)} testId="moment-list-actions" title={<>动态操作</>}>
-          <div className="leave-actions">
-            <button
-              type="button"
-              className="ghost-button"
-              data-testid="moment-list-action-copy"
-              onClick={() => {
-                const target = menuFor;
-                setMenuFor(null);
-                if (!target.content) { setToast("这条动态没有文字可复制"); return; }
-                if (!navigator.clipboard) { setToast("这台设备不支持复制"); return; }
-                void navigator.clipboard.writeText(target.content).then(
-                  () => setToast("已复制动态文字"),
-                  () => setToast("复制没成功，再试一次"),
-                );
-              }}
-            >
-              <Icon name="copy" size={18} /> 复制文字
-            </button>
-            <button
-              type="button"
-              className="ghost-button"
-              data-testid="moment-list-action-reduce"
-              onClick={() => {
-                reduceAuthor(momentAuthorKey(menuFor));
-                setReduced(reducedAuthors());
-                setMenuFor(null);
-                setToast("已减少这类动态");
-              }}
-            >
-              <Icon name="eye-off" size={18} /> 减少这类动态
-            </button>
-            <button
-              type="button"
-              className="danger-button"
-              data-testid="moment-list-action-delete"
-              onClick={() => {
-                setConfirmDelete(menuFor);
-                setMenuFor(null);
-              }}
-            >
-              <Icon name="trash" size={18} /> 删除这条动态
-            </button>
-          </div>
-        </Sheet>
+        <MomentMenuSheet
+          sheetTestId="moment-list-actions"
+          copyTestId="moment-list-action-copy"
+          deleteTestId="moment-list-action-delete"
+          onClose={() => setMenuFor(null)}
+          onCopy={() => {
+            const target = menuFor;
+            setMenuFor(null);
+            copyMomentText(target.content, setToast);
+          }}
+          onDelete={() => {
+            setConfirmDelete(menuFor);
+            setMenuFor(null);
+          }}
+        />
       ) : null}
 
       {confirmDelete ? (
         <Sheet onClose={() => setConfirmDelete(null)} closeOnMask={false} closeDisabled={listDeleteBusy} title={<>删除这条动态？</>}>
           <p className="form-error">删除后不可恢复。</p>
           <div className="form-actions">
-            <button type="button" className="ghost-button" disabled={listDeleteBusy} onClick={() => setConfirmDelete(null)}>
+            <button type="button" className="ghost-button pressable" disabled={listDeleteBusy} onClick={() => setConfirmDelete(null)}>
               取消
             </button>
-            <button
-              type="button"
-              className="danger-button"
-              data-testid="moment-list-delete-confirm"
-              disabled={listDeleteBusy}
-              onClick={() => {
+            <HoldConfirmButton className="danger-button pressable hold-confirm" disabled={listDeleteBusy} testId="moment-list-delete-confirm" onConfirm={() => {
                 if (listDeleteBusy) return;
                 const target = confirmDelete;
                 setListDeleteBusy(true);
@@ -1230,10 +1174,9 @@ export function MomentListPage({ author }: { parentTab?: string; author: string 
                   .then(() => { setConfirmDelete(null); reload(); })
                   .catch(() => setToast("删除没成功，再试一次"))
                   .finally(() => setListDeleteBusy(false));
-              }}
-            >
+              }}>
               {listDeleteBusy ? "删除中…" : "确认删除"}
-            </button>
+            </HoldConfirmButton>
           </div>
         </Sheet>
       ) : null}
