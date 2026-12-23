@@ -93,7 +93,7 @@ describe("P12 模型服务页", () => {
     expect(screen.getByTestId("p12-card-test-p1")).toBeTruthy();
     expect(screen.getByTestId("p12-card-add-model-p1")).toBeTruthy();
     expect(screen.getByTestId("p12-card-edit-key-p1")).toBeTruthy();
-    expect(row2.textContent).toContain("timeout");
+    expect(row2.textContent).toContain("等太久没回应"); // 失败友好文案，不露 errorKind 原文
     await userEvent.click(row1);
     expect(screen.getByTestId("p12-editor")).toBeTruthy();
     // 编辑模式：Key 不回显明文（占位提示 + 空值）
@@ -107,6 +107,9 @@ describe("P12 模型服务页", () => {
     await screen.findByTestId("p12-empty");
     await userEvent.click(screen.getByTestId("p12-empty-add"));
     await userEvent.click(screen.getByTestId("p12-preset-custom"));
+    // 自检本地先拦空地址：先填地址+Key，逐类错误才走探测
+    fireEvent.change(screen.getByTestId("p12-input-baseurl"), { target: { value: "https://hub.example.com/v1" } });
+    fireEvent.change(screen.getByTestId("p12-input-key"), { target: { value: "sk-abcdefgh12345678" } });
 
     const cases: Array<[string, string]> = [
       ["auth", "鉴权失败"],
@@ -123,7 +126,7 @@ describe("P12 模型服务页", () => {
         models: [],
       });
       await userEvent.click(screen.getByTestId("p12-test"));
-      await screen.findByText(new RegExp(text));
+      await waitFor(() => expect(screen.getByTestId("p12-test-result").textContent).toContain(text));
     }
   });
 
@@ -139,10 +142,10 @@ describe("P12 模型服务页", () => {
     await screen.findByTestId("p12-empty");
     await userEvent.click(screen.getByTestId("p12-empty-add"));
     await userEvent.click(screen.getByTestId("p12-preset-custom"));
-    await userEvent.type(screen.getByTestId("p12-input-name"), "MyHub");
-    await userEvent.type(screen.getByTestId("p12-input-baseurl"), "https://hub.example.com/v1");
-    await userEvent.type(screen.getByTestId("p12-input-key"), "sk-secret-key-123456789012");
-    await userEvent.type(screen.getByTestId("p12-input-model"), "m-no-window");
+    fireEvent.change(screen.getByTestId("p12-input-name"), { target: { value: "MyHub" } });
+    fireEvent.change(screen.getByTestId("p12-input-baseurl"), { target: { value: "https://hub.example.com/v1" } });
+    fireEvent.change(screen.getByTestId("p12-input-key"), { target: { value: "sk-secret-key-123456789012" } });
+    fireEvent.change(screen.getByTestId("p12-input-model"), { target: { value: "m-no-window" } });
     await userEvent.click(screen.getByTestId("p12-test"));
     await screen.findByTestId("p12-test-result");
     // 服务商标注缺失 → 窗口留空
@@ -248,5 +251,75 @@ describe("P12 预算推荐值", () => {
     await userEvent.click(screen.getByTestId("p12-budget-reset-rec"));
     expect((screen.getByTestId("p12-budget-max-output") as HTMLInputElement).value).toBe("1024");
     expect(screen.getByTestId("p12-budget").textContent).toContain("推荐");
+  });
+});
+
+describe("P12 首启降门槛（向导/自检/示范朋友）", () => {
+  it("空状态：四步向导默认展开 + 示范朋友入口 + 添加服务商", async () => {
+    render(<ProviderPage parentTab="me" />);
+    await screen.findByTestId("p12-empty");
+    const guide = screen.getByTestId("p12-key-guide-steps");
+    expect(guide.textContent).toContain("选一家模型服务商注册");
+    expect(guide.textContent).toContain("在控制台创建 API Key");
+    expect(guide.textContent).toContain("只完整显示这一次");
+    expect(screen.getByTestId("p12-empty-demo").textContent).toContain("示范朋友");
+    expect(screen.getByTestId("p12-empty-add")).toBeTruthy();
+    // 不预置中转：空状态无置顶中转卡
+    expect(screen.queryByTestId("p12-quick-custom")).toBeNull();
+  });
+
+  it("整段粘贴地址+Key 自动拆分，一步保存并测试自动选模型", async () => {
+    mocks.providerProbe.mockResolvedValue({
+      ok: true, latencyMs: 66, errorKind: null, errorDetail: null,
+      models: [{ id: "relay-model-a", contextWindow: 131072 }, { id: "relay-model-b", contextWindow: null }],
+    });
+    render(<ProviderPage parentTab="me" />);
+    await screen.findByTestId("p12-empty");
+    await userEvent.click(screen.getByTestId("p12-empty-add"));
+    await userEvent.click(screen.getByTestId("p12-preset-custom"));
+    expect(screen.getByTestId("p12-quick-hint").textContent).toContain("一步完成");
+    expect(screen.getByTestId("p12-selfcheck-address").textContent).toContain("接口地址格式");
+    // 模拟整段粘贴（单次 change）：没写协议 + 带标签 + Key 一整段
+    fireEvent.change(screen.getByTestId("p12-input-baseurl"), {
+      target: { value: "地址：hub.example.com/v1 Key：sk-abcdefgh12345678" },
+    });
+    expect((screen.getByTestId("p12-input-baseurl") as HTMLInputElement).value).toBe("hub.example.com/v1");
+    expect((screen.getByTestId("p12-input-key") as HTMLInputElement).value).toBe("sk-abcdefgh12345678");
+    await userEvent.click(screen.getByTestId("p12-save"));
+    await waitFor(() => expect(mocks.providerSave).toHaveBeenCalledTimes(1));
+    expect(mocks.providerProbe).toHaveBeenCalledWith("https://hub.example.com/v1", "sk-abcdefgh12345678", false);
+    const input = mocks.providerSave.mock.calls[0][0];
+    expect(input).toMatchObject({
+      name: "hub.example.com",
+      baseUrl: "https://hub.example.com/v1",
+      apiKey: "sk-abcdefgh12345678",
+      model: "relay-model-a",
+      contextWindow: 131072,
+    });
+    await waitFor(() => expect(screen.getByTestId("p12-toast").textContent).toContain("已保存并连通"));
+  });
+
+  it("一步保存失败不落库、留页友好文案+自检拆分，可仍要保存", async () => {
+    mocks.providerProbe.mockResolvedValue({
+      ok: false, latencyMs: 0, errorKind: "auth", errorDetail: "HTTP 401 鉴权失败", models: [],
+    });
+    render(<ProviderPage parentTab="me" />);
+    await screen.findByTestId("p12-empty");
+    await userEvent.click(screen.getByTestId("p12-empty-add"));
+    await userEvent.click(screen.getByTestId("p12-preset-custom"));
+    fireEvent.change(screen.getByTestId("p12-input-baseurl"), { target: { value: "https://hub.example.com/v1" } });
+    fireEvent.change(screen.getByTestId("p12-input-key"), { target: { value: "sk-abcdefgh12345678" } });
+    await userEvent.click(screen.getByTestId("p12-save"));
+    const result = await screen.findByTestId("p12-test-result");
+    expect(result.textContent).toContain("Key 没通过验证");
+    expect(result.textContent).toContain("还没保存");
+    expect(mocks.providerSave).not.toHaveBeenCalled();
+    expect(screen.getByTestId("p12-editor")).toBeTruthy();
+    // 自检：地址能通（reach ok 文案），问题定位到 Key
+    expect(screen.getByTestId("p12-selfcheck-reach").textContent).toContain("地址能通");
+    expect(screen.getByTestId("p12-selfcheck-key").textContent).toContain("Key 没通过验证");
+    await userEvent.click(screen.getByTestId("p12-save-anyway"));
+    await waitFor(() => expect(mocks.providerSave).toHaveBeenCalledTimes(1));
+    await waitFor(() => expect(screen.getByTestId("p12-toast").textContent).toContain("未测试"));
   });
 });

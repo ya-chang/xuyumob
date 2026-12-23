@@ -67,7 +67,8 @@ describe("首次引导（定版一屏三步）", () => {
   it("三步同屏；创建第一位朋友落新建页并标记完成", async () => {
     boot("/onboarding");
     render(<OnboardingPage />);
-    expect(screen.getByTestId("onboarding-step-1").textContent).toContain("创建第一位朋友");
+    expect(screen.getByTestId("onboarding-step-1").textContent).toContain("示范朋友");
+    expect(screen.getByTestId("onboarding-skip").textContent).toContain("示范朋友");
     expect(screen.getByTestId("onboarding-step-2").textContent).toContain("绑定模型");
     expect(screen.getByTestId("onboarding-step-3").textContent).toContain("开始聊天");
     expect(document.body.textContent).toContain("没有账号，也没有云同步");
@@ -83,11 +84,11 @@ describe("首次引导（定版一屏三步）", () => {
     await waitFor(() => expect(localStorage.getItem("xuyu.onboarding.done")).toBe("1"));
   });
 
-  it("先逛逛：没建角色也能进主界面并落标记", async () => {
+  it("先逛逛示范朋友：没建角色也能进通讯录看小语并落标记", async () => {
     boot("/onboarding");
     render(<OnboardingPage />);
     await userEvent.click(screen.getByTestId("onboarding-skip"));
-    await waitFor(() => expect(window.location.pathname).toBe("/messages"));
+    await waitFor(() => expect(window.location.pathname).toBe("/contacts"));
     expect(localStorage.getItem("xuyu.onboarding.done")).toBe("1");
   });
 

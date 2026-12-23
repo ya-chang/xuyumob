@@ -31,9 +31,10 @@ export const PROVIDER_PRESETS: readonly ProviderPreset[] = [
   { id: "groq", name: "Groq（高速推理）", baseUrl: "https://api.groq.com/openai/v1", defaultModel: "llama-3.3-70b-versatile", models: ["llama-3.3-70b-versatile", "llama-3.1-8b-instant", "gemma2-9b-it"] },
   { id: "mistral", name: "Mistral AI", baseUrl: "https://api.mistral.ai/v1", defaultModel: "mistral-large-latest", models: ["mistral-large-latest", "mistral-small-latest", "codestral-latest"] },
   { id: "ollama", name: "Ollama（本地部署）", baseUrl: "http://localhost:11434/v1", defaultModel: "qwen2.5", models: ["qwen2.5", "llama3", "mistral", "deepseek-r1"], privateHttp: true },
-  { id: "custom", name: "自定义中转站（OpenAI 兼容）", baseUrl: "", defaultModel: "", models: [] },
+  { id: "custom", name: "自定义服务（OpenAI 兼容，自填地址）", baseUrl: "", defaultModel: "", models: [] },
 ];
 
 export function presetById(id: string): ProviderPreset | undefined {
   return PROVIDER_PRESETS.find((p) => p.id === id);
 }
+

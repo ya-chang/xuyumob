@@ -64,11 +64,23 @@ vi.mock("../lib/api", () => ({
     lockTiming: "lock.timing",
     language: "app.language",
     memoryTokenBudget: "memory.token_budget",
+    summaryTokenBudget: "memory.summary_token_budget",
+    recentRounds: "chat.recent_rounds",
   },
   MEMORY_TOKEN_BUDGET_DEFAULT: 600,
+  MEMORY_SUMMARY_TOKEN_BUDGET_DEFAULT: 200,
+  RECENT_ROUNDS_DEFAULT: 15,
   parseMemoryTokenBudget: (raw: string | null | undefined) => {
     const n = raw == null ? NaN : Number.parseInt(raw.trim(), 10);
     return Number.isFinite(n) ? Math.min(2000, Math.max(200, n)) : 600;
+  },
+  parseSummaryTokenBudget: (raw: string | null | undefined) => {
+    const n = raw == null ? NaN : Number.parseInt(raw.trim(), 10);
+    return Number.isFinite(n) ? Math.min(1000, Math.max(0, n)) : 200;
+  },
+  parseRecentRounds: (raw: string | null | undefined) => {
+    const n = raw == null ? NaN : Number.parseInt(raw.trim(), 10);
+    return Number.isFinite(n) ? Math.min(100, Math.max(5, n)) : 15;
   },
   m9Api: {
     promptPackList: vi.fn().mockResolvedValue([]),

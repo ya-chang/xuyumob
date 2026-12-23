@@ -283,3 +283,37 @@ fn moments_crud_and_author_isolation() {
     let hers = social_ops::list_moments(db.conn(), Some(&a), 20, None).unwrap();
     assert!(hers.is_empty());
 }
+
+#[test]
+fn global_stats_cache_invalidates_on_write_and_isolates_dbs() {
+    // 1.0.21：进程内缓存靠写指纹失效——写后必须看到新数，不得吃旧缓存；
+    // 另一库（同进程并行）不得串到本库统计。
+    let (db, _dir) = setup();
+    let now = now_ms();
+    let a = seed_friend(&db, "阿甲", now - 86_400_000);
+    let m1 = add_msg(&db, &a, "assistant", "第一条", now - 1000);
+    set_usage(&db, &m1, 10, 5, "g1");
+    let s1 = social_ops::global_stats(db.conn(), 0).unwrap();
+    assert_eq!((s1.message_count, s1.total_tokens, s1.month_turns), (1, 15, 1));
+    // 无写重复调用走缓存，结果一致
+    let s1b = social_ops::global_stats(db.conn(), 0).unwrap();
+    assert_eq!((s1b.message_count, s1b.total_tokens), (1, 15));
+    // 写新消息+usage 后指纹变化，必须重算
+    let m2 = add_msg(&db, &a, "assistant", "第二条", now - 500);
+    set_usage(&db, &m2, 20, 5, "g2");
+    let s2 = social_ops::global_stats(db.conn(), 0).unwrap();
+    assert_eq!((s2.message_count, s2.total_tokens, s2.month_turns), (2, 40, 2));
+    // 软删也失效
+    db.conn()
+        .execute("UPDATE messages SET deleted_at = ?2 WHERE id = ?1", params![m2, now])
+        .unwrap();
+    let s3 = social_ops::global_stats(db.conn(), 0).unwrap();
+    assert_eq!((s3.message_count, s3.total_tokens), (1, 15));
+    // 另一空库不串
+    let (db2, _dir2) = setup();
+    let s_other = social_ops::global_stats(db2.conn(), 0).unwrap();
+    assert_eq!((s_other.friend_count, s_other.message_count, s_other.total_tokens), (0, 0, 0));
+    // 回到本库仍正确（打开 db2 清缓存只是未命中重算）
+    let s4 = social_ops::global_stats(db.conn(), 0).unwrap();
+    assert_eq!((s4.message_count, s4.total_tokens), (1, 15));
+}

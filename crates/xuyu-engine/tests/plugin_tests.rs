@@ -251,3 +251,119 @@ fn m9_signature_verified_and_unsigned_isolated() {
     assert!(!tampered.verified);
 }
 
+
+// —— 插件治理：官方签名信任分级 + 受限模式 ——
+
+fn signed_manifest(id: &str, author: &str, sig: &str) -> Vec<u8> {
+    format!(
+        r#"{{"id":"{id}","name":"G","version":"1.0.0","kind":"emoji","author":"{author}","description":"","permissions":[],"scope":"","signature":"{sig}","ui":[{{"slot":"tabbar.slot","label":"底栏","icon":"","action":"open:/me"}},{{"slot":"mine.entries","label":"入口","icon":"","action":"open:/me"}}]}}"#
+    )
+    .into_bytes()
+}
+
+#[test]
+fn governance_trust_tiers_and_restricted_slots() {
+    use xuyu_engine::plugin::{
+        auto_update_allowed, blocked_slots, classify_trust_with_pins, inspect_package,
+        is_restricted, official_digest, package_signature, slot_allowed, PluginTrust,
+    };
+    let tmp = tempfile::tempdir().unwrap();
+    let conn = open_db(tmp.path());
+    let root = tmp.path().join("plugins");
+    let png: &[u8] = &[0x89, 80, 78, 71, 9];
+    let entries: Vec<(String, Vec<u8>)> = vec![("a.png".to_string(), png.to_vec())];
+    let sig = package_signature(&entries);
+
+    // 未签名：unverified，受限，全部挂点拦截，禁自动更新；预览口径一致
+    let unsigned_zip = build_zip(&[
+        ("manifest.json", &signed_manifest("gov-unsigned", "x", "")),
+        ("a.png", png),
+    ]);
+    let preview = inspect_package(&unsigned_zip).unwrap();
+    assert_eq!(preview.trust, PluginTrust::Unverified);
+    assert!(preview.restricted && !preview.auto_update_allowed);
+    assert_eq!(preview.blocked_slots, vec!["tabbar.slot", "mine.entries"]);
+    install(&conn, &root, &unsigned_zip).unwrap();
+
+    // 自签名 + 自称官方作者：仍只是 verified（自声明不提升），
+    // 受限只拦高风险挂点，低风险放行，禁自动更新
+    let signed_zip = build_zip(&[
+        ("manifest.json", &signed_manifest("gov-signed", "絮语官方", &sig)),
+        ("a.png", png),
+    ]);
+    let preview = inspect_package(&signed_zip).unwrap();
+    assert_eq!(preview.trust, PluginTrust::Verified);
+    assert!(preview.restricted && !preview.auto_update_allowed);
+    assert_eq!(preview.blocked_slots, vec!["tabbar.slot"]);
+    install(&conn, &root, &signed_zip).unwrap();
+
+    let list = list_installed(&conn, &root).unwrap();
+    let unsigned = list.iter().find(|p| p.id == "gov-unsigned").unwrap();
+    assert_eq!(unsigned.trust, PluginTrust::Unverified);
+    assert!(unsigned.restricted && !unsigned.auto_update_allowed);
+    assert_eq!(unsigned.blocked_slots.len(), 2);
+    let signed = list.iter().find(|p| p.id == "gov-signed").unwrap();
+    assert_eq!(signed.trust, PluginTrust::Verified);
+    assert_eq!(signed.blocked_slots, vec!["tabbar.slot"]);
+    assert!(slot_allowed(PluginTrust::Verified, "mine.entries"));
+    assert!(!slot_allowed(PluginTrust::Verified, "tabbar.slot"));
+    assert!(!slot_allowed(PluginTrust::Unverified, "mine.entries"));
+    assert!(slot_allowed(PluginTrust::Official, "tabbar.slot"));
+    assert!(!is_restricted(PluginTrust::Official) && auto_update_allowed(PluginTrust::Official));
+
+    // 官方：摘要命中钉扎才 official；改 manifest 任一字段即降级 verified
+    let (manifest, _) = validate_package(&signed_zip).unwrap();
+    let pin = official_digest(&manifest);
+    assert_eq!(
+        classify_trust_with_pins(&manifest, true, &[pin.as_str()]),
+        PluginTrust::Official
+    );
+    assert!(blocked_slots(&manifest, PluginTrust::Official).is_empty());
+    let mut forged = manifest.clone();
+    forged.name = "冒充官方".to_string();
+    assert_eq!(
+        classify_trust_with_pins(&forged, true, &[pin.as_str()]),
+        PluginTrust::Verified
+    );
+    // 签名无效时钉扎也不救：unverified
+    assert_eq!(
+        classify_trust_with_pins(&manifest, false, &[pin.as_str()]),
+        PluginTrust::Unverified
+    );
+
+    // 落盘篡改后 verified 降 unverified
+    std::fs::write(root.join("gov-signed").join("a.png"), b"tampered").unwrap();
+    let list = list_installed(&conn, &root).unwrap();
+    let tampered = list.iter().find(|p| p.id == "gov-signed").unwrap();
+    assert_eq!(tampered.trust, PluginTrust::Unverified);
+    assert_eq!(tampered.blocked_slots.len(), 2);
+}
+
+#[test]
+fn governance_auto_update_channel_rejects_non_official() {
+    use xuyu_engine::plugin::{install_governed, official_digest, package_signature};
+    let tmp = tempfile::tempdir().unwrap();
+    let conn = open_db(tmp.path());
+    let root = tmp.path().join("plugins");
+    let png: &[u8] = &[0x89, 80, 78, 71, 7];
+    let entries: Vec<(String, Vec<u8>)> = vec![("a.png".to_string(), png.to_vec())];
+    let sig = package_signature(&entries);
+    let signed_zip = build_zip(&[
+        ("manifest.json", &signed_manifest("gov-auto", "x", &sig)),
+        ("a.png", png),
+    ]);
+    let unsigned_zip = build_zip(&[
+        ("manifest.json", &signed_manifest("gov-auto-u", "x", "")),
+        ("a.png", png),
+    ]);
+    // 自动/批量通道：verified 与 unverified 都拒绝且不落盘登记
+    assert!(install_governed(&conn, &root, &signed_zip, true, &[]).is_err());
+    assert!(install_governed(&conn, &root, &unsigned_zip, true, &[]).is_err());
+    assert!(list_installed(&conn, &root).unwrap().is_empty());
+    // 手动逐包通道放行
+    install_governed(&conn, &root, &signed_zip, false, &[]).unwrap();
+    // 官方钉扎命中时自动通道放行
+    let (manifest, _) = validate_package(&signed_zip).unwrap();
+    let pin = official_digest(&manifest);
+    install_governed(&conn, &root, &signed_zip, true, &[pin.as_str()]).unwrap();
+}

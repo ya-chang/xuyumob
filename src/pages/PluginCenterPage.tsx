@@ -21,6 +21,7 @@ import { applyTheme, loadTheme, saveTheme } from "../lib/theme";
 import { hideBrokenImg } from "../lib/img-fallback";
 import { PluginSlot, effectivePluginScope, loadPluginPrefs, setPluginScopeOverride, setSlotMarks, slotMarksOn } from "../components/PluginSlot";
 import { displayName } from "../lib/display";
+import { autoUpdateAllowed, pluginTrust, trustDetailText, TRUST_BADGE, type PluginTrust } from "../lib/plugin-trust";
 import { FILE_LIMITS, fileTooLarge } from "../lib/file-limit";
 import type { FriendListItem } from "../lib/api";
 
@@ -48,6 +49,9 @@ interface MarketItem {
   previewUrl?: string;
   downloadUrl: string;
   sha256: string;
+  /** 信任分级（仅已安装/本地预览有后端判定；市场条目安装前不预判、不自称官方） */
+  trust?: PluginTrust;
+  blockedSlots?: string[];
 }
 
 /** 定版分类（06 Demo P11）：市场/已安装分段 + 全部/聊天/外观/语音/高级 chips。
@@ -325,6 +329,8 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
         size: file.size,
         downloadUrl: "",
         sha256: "",
+        trust: manifest.trust,
+        blockedSlots: manifest.blockedSlots,
       });
       setDetailKind("local");
     } catch (e) {
@@ -365,14 +371,19 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
     await doInstall(remote);
   };
 
-  /** M4 审计③：一键更新全部（顺序执行，逐个报告结果）。 */
+  /** 一键更新全部 = 自动/批量通道：受限模式下仅 official 放行（后端同步拦截），
+   *  非 official 跳过并明示，须逐包手动更新。顺序执行，逐个报告结果。 */
   const doUpdateAll = async () => {
-    const updatables = installed.filter((p) => {
+    const withUpdate = installed.filter((p) => {
       const remote = market.find((m) => m.id === p.id);
       return remote && compareSemver(remote.version, p.version) > 0;
     });
+    const updatables = withUpdate.filter((p) => autoUpdateAllowed(p));
+    const skipped = withUpdate.length - updatables.length;
     if (updatables.length === 0) {
-      setToast("没有可更新的插件");
+      setToast(skipped > 0
+        ? `有 ${skipped} 个更新，但非官方插件受限模式禁止自动更新，请逐包手动更新`
+        : "没有可更新的插件");
       return;
     }
     if (busy) return;
@@ -383,14 +394,14 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
       try {
         const remote = market.find((m) => m.id === p.id)!;
         const b64 = await pluginApi.download(remote.downloadUrl, remote.sha256);
-        await pluginApi.installB64(b64);
+        await pluginApi.installB64(b64, true);
         okCount += 1;
       } catch {
         // 单个失败不中断，最终统一报告
       }
     }
     await refreshInstalled();
-    setToast(`一键更新完成：${okCount}/${updatables.length} 个成功`);
+    setToast(`一键更新完成：${okCount}/${updatables.length} 个成功${skipped > 0 ? `；${skipped} 个非官方受限跳过，请逐包手动更新` : ""}`);
     } finally {
       setBusy(null);
     }
@@ -459,7 +470,8 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
           <Icon name="shield" size={16} />
           <span>
             插件为声明式包：禁止脚本与联网，永不读取 API Key 与未授权的聊天数据。安装前先看权限与出现位置；
-            异常会自动停用并恢复原样，卸载不留数据与空位。本地导入的未签名包会明确标注并隔离运行。
+            异常会自动停用并恢复原样，卸载不留数据与空位。信任分三级：官方 / 已签名·受限 / 未签名·受限——
+            非官方禁高风险入口（底栏、顶栏、消息菜单、设置、市场）且不自动更新，未签名入口全部不注入。
             未装/停用时各处入口不占位。
           </span>
         </div>
@@ -562,7 +574,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                       <button type="button" className="provider-row__text" data-testid={`p11-detail-open-${p.id}`}
                         onClick={() => {
                           setDetailInstalled(p);
-                          setDetail({ id: p.id, name: p.name, version: p.version, kind: p.kind, author: p.author, description: p.description, permissions: p.permissions ?? [], scope: p.scope, size: 0, downloadUrl: "", sha256: "" });
+                          setDetail({ id: p.id, name: p.name, version: p.version, kind: p.kind, author: p.author, description: p.description, permissions: p.permissions ?? [], scope: p.scope, size: 0, downloadUrl: "", sha256: "", trust: pluginTrust(p), blockedSlots: p.blockedSlots });
                           setDetailKind("installed");
                           const applyEff = () => {
                             const eff = effectivePluginScope(p);
@@ -576,6 +588,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                         <span className="provider-row__name">
                           {p.name}
                           <span className="entry-grid__badge">{KIND_LABEL[p.kind]}</span>
+                          <span className={`plugin-trust-badge plugin-trust-badge--${pluginTrust(p)}`} data-testid={`p11-trust-${p.id}`}>{TRUST_BADGE[pluginTrust(p)]}</span>
                           {updatable ? (
                             <span className="badge badge--danger" data-testid={`p11-update-dot-${p.id}`}>
                               有更新
@@ -584,8 +597,6 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                         </span>
                         <span className="provider-row__meta">
                           v{p.version} · {p.enabled ? "已启用" : "已停用"}
-                          {/* M9⑫：未签名包明确标注并隔离运行（UI 扩展位不注入） */}
-                          {p.verified ? null : <em className="entry-grid__badge">未签名 · 隔离运行</em>}
                           {p.kind === "prompt" ? ` · 范围：${effectivePluginScope(p) === "global" ? "全局" : "单朋友"}` : ""}
                         </span>
                       </button>
@@ -736,7 +747,13 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
               <li>版本：v{detail.version}</li>
               <li>分类：{KIND_LABEL[detail.kind]}</li>
               <li>出现位置：{detailInstalled?.manifest.ui?.length ? [...new Set(detailInstalled.manifest.ui.map((u) => SLOT_LABEL[u.slot] ?? "其他入口"))].join("、") : "—"}</li>
-              <li>入口出现条件：已安装且启用时{detailInstalled && !detailInstalled.verified ? "（未签名包隔离运行，扩展位不注入）" : ""}</li>
+              <li>入口出现条件：已安装且启用时{detail.blockedSlots?.length ? `（受限模式拦截：${detail.blockedSlots.map((x) => SLOT_LABEL[x] ?? "其他入口").join("、")}）` : ""}</li>
+              <li data-testid="p11-detail-trust">
+                信任等级：{detail.trust ? (
+                  <><span className={`plugin-trust-badge plugin-trust-badge--${detail.trust}`}>{TRUST_BADGE[detail.trust]}</span> {trustDetailText(detail.trust)}</>
+                ) : "安装后按签名校验判定（市场清单不预判官方身份）"}
+              </li>
+              <li>更新方式：{detail.trust === "official" ? "可自动/一键更新" : "禁止自动更新，须逐包手动确认更新"}</li>
               <li>网络访问：无 · 声明式包禁止联网</li>
               <li>数据边界：仅声明权限内 · 永不读 API Key</li>
             </ul>
@@ -792,8 +809,10 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
               <li>
                 <Icon name="shield" size={14} />{" "}
                 {detailKind === "local"
-                  ? "来源与签名：本地导入 · 未签名（隔离运行，权限口径与市场包一致）"
-                  : "来源与签名：市场审核 · sha256 校验，校验不过不安装"}
+                  ? `来源与签名：本地导入 · ${detail.trust ? trustDetailText(detail.trust) : "签名校验后判定等级"}`
+                  : detailKind === "installed" && detail.trust
+                    ? `来源与签名：${trustDetailText(detail.trust)}`
+                    : "来源与签名：市场清单 sha256 校验，校验不过不安装；信任等级以安装后签名校验为准，非官方按受限模式运行"}
               </li>
             </ul>
             <div className="form-actions">

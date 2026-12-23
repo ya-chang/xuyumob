@@ -49,6 +49,7 @@ function plugin(over: Record<string, unknown> = {}) {
     scope: "global",
     enabled: true,
     verified: true,
+    trust: "official",
     manifest: {
       id: "diary",
       name: "朋友日记",
@@ -176,5 +177,27 @@ describe("PluginSlot 定版接线", () => {
     expect(screen.queryByTestId("plugin-slot-item-diary:专属")).toBeNull();
     rerender(<PluginSlot id="chat.attach" friendId="f1" key="f1" />);
     expect(await screen.findByTestId("plugin-slot-item-diary:专属")).toBeTruthy();
+  });
+  it("受限模式：verified 禁高风险挂点（底栏）但低风险入口放行；unverified 全部不注入", async () => {
+    pluginApiMock.list.mockResolvedValue([plugin({ trust: "verified", blockedSlots: ["tabbar.slot", "topbar.slot"] })]);
+    const { rerender } = render(<PluginSlot id="tabbar.slot" />);
+    await waitFor(() => expect(pluginApiMock.list).toHaveBeenCalled());
+    expect(screen.queryByTestId("plugin-slot-item-diary:日记")).toBeNull();
+
+    rerender(<PluginSlot id="mine.entries" key="mine-verified" />);
+    const item = await screen.findByTestId("plugin-slot-item-diary:日记");
+    expect(item.textContent).toContain("已签名 · 受限");
+    fireEvent.click(item);
+    const kv = await screen.findByTestId("plugin-detail-kv");
+    expect(kv.textContent).toContain("非官方");
+    expect(kv.textContent).toContain("不自动更新");
+    expect(kv.textContent).toContain("受限模式拦截：底栏、顶栏");
+
+    pluginApiMock.list.mockResolvedValue([plugin({ trust: "unverified", verified: false })]);
+    window.dispatchEvent(new Event("xuyu-plugins-changed"));
+    rerender(<PluginSlot id="mine.entries" key="mine-unverified" />);
+    await waitFor(() =>
+      expect(screen.queryByTestId("plugin-slot-item-diary:日记")).toBeNull(),
+    );
   });
 });

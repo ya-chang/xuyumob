@@ -86,18 +86,30 @@ pub fn list_messages(
     before_ms: Option<i64>,
 ) -> Result<Vec<MessageRow>> {
     let limit = limit.clamp(1, 500) as i64;
-    let mut stmt = conn.prepare(
+    // 压测 B3 同类：可选条件动态拼 SQL，参数化 OR 会使索引无法范围扫。
+    let mut conds = String::new();
+    let mut args: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(friend_id.to_string())];
+    if let Some(conv) = conversation_id {
+        args.push(Box::new(conv.to_string()));
+        conds.push_str(&format!(" AND conversation_id = ?{}", args.len()));
+    }
+    if let Some(ms) = before_ms {
+        args.push(Box::new(ms));
+        conds.push_str(&format!(" AND created_at < ?{}", args.len()));
+    }
+    args.push(Box::new(limit));
+    let mut stmt = conn.prepare(&format!(
         "SELECT id, friend_id, conversation_id, role, content, status, created_at
          FROM messages
          WHERE friend_id = ?1
-           AND deleted_at IS NULL
-           AND (?2 IS NULL OR conversation_id = ?2)
-           AND (?3 IS NULL OR created_at < ?3)
+           AND deleted_at IS NULL{conds}
          ORDER BY created_at DESC
-         LIMIT ?4",
-    )?;
+         LIMIT ?{}",
+        args.len()
+    ))?;
+    let params_ref: Vec<&dyn rusqlite::ToSql> = args.iter().map(|b| b.as_ref()).collect();
     let rows = stmt
-        .query_map(params![friend_id, conversation_id, before_ms, limit], |row| {
+        .query_map(params_ref.as_slice(), |row| {
             Ok(MessageRow {
                 id: row.get(0)?,
                 friend_id: row.get(1)?,
@@ -201,59 +213,321 @@ fn like_patterns(input: &str) -> Vec<String> {
         .collect()
 }
 
+/// 消息搜索结果：truncated=true 表示短查询有界扫描被预算截断，
+/// 更旧消息可能还有命中未扫到，调用方不得把 hits 当完整结果。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MessageSearch {
+    pub hits: Vec<MessageHit>,
+    #[serde(default)]
+    pub truncated: bool,
+}
+
+/// 短查询 LIKE 有界扫描预算（与 social_ops::search_all 同口径）：
+/// 1–2 字 trigram 不可用，旧实现在单个朋友范围内无上限逐行扫 content，
+/// 稀有短词要扫完该朋友全部历史。现分块扫（新→旧），预算耗尽明示截断。
+const SHORT_SCAN_BUDGET_MS: u64 = 100;
+const SHORT_SCAN_CHUNK: i64 = 500;
+const SHORT_SCAN_MAX_ROWS: i64 = 50_000;
+/// FTS 候选封顶（见 search_messages_ex FTS 分支）：保搜索 <200ms。
+const FTS_CANDIDATE_CAP: i64 = 1_000;
+
 /// 在指定朋友的范围内全文搜索消息（FTS5 trigram + 短查询 LIKE 兜底，
 /// 软删除与别的朋友的消息不会命中）。
+/// 含 ≥3 字词时走 FTS（短词 LIKE 只过滤 FTS 候选，不全扫）；纯 1–2 字
+/// 走有界分块 LIKE，截断情况见 search_messages_ex。本函数为兼容旧调用方
+/// 保留，只回 hits——新调用方应改用 search_messages_ex 并处理 truncated。
 pub fn search_messages(
     conn: &Connection,
     friend_id: &str,
     query: &str,
     limit: u32,
 ) -> Result<Vec<MessageHit>> {
+    Ok(search_messages_ex(conn, friend_id, query, limit)?.hits)
+}
+
+pub fn search_messages_ex(
+    conn: &Connection,
+    friend_id: &str,
+    query: &str,
+    limit: u32,
+) -> Result<MessageSearch> {
     let fts = fts_query(query);
     let likes = like_patterns(query);
     if fts.is_none() && likes.is_empty() {
-        return Ok(Vec::new());
+        return Ok(MessageSearch {
+            hits: Vec::new(),
+            truncated: false,
+        });
     }
     let limit = limit.clamp(1, 200) as i64;
-
-    let mut sql = String::from(
-        "SELECT m.id, m.friend_id, m.conversation_id, m.content, m.created_at
-         FROM messages m",
-    );
-    let mut args: Vec<Box<dyn rusqlite::ToSql>> = vec![Box::new(friend_id.to_string())];
-    let mut conds = vec!["m.friend_id = ?1".to_string(), "m.deleted_at IS NULL".to_string()];
-    let mut arg_i = 1usize;
-    if let Some(q) = &fts {
-        sql.push_str(" JOIN messages_fts ON messages_fts.rowid = m.rowid");
-        arg_i += 1;
-        conds.push(format!("messages_fts MATCH ?{arg_i}"));
-        args.push(Box::new(q.clone()));
+    if fts.is_none() {
+        // 纯短查询：有界分块 LIKE。
+        let deadline =
+            std::time::Instant::now() + std::time::Duration::from_millis(SHORT_SCAN_BUDGET_MS);
+        return scan_messages_like_bounded(
+            conn,
+            friend_id,
+            &likes,
+            limit,
+            deadline,
+            SHORT_SCAN_CHUNK,
+            SHORT_SCAN_MAX_ROWS,
+        );
     }
+
+    // FTS 候选封顶（同 social_ops）：常用词全量 JOIN+排序可达数秒；
+    // 按 rowid 倒序取最新 FTS_CANDIDATE_CAP+1 个候选再过滤/排序，超封顶明示截断。
+    // 短词 LIKE 只过滤候选集。注：候选为全局最新，单朋友命中可能被他人的
+    // 大量同词消息挤出候选集——此时 truncated=true，不假装完整。
+    let like_conds: Vec<String> = (0..likes.len())
+        .map(|i| format!("m.content LIKE ?{} ESCAPE char(92)", 4 + i))
+        .collect();
+    let like_sql = if like_conds.is_empty() {
+        String::new()
+    } else {
+        format!(" AND {}", like_conds.join(" AND "))
+    };
+    let sql = format!(
+        "WITH f AS MATERIALIZED (
+           SELECT rowid AS rid FROM messages_fts
+           WHERE messages_fts MATCH ?1 ORDER BY rowid DESC LIMIT ?2)
+         SELECT (SELECT COUNT(*) FROM f), m.id, m.friend_id, m.conversation_id, m.content, m.created_at
+         FROM (SELECT 1 AS one) meta
+         LEFT JOIN f ON 1 = 1
+         LEFT JOIN messages m ON m.rowid = f.rid
+           AND m.friend_id = ?3 AND m.deleted_at IS NULL{like_sql}
+         ORDER BY m.created_at DESC"
+    );
+    let mut args: Vec<Box<dyn rusqlite::ToSql>> = vec![
+        Box::new(fts.clone().unwrap_or_default()),
+        Box::new(FTS_CANDIDATE_CAP + 1),
+        Box::new(friend_id.to_string()),
+    ];
     for p in &likes {
-        arg_i += 1;
-        conds.push(format!("m.content LIKE ?{arg_i} ESCAPE '\\'"));
         args.push(Box::new(p.clone()));
     }
-    arg_i += 1;
-    sql.push_str(" WHERE ");
-    sql.push_str(&conds.join(" AND "));
-    sql.push_str(&format!(" ORDER BY m.created_at DESC LIMIT ?{arg_i}"));
-    args.push(Box::new(limit));
     let params_ref: Vec<&dyn rusqlite::ToSql> = args.iter().map(|b| b.as_ref()).collect();
-
     let mut stmt = conn.prepare(&sql)?;
-    let rows = stmt
-        .query_map(params_ref.as_slice(), |row| {
-            Ok(MessageHit {
-                id: row.get(0)?,
-                friend_id: row.get(1)?,
-                conversation_id: row.get(2)?,
-                content: row.get(3)?,
-                created_at: row.get(4)?,
-            })
-        })?
-        .collect::<std::result::Result<Vec<_>, _>>()?;
-    Ok(rows)
+    let rows = stmt.query_map(params_ref.as_slice(), |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, Option<String>>(2)?,
+            row.get::<_, Option<String>>(3)?,
+            row.get::<_, Option<String>>(4)?,
+            row.get::<_, Option<i64>>(5)?,
+        ))
+    })?;
+    let mut hits: Vec<MessageHit> = Vec::new();
+    let mut capped = false;
+    for row in rows {
+        let (cnt, id, fid, conv, content, created_at) = row?;
+        capped = cnt > FTS_CANDIDATE_CAP;
+        if let (Some(id), Some(fid), Some(conv), Some(content), Some(created_at)) =
+            (id, fid, conv, content, created_at)
+        {
+            if (hits.len() as i64) < limit {
+                hits.push(MessageHit {
+                    id,
+                    friend_id: fid,
+                    conversation_id: conv,
+                    content,
+                    created_at,
+                });
+            }
+        }
+    }
+    Ok(MessageSearch {
+        hits,
+        truncated: capped,
+    })
+}
+
+/// 单朋友范围内分块 LIKE 扫（新→旧，LIMIT 先行界定每块取 content 行数）。
+/// 附件 data URL 正文排除在扫描外（非可搜文本，旧实现拿 base64 做 LIKE）。
+fn scan_messages_like_bounded(
+    conn: &Connection,
+    friend_id: &str,
+    likes: &[String],
+    limit: i64,
+    deadline: std::time::Instant,
+    chunk: i64,
+    max_rows: i64,
+) -> Result<MessageSearch> {
+    // ?1 friend_id, ?2/?3 游标, ?4 块大小, ?5.. LIKE 模式（多短词 AND，与旧语义一致）
+    let like_conds: Vec<String> = (0..likes.len())
+        .map(|i| format!("w.content LIKE ?{} ESCAPE char(92)", 5 + i))
+        .collect();
+    let sql = format!(
+        "WITH w AS MATERIALIZED (
+           SELECT rowid AS rid, id, friend_id, conversation_id, content, created_at FROM messages
+           WHERE friend_id = ?1 AND deleted_at IS NULL
+             AND substr(content, 1, 5) <> 'data:'
+             AND (created_at, rowid) < (?2, ?3)
+           ORDER BY created_at DESC, rowid DESC LIMIT ?4)
+         SELECT meta.cnt, meta.last_created, meta.last_rid,
+                w.id, w.friend_id, w.conversation_id, w.content, w.created_at
+         FROM (SELECT COUNT(*) AS cnt,
+                 (SELECT created_at FROM w ORDER BY created_at ASC, rid ASC LIMIT 1) AS last_created,
+                 (SELECT rid FROM w ORDER BY created_at ASC, rid ASC LIMIT 1) AS last_rid
+               FROM w) meta
+         LEFT JOIN w ON {}
+         ORDER BY w.created_at DESC, w.rid DESC",
+        like_conds.join(" AND ")
+    );
+    let mut hits: Vec<MessageHit> = Vec::new();
+    let mut cursor = (i64::MAX, i64::MAX);
+    let mut scanned: i64 = 0;
+    loop {
+        let mut args: Vec<Box<dyn rusqlite::ToSql>> = vec![
+            Box::new(friend_id.to_string()),
+            Box::new(cursor.0),
+            Box::new(cursor.1),
+            Box::new(chunk),
+        ];
+        for p in likes {
+            args.push(Box::new(p.clone()));
+        }
+        let params_ref: Vec<&dyn rusqlite::ToSql> = args.iter().map(|b| b.as_ref()).collect();
+        let mut stmt = conn.prepare(&sql)?;
+        let rows = stmt.query_map(params_ref.as_slice(), |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, Option<i64>>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<i64>>(7)?,
+            ))
+        })?;
+        let mut cnt = 0i64;
+        let mut last = (0i64, 0i64);
+        for row in rows {
+            let (c, lc, lr, id, fid, conv, content, created_at) = row?;
+            cnt = c;
+            last = (lc.unwrap_or(0), lr.unwrap_or(0));
+            if let (Some(id), Some(fid), Some(conv), Some(content), Some(created_at)) =
+                (id, fid, conv, content, created_at)
+            {
+                if (hits.len() as i64) < limit {
+                    hits.push(MessageHit {
+                        id,
+                        friend_id: fid,
+                        conversation_id: conv,
+                        content,
+                        created_at,
+                    });
+                }
+            }
+        }
+        scanned += cnt;
+        if (hits.len() as i64) >= limit || cnt < chunk {
+            return Ok(MessageSearch {
+                hits,
+                truncated: false,
+            });
+        }
+        if scanned >= max_rows || std::time::Instant::now() >= deadline {
+            return Ok(MessageSearch {
+                hits,
+                truncated: true,
+            });
+        }
+        cursor = last;
+    }
+}
+
+#[cfg(test)]
+mod short_search_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn setup(n: i64) -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE messages (id TEXT PRIMARY KEY, friend_id TEXT, conversation_id TEXT,
+               role TEXT, content TEXT, created_at INTEGER, deleted_at INTEGER);
+             CREATE INDEX idx_messages_friend_time ON messages (friend_id, created_at DESC);
+             CREATE VIRTUAL TABLE messages_fts USING fts5(content, tokenize='trigram');",
+        )
+        .unwrap();
+        for i in 0..n {
+            let content = if i < 3 { "麒麟出现" } else { "今天天气不错去公园散步" };
+            conn.execute(
+                "INSERT INTO messages VALUES (?1,'f1','c1','user',?2,?3,NULL)",
+                params![format!("m{i}"), content, 1_700_000_000_000i64 + i * 1000],
+            )
+            .unwrap();
+        }
+        // 另一位朋友的同词消息不得串入。
+        conn.execute(
+            "INSERT INTO messages VALUES ('other','f2','c2','user','麒麟',1999999999999,NULL)",
+            [],
+        )
+        .unwrap();
+        conn
+    }
+
+    #[test]
+    fn pure_short_query_bounded_and_truncated_honestly() {
+        let conn = setup(2_500);
+        let likes = like_patterns("麒麟");
+        let r = scan_messages_like_bounded(
+            &conn,
+            "f1",
+            &likes,
+            20,
+            Instant::now() - Duration::from_millis(1),
+            1_000,
+            SHORT_SCAN_MAX_ROWS,
+        )
+        .unwrap();
+        assert!(r.hits.is_empty() && r.truncated);
+        let r = scan_messages_like_bounded(
+            &conn,
+            "f1",
+            &likes,
+            20,
+            Instant::now() + Duration::from_secs(60),
+            1_000,
+            SHORT_SCAN_MAX_ROWS,
+        )
+        .unwrap();
+        assert_eq!(r.hits.len(), 3);
+        assert!(!r.truncated);
+        // 公开入口：120ms 预算内扫完则 3 命中不截断；慢机扫不完必须明示截断，
+        // 不得出现「命中不全却报完整」。隔离不串由 hits 全部属 f1 保证。
+        let r = search_messages_ex(&conn, "f1", "麒麟", 20).unwrap();
+        assert!(r.hits.iter().all(|h| h.friend_id == "f1"));
+        assert!(r.hits.len() == 3 || r.truncated, "hits={} truncated={}", r.hits.len(), r.truncated);
+        assert!(!r.truncated || r.hits.len() < 3);
+    }
+
+    #[test]
+    fn mixed_fts_and_short_token_still_works() {
+        let conn = setup(10);
+        conn.execute(
+            "INSERT INTO messages VALUES ('mm','f1','c1','user','公园散步天气好',1999999999998,NULL)",
+            [],
+        )
+        .unwrap();
+        let rid: i64 = conn
+            .query_row("SELECT rowid FROM messages WHERE id='mm'", [], |r| r.get(0))
+            .unwrap();
+        conn.execute(
+            "INSERT INTO messages_fts(rowid, content) VALUES (?1,'公园散步天气好')",
+            params![rid],
+        )
+        .unwrap();
+        // 「公园散步」走 FTS，「天气」短词 LIKE 过滤候选。
+        let r = search_messages_ex(&conn, "f1", "公园散步 天气", 20).unwrap();
+        assert_eq!(r.hits.len(), 1);
+        assert_eq!(r.hits[0].id, "mm");
+        assert!(!r.truncated);
+    }
 }
 
 /// 按名字 / 备注 / 签名全文搜索朋友（FTS5 trigram + 短查询 LIKE 兜底，排除软删除）。

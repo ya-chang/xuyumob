@@ -31,8 +31,67 @@ use xuyu_engine::time::{new_id, now_ms};
 
 use crate::state::{AppState, ChatJob};
 
-const HISTORY_LIMIT: u32 = 15;
 const TRIGGER_HISTORY: usize = 5;
+
+/// 历史消息窗口（条）：朋友级 persona.sampling.carryTurns（一问一答=1 轮，
+/// 钳制 1–100）显式设置时优先；未设则用全局 settings `chat.recent_rounds`
+/// （默认 15 轮、钳制 5–100，设置页滑杆）。轮数换算消息窗口 ×2。
+/// 发送组装与上下文占用估算共用此口径，两处窗口不得分叉。
+fn history_message_limit(conn: &rusqlite::Connection, persona: &PersonaParsed) -> u32 {
+    if let Some(turns) = persona
+        .sampling
+        .as_ref()
+        .and_then(|s| s.get("carryTurns"))
+        .and_then(Value::as_i64)
+    {
+        return (turns.clamp(1, 100) as u32).saturating_mul(2);
+    }
+    let rounds = xuyu_engine::engine::memory::parse_recent_rounds(
+        get_setting(conn, "chat.recent_rounds")
+            .ok()
+            .flatten()
+            .as_deref(),
+    );
+    (rounds as u32).saturating_mul(2)
+}
+
+/// 历史消息 Token 硬上限（压测 B7）：轮数窗口只限条数不限 Token——
+/// carryTurns=100 + 长消息可组装十万级 Token（超模型窗口/爆费），且仅在
+/// 绑定声明 context_window 时才有裁剪。现无论有无 context_window，历史
+/// 估算（与占用条同口径 est_tokens+4/条）封顶 8000：典型 15 轮约 400、
+/// 100 轮典型约 5.5k 不受影响，只截病理长消息；从最旧丢起、保最近。
+/// 发送组装与上下文占用估算共用本函数，两处口径不分叉。
+pub(crate) const HISTORY_TOKEN_BUDGET: i64 = 8_000;
+
+fn trim_history_to_token_budget(rows: Vec<ChatMessageRow>) -> Vec<ChatMessageRow> {
+    // rows 为倒序（新→旧，list_chat_messages 口径）。
+    let mut kept: Vec<ChatMessageRow> = Vec::with_capacity(rows.len());
+    let mut used: i64 = 0;
+    let mut kept_eligible = 0usize;
+    for mut row in rows {
+        let eligible = !(row.role == "assistant" && row.status != "done");
+        let text = xuyu_engine::engine::chat_engine::sanitize_prompt_text(&row.content);
+        if eligible && !text.trim().is_empty() {
+            let cost = est_tokens(&text) + 4;
+            if used + cost > HISTORY_TOKEN_BUDGET {
+                if kept_eligible == 0 {
+                    // 最近一条本身超上限：截断其内容保上下文不断裂，
+                    // 更旧历史全丢。
+                    row.content = text
+                        .chars()
+                        .take(HISTORY_TOKEN_BUDGET as usize)
+                        .collect();
+                    kept.push(row);
+                }
+                break;
+            }
+            used += cost;
+            kept_eligible += 1;
+        }
+        kept.push(row);
+    }
+    kept
+}
 
 /// 作息（schedule JSON {"start":"HH:mm","end":"HH:mm"}）解析；缺省 08:00/22:00。
 fn schedule_start(schedule_json: &str) -> String {
@@ -305,7 +364,8 @@ fn prompt_pack_block(
 }
 
 /// 错误四类 + 上下文过长（05：失败可重试并按类型提示）。
-/// M9④：记忆注入量（上限口径 = 三层预算 memory.token_budget + 摘要 200，
+/// M9④：记忆注入量（上限口径 = 三层预算 memory.token_budget
+/// + 摘要上限 memory.summary_token_budget（默认 200、可调 0–1000），
 /// 与引擎裁剪一致）。优先读发送管线落库的
 /// 上一轮真实注入量（引擎组 prompt 时按实际注入的相关记忆+摘要计，生成结束
 /// 后由 start_generation 落库；真实 0 也是有效值，不得回落估算冒充）。
@@ -315,13 +375,19 @@ fn memory_usage_tokens(conn: &rusqlite::Connection, friend_id: &str) -> i64 {
     if !xuyu_engine::db::m9_ops::memory_inject_enabled(conn, friend_id).unwrap_or(true) {
         return 0;
     }
-    // 钳制上限 = 三层预算（settings memory.token_budget，默认 600、200–2000）+ 摘要 200。
+    // 钳制上限 = 三层预算（默认 600、200–2000）+ 摘要上限（默认 200、0–1000），
+    // 两项都读 settings，与占用详情分母同口径。
     let cap = (xuyu_engine::engine::memory::parse_token_budget(
         get_setting(conn, "memory.token_budget")
             .ok()
             .flatten()
             .as_deref(),
-    ) + xuyu_engine::engine::memory::SUMMARY_TOKEN_BUDGET) as i64;
+    ) + xuyu_engine::engine::memory::parse_summary_token_budget(
+        get_setting(conn, "memory.summary_token_budget")
+            .ok()
+            .flatten()
+            .as_deref(),
+    )) as i64;
     if let Ok(Some(v)) = get_setting(conn, &format!("memory.last_inject_tokens.{friend_id}")) {
         if let Ok(n) = v.trim().parse::<i64>() {
             if n >= 0 {
@@ -359,7 +425,7 @@ fn memory_usage_tokens(conn: &rusqlite::Connection, friend_id: &str) -> i64 {
 pub struct ContextUsageView {
     /// 人设（含角色名/作息头 + 提示词包自动注入块 + 系统覆盖）
     pub persona_tokens: i64,
-    /// 记忆（三层条目 + 摘要，上限口径 = 三层预算 + 摘要 200）
+    /// 记忆（三层条目 + 摘要，上限口径 = 三层预算 + 摘要上限，默认 600+200）
     pub memory_tokens: i64,
     /// 历史消息（与发送同窗口，净化 data URL 后估算）
     pub history_tokens: i64,
@@ -423,17 +489,13 @@ pub fn context_usage_view(
     // 作息/名字头（与 prepare 的 persona_base 头同估算口径）。
     persona_tokens += est_tokens(&friend.name) + 32;
 
-    // 历史层 + thinking 层（同窗口，与发送管线一致；carryTurns 换算消息窗口）。
-    let history_limit: u32 = persona
-        .sampling
-        .as_ref()
-        .and_then(|s| s.get("carryTurns"))
-        .and_then(Value::as_i64)
-        .map(|t| (t.clamp(1, 100) as u32).saturating_mul(2))
-        .filter(|n| *n > 0)
-        .unwrap_or(HISTORY_LIMIT);
-    let rows = list_chat_messages(conn, friend_id, history_limit, None, None)
-        .map_err(|e| format!("读取历史失败: {e}"))?;
+    // 历史层 + thinking 层（同窗口，与发送管线一致：朋友级 carryTurns 优先，
+    // 未设用全局 chat.recent_rounds，默认 15 轮）。
+    let history_limit: u32 = history_message_limit(conn, &persona);
+    let rows = trim_history_to_token_budget(
+        list_chat_messages(conn, friend_id, history_limit, None, None)
+            .map_err(|e| format!("读取历史失败: {e}"))?,
+    );
     let mut history_tokens = 0i64;
     let mut thinking_tokens = 0i64;
     for r in &rows {
@@ -627,20 +689,19 @@ fn prepare(
     // 上轮落库值再写回（循环自证、永不更新）。真实值由引擎组 prompt 时记录，
     // start_generation 在生成结束后 take 落库。
 
-    // 历史（默认最近 15 条，走消息数组层；不含即将写入的本条；
+    // 历史（走消息数组层；不含即将写入的本条；
     // M5 修复轮 P0-3：重试场景排除原用户消息，避免引擎侧重复注入）
-    // M9⑪：采样「携带对话轮数」（persona.sampling.carryTurns，一问一答=1 轮）真生效——
-    // 轮数换算消息窗口（×2），None/非法回退默认 HISTORY_LIMIT。
-    let history_limit: u32 = persona
-        .sampling
-        .as_ref()
-        .and_then(|s| s.get("carryTurns"))
-        .and_then(Value::as_i64)
-        .map(|t| (t.clamp(1, 100) as u32).saturating_mul(2))
-        .filter(|n| *n > 0)
-        .unwrap_or(HISTORY_LIMIT);
-    let rows = list_chat_messages(conn, friend_id, history_limit, None, None)
-        .map_err(|e| format!("读取历史失败: {e}"))?;
+    // M9⑪ + 1.0.21：最近轮数——朋友级采样「携带对话轮数」
+    // （persona.sampling.carryTurns，一问一答=1 轮）显式设置时优先，
+    // 未设用全局 settings chat.recent_rounds（默认 15 轮、钳制 5–100）；
+    // 轮数换算消息窗口（×2）。调大每轮输入更贵，设置页文案已明示。
+    let history_limit: u32 = history_message_limit(conn, &persona);
+    // 压测 B7：先过 Token 硬上限（无 context_window 绑定时同样生效），
+    // 下方 context_window 预算裁剪在此基础上再收紧。
+    let rows = trim_history_to_token_budget(
+        list_chat_messages(conn, friend_id, history_limit, None, None)
+            .map_err(|e| format!("读取历史失败: {e}"))?,
+    );
     let mut history: Vec<Value> = rows
         .iter()
         .rev()
@@ -821,9 +882,16 @@ fn prepare(
     let memory_inject =
         xuyu_engine::db::m9_ops::memory_inject_enabled(conn, friend_id).unwrap_or(true);
     // 记忆三层注入预算（settings memory.token_budget，默认 600、钳制 200–2000；
-    // 只算锚点/活跃/临时，摘要独立 200 上限）。前端设置页写此键即可生效。
+    // 只算锚点/活跃/临时）+ 摘要独立上限（settings memory.summary_token_budget，
+    // 默认 200、钳制 0–1000，0=不注入摘要）。前端设置页写这两键即可生效。
     let memory_token_budget = xuyu_engine::engine::memory::parse_token_budget(
         get_setting(conn, "memory.token_budget")
+            .ok()
+            .flatten()
+            .as_deref(),
+    );
+    let summary_token_budget = xuyu_engine::engine::memory::parse_summary_token_budget(
+        get_setting(conn, "memory.summary_token_budget")
             .ok()
             .flatten()
             .as_deref(),
@@ -932,6 +1000,7 @@ fn prepare(
         humanize,
         memory_inject,
         memory_token_budget,
+        summary_token_budget,
         // M9⑪：六条采样参数按朋友保存后真生效（旧实现恒 None，保存即摆设）。
         sampling_overrides: persona.sampling.as_ref().map(|s| {
             let f = |k: &str| s.get(k).and_then(Value::as_f64);
@@ -1541,6 +1610,7 @@ fn start_generation(app: AppHandle, state: &AppState, prepared: Prepared, group_
                 "usage": event.usage,
                 "reasoning": event.reasoning,
                 "firstToken": event.first_token,
+                "retry": event.retry,
             });
             let _ = app2.emit("chat://stream", payload);
         }
@@ -1575,7 +1645,7 @@ fn start_generation(app: AppHandle, state: &AppState, prepared: Prepared, group_
         // M9④：本轮真实记忆注入量落库——引擎组 prompt 时按实际注入计，
         // take 后清除防旧值冒充；本轮未组 prompt（模板/跳过/早期中止）记真实 0。
         {
-            // 不在此写死钳制：record_inject_tokens 按三层预算+摘要 200 口径钳。
+            // 不在此写死钳制：record_inject_tokens 按三层预算+摘要上限（默认 600+200）口径钳。
             let injected = engine2
                 .take_last_inject_tokens(&friend2)
                 .map(|n| n as i64)
@@ -1920,6 +1990,90 @@ mod tests {
         assert_eq!(super::memory_usage_tokens(conn, "f1"), 420);
     }
 
+    /// 1.0.21 子任务D：最近轮数全局可调（chat.recent_rounds 默认 15 轮=30 条，
+    /// 朋友级 carryTurns 优先）；摘要上限可调进注入量钳制分母
+    /// （memory.summary_token_budget 默认 200，调大分母随之变大）。
+    #[test]
+    fn recent_rounds_global_and_summary_cap_adjustable() {
+        let dir = tempfile::tempdir().unwrap();
+        let mut db = xuyu_engine::db::Database::open_in_memory().unwrap();
+        db.migrate(dir.path()).unwrap();
+        let conn = db.conn();
+        let plain = super::parse_persona("{}");
+        assert_eq!(super::history_message_limit(conn, &plain), 30, "默认 15 轮×2");
+        xuyu_engine::db::ops::set_setting(conn, "chat.recent_rounds", "10", 1).unwrap();
+        assert_eq!(super::history_message_limit(conn, &plain), 20, "全局 10 轮×2");
+        xuyu_engine::db::ops::set_setting(conn, "chat.recent_rounds", "999", 1).unwrap();
+        assert_eq!(super::history_message_limit(conn, &plain), 200, "全局钳制 100 轮×2");
+        let friend = super::parse_persona(r#"{"sampling":{"carryTurns":5}}"#);
+        assert_eq!(
+            super::history_message_limit(conn, &friend),
+            10,
+            "朋友级 carryTurns 优先于全局"
+        );
+
+        conn.execute(
+            "INSERT INTO friends (id, name, persona, schedule, tags, created_at, updated_at)
+             VALUES ('f1', '小明', '{}', '{}', '[]', 1, 1)",
+            [],
+        )
+        .unwrap();
+        // 默认分母 600+200=800：落库 9999 被钳到 800。
+        xuyu_engine::db::m9_ops::record_inject_tokens(conn, "f1", 9999).unwrap();
+        assert_eq!(super::memory_usage_tokens(conn, "f1"), 800);
+        // 摘要上限调到 500：分母 600+500=1100，钳制随之放宽。
+        xuyu_engine::db::ops::set_setting(conn, "memory.summary_token_budget", "500", 1).unwrap();
+        xuyu_engine::db::m9_ops::record_inject_tokens(conn, "f1", 9999).unwrap();
+        assert_eq!(super::memory_usage_tokens(conn, "f1"), 1100);
+        // 摘要上限 0（不注入摘要）：分母只剩三层 600。
+        xuyu_engine::db::ops::set_setting(conn, "memory.summary_token_budget", "0", 1).unwrap();
+        xuyu_engine::db::m9_ops::record_inject_tokens(conn, "f1", 9999).unwrap();
+        assert_eq!(super::memory_usage_tokens(conn, "f1"), 600);
+    }
+
+    /// 压测 B7 回归：历史 Token 硬上限——200 条 600 字长消息只留最近
+    /// 约 8000 Token，单条超长截断保底。
+    #[test]
+    fn history_token_budget_caps_long_history() {
+        fn row(i: i64, chars: usize) -> super::ChatMessageRow {
+            super::ChatMessageRow {
+                id: format!("m{i}"),
+                friend_id: "f1".into(),
+                conversation_id: "c1".into(),
+                role: "user".into(),
+                content: "长".repeat(chars),
+                content_type: "text".into(),
+                status: "done".into(),
+                reply_group_id: None,
+                usage_input: None,
+                usage_output: None,
+                usage_total: None,
+                usage_source: None,
+                model: None,
+                meta: None,
+                created_at: i,
+                row_id: i,
+            }
+        }
+        // 倒序 200 条 × 600 字：旧实现全量组装约 12 万 Token。
+        let rows: Vec<_> = (0..200).rev().map(|i| row(i, 600)).collect();
+        let kept = super::trim_history_to_token_budget(rows);
+        let total: i64 = kept
+            .iter()
+            .map(|r| super::est_tokens(&r.content) + 4)
+            .sum();
+        assert!(total <= super::HISTORY_TOKEN_BUDGET, "历史 {total} 超硬上限");
+        assert_eq!(kept[0].id, "m199", "保留最近一条");
+        assert!(kept.len() < 20, "长历史应被截断: {}", kept.len());
+        // 典型短历史不受影响。
+        let rows: Vec<_> = (0..30).rev().map(|i| row(i, 30)).collect();
+        assert_eq!(super::trim_history_to_token_budget(rows).len(), 30);
+        // 单条超长：截断到上限内且不丢。
+        let kept = super::trim_history_to_token_budget(vec![row(1, 20_000)]);
+        assert_eq!(kept.len(), 1);
+        assert!(kept[0].content.chars().count() <= super::HISTORY_TOKEN_BUDGET as usize);
+    }
+
     // ---- M2 审计②：聊天发送路径复检 base_url（回归）----
     #[test]
     fn prepare_rejects_public_http_base_url() {
@@ -2100,6 +2254,7 @@ mod tests {
                     humanize: false,
                     memory_inject: true,
                     memory_token_budget: 600,
+                    summary_token_budget: 200,
                     sampling_overrides: None,
                 }
             };

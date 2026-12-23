@@ -35,12 +35,26 @@ vi.mock("../lib/api", () => {
     compressPct: "t.pct",
     summaryMode: "t.sum",
     memoryTokenBudget: "memory.token_budget",
+    summaryTokenBudget: "memory.summary_token_budget",
+    recentRounds: "chat.recent_rounds",
   },
   MEMORY_TOKEN_BUDGET_MIN: 200,
   MEMORY_TOKEN_BUDGET_MAX: 2000,
+  MEMORY_SUMMARY_TOKEN_BUDGET_MIN: 0,
+  MEMORY_SUMMARY_TOKEN_BUDGET_MAX: 1000,
+  RECENT_ROUNDS_MIN: 5,
+  RECENT_ROUNDS_MAX: 100,
   parseMemoryTokenBudget: (raw: string | null | undefined) => {
     const n = raw == null ? NaN : Number.parseInt(raw.trim(), 10);
     return Number.isFinite(n) ? Math.min(2000, Math.max(200, n)) : 600;
+  },
+  parseSummaryTokenBudget: (raw: string | null | undefined) => {
+    const n = raw == null ? NaN : Number.parseInt(raw.trim(), 10);
+    return Number.isFinite(n) ? Math.min(1000, Math.max(0, n)) : 200;
+  },
+  parseRecentRounds: (raw: string | null | undefined) => {
+    const n = raw == null ? NaN : Number.parseInt(raw.trim(), 10);
+    return Number.isFinite(n) ? Math.min(100, Math.max(5, n)) : 15;
   },
   api: {
     settingGet: vi.fn(async (k: string) => (k === "app.language" ? "zh-CN" : null)),
@@ -237,6 +251,20 @@ describe("P14 设置（M3 验收4）", () => {
     expect(budget.value).toBe("600");
     fireEvent.change(budget, { target: { value: "1200" } });
     expect(api.settingSet).toHaveBeenCalledWith("memory.token_budget", "1200");
+    // 1.0.21 子任务D：摘要上限滑杆默认 200、0–1000，改动写 memory.summary_token_budget
+    const summaryBudget = screen.getByTestId("p14-summary-token-budget") as HTMLInputElement;
+    expect(summaryBudget.min).toBe("0");
+    expect(summaryBudget.max).toBe("1000");
+    expect(summaryBudget.value).toBe("200");
+    fireEvent.change(summaryBudget, { target: { value: "500" } });
+    expect(api.settingSet).toHaveBeenCalledWith("memory.summary_token_budget", "500");
+    // 最近对话轮数滑杆默认 15、5–100，改动写 chat.recent_rounds
+    const recentRounds = screen.getByTestId("p14-recent-rounds") as HTMLInputElement;
+    expect(recentRounds.min).toBe("5");
+    expect(recentRounds.max).toBe("100");
+    expect(recentRounds.value).toBe("15");
+    fireEvent.change(recentRounds, { target: { value: "30" } });
+    expect(api.settingSet).toHaveBeenCalledWith("chat.recent_rounds", "30");
   });
 });
 

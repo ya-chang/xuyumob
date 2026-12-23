@@ -1727,6 +1727,15 @@
   vertical-align: 2px;
 }
 .secondary-page .badge--danger { background: var(--danger-soft); color: var(--danger); }
+/* 插件治理信任徽标：official 强调色 / verified 中性 / unverified 警示底 */
+.plugin-trust-badge {
+  display: inline-flex; align-items: center; margin-left: 6px; padding: 1px 6px;
+  border-radius: var(--r-pill); background: var(--accent-soft); color: var(--accent);
+  font-size: calc(10px * var(--font-scale, 1)); font-weight: var(--fw-medium);
+  font-style: normal; vertical-align: 2px; white-space: nowrap;
+}
+.plugin-trust-badge--verified { background: var(--surface-2, var(--accent-soft)); color: var(--ink-2); }
+.plugin-trust-badge--unverified { background: var(--danger-soft); color: var(--danger); }
 
 /* ---- P06 朋友详情：封面170渐变、76压边头像白边3、名20/600+状态点、
         双钮48胶囊、三格统计 surface-2 块、设置行组 ---- */
@@ -3308,21 +3317,52 @@ img.avatar { display: block; }
 }
 .memory-entry {
   display: flex;
-  align-items: center;
+  align-items: flex-start;
   gap: var(--sp-2);
   min-height: 44px;
   padding: 6px 0;
   border-top: 1px solid var(--line);
   font-size: var(--fs-sub);
 }
-.memory-entry__text {
+.memory-entry__main {
   flex: 1;
   min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.memory-entry__text {
   overflow-wrap: anywhere;
   line-height: 1.55;
 }
-.memory-entry__w {
+.memory-entry__src {
+  font-size: var(--fs-cap);
+  color: var(--ink-3);
+  line-height: 1.5;
+  overflow-wrap: anywhere;
+}
+.memory-entry__edit-input {
+  width: 100%;
+  box-sizing: border-box;
+  resize: vertical;
+}
+.memory-entry__edit-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--sp-2);
+}
+.memory-entry__side {
   flex: none;
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 4px;
+}
+.memory-entry__actions {
+  display: flex;
+  gap: var(--sp-1, 4px);
+}
+.memory-entry__w {
   font-size: var(--fs-cap);
   color: var(--ink-3);
   font-variant-numeric: tabular-nums;

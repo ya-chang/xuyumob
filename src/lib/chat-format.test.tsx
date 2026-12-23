@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { render } from "@testing-library/react";
-import { plainTextPreview, renderRich } from "./chat-format";
+import { plainTextPreview, renderRich, retryHintText } from "./chat-format";
 
 function textOf(nodes: ReturnType<typeof renderRich>): string {
   const { container } = render(<div>{nodes}</div>);
@@ -49,5 +49,16 @@ describe("plainTextPreview 预览剥离（复制仍用原文）", () => {
 
   it("普通文本原样保留", () => {
     expect(plainTextPreview("好呀，那就这么定了。")).toBe("好呀，那就这么定了。");
+  });
+});
+
+describe("retryHintText 重试提示", () => {
+  it("原因+等待秒数+次数齐全，秒数向上取整至少 1 秒", () => {
+    expect(
+      retryHintText({ attempt: 1, maxAttempts: 3, delayMs: 500, reason: "请求太频繁（限流）" }),
+    ).toBe("请求太频繁（限流），1 秒后自动重试（第 1/3 次）…");
+    expect(
+      retryHintText({ attempt: 2, maxAttempts: 3, delayMs: 30_000, reason: "服务繁忙" }),
+    ).toContain("30 秒后自动重试（第 2/3 次）");
   });
 });

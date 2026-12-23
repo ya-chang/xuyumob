@@ -20,7 +20,7 @@ import {
   type BackupStats,
   type SnapshotItem,
 } from "../lib/api";
-import { m9Api, type FriendPackPreviewView } from "../lib/api";
+import { m9Api, onBackupImportProgress, onBackupProgress, uploadBackupFile, type BackupProgressView, type FriendPackPreviewView } from "../lib/api";
 import { goBack, type TabKey } from "../lib/router";
 import { FILE_LIMITS, fileTooLarge } from "../lib/file-limit";
 
@@ -29,7 +29,8 @@ function fmtBytes(n: number): string {
   if (!Number.isFinite(n) || n < 0) return "—";
   if (n < 1024) return `${n} B`;
   if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
-  return `${(n / 1024 / 1024).toFixed(2)} MB`;
+  if (n < 1024 * 1024 * 1024) return `${(n / 1024 / 1024).toFixed(2)} MB`;
+  return `${(n / 1024 / 1024 / 1024).toFixed(2)} GB`;
 }
 
 function fmtTimeMs(ms: number): string {
@@ -48,7 +49,12 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
   const [exported, setExported] = useState<BackupExportResult | null>(null);
   const [toast, setToast] = useToast();
   const [busy, setBusy] = useState<string | null>(null);
-  const [preview, setPreview] = useState<{ b64: string; view: BackupPreviewView; fileName: string; desktop?: boolean } | null>(null);
+  // 1.0.21 流式导出进度（backup://export-progress）
+  const [exportProgress, setExportProgress] = useState<BackupProgressView | null>(null);
+  const [preview, setPreview] = useState<{ b64?: string; uploadId?: string; view: BackupPreviewView; fileName: string; desktop?: boolean } | null>(null);
+  // 流式导入：上传进度（字节）与导入进度事件
+  const [uploadProgress, setUploadProgress] = useState<{ sent: number; total: number } | null>(null);
+  const [importProgress, setImportProgress] = useState<BackupProgressView | null>(null);
   // M9⑩：备份加密（AES-256-GCM + 密码派生；忘记密码无法恢复）
   const [encrypt, setEncrypt] = useState(false);
   const [encPw, setEncPw] = useState("");
@@ -76,6 +82,19 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
     backupApi.stats().then(setStats).catch(() => setStats(null));
     backupApi.snapshotList().then(setSnapshots).catch(() => setSnapshots([]));
   };
+
+  useEffect(() => {
+    let unlisten: (() => void) | null = null;
+    let alive = true;
+    void onBackupProgress((p) => { if (alive) setExportProgress(p.phase === "done" ? null : p); })
+      .then((un) => { if (alive) unlisten = un; else un(); })
+      .catch(() => undefined);
+    let unlistenImport: (() => void) | null = null;
+    void onBackupImportProgress((p) => { if (alive) setImportProgress(p.phase === "done" ? null : p); })
+      .then((un) => { if (alive) unlistenImport = un; else un(); })
+      .catch(() => undefined);
+    return () => { alive = false; unlisten?.(); unlistenImport?.(); };
+  }, []);
 
   useEffect(() => {
     refresh();
@@ -122,6 +141,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
     }
     setBusy("export");
     setExported(null);
+    setExportProgress(null);
     try {
       const res = await backupApi.exportZip({
         friends: sections.friends,
@@ -136,11 +156,17 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
       setToast(String(e));
     } finally {
       setBusy(null);
+      setExportProgress(null);
     }
   };
 
   const shareExport = async () => {
     if (!exported || busy === "share") return;
+    if (!exported.b64) {
+      // 大包流式落盘、b64 为空：不分享空文件，只报已存路径
+      setToast(`备份包较大，已保存：${exported.savedPath}`);
+      return;
+    }
     setBusy("share");
     try {
       const bin = Uint8Array.from(atob(exported.b64), (c) => c.charCodeAt(0));
@@ -162,23 +188,23 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
   };
 
   const onPickFile = async (file: File) => {
-    const tooLarge = fileTooLarge(file, FILE_LIMITS.backup, "备份文件");
+    // 流式导入：分片上传 + 文件版预览，>1GB 包不全量进内存
+    const tooLarge = fileTooLarge(file, FILE_LIMITS.backupStream, "备份文件");
     if (tooLarge) { setToast(tooLarge); return; }
     setBusy("preview");
+    // 换文件时放弃上一份未导入的上传，防 .part 残留堆积
+    if (preview?.uploadId) void backupApi.abortUpload(preview.uploadId).catch(() => undefined);
+    let uploadId: string | null = null;
     try {
-      const dataUrl = await new Promise<string>((resolve, reject) => {
-        const reader = new FileReader();
-        reader.onload = () => resolve(String(reader.result));
-        reader.onerror = () => reject(new Error("读取文件失败"));
-        reader.readAsDataURL(file);
-      });
-      const b64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
-      const view = await backupApi.preview(b64, importPw || null);
-      setPreview({ b64, view, fileName: file.name });
+      uploadId = await uploadBackupFile(file, (sent, total) => setUploadProgress({ sent, total }));
+      const view = await backupApi.previewUpload(uploadId, importPw || null);
+      setPreview({ uploadId, view, fileName: file.name });
     } catch (e) {
+      if (uploadId) void backupApi.abortUpload(uploadId).catch(() => undefined);
       setToast(`备份校验未通过，现有数据未改动：${String(e)}`);
     } finally {
       setBusy(null);
+      setUploadProgress(null);
     }
   };
 
@@ -261,8 +287,10 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
     setBusy("import");
     try {
       const rep = preview.desktop
-        ? await desktopApi.importZip(preview.b64, mode)
-        : await backupApi.importZip(preview.b64, mode, importPw || null);
+        ? await desktopApi.importZip(preview.b64 ?? "", mode)
+        : preview.uploadId
+          ? await backupApi.importUpload(preview.uploadId, mode, importPw || null)
+          : await backupApi.importZip(preview.b64 ?? "", mode, importPw || null);
       setReport(rep);
       setPreview(null);
       setConflict(false);
@@ -272,6 +300,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
       setToast(String(e));
     } finally {
       setBusy(null);
+      setImportProgress(null);
     }
   };
 
@@ -393,6 +422,15 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
                 {busy === "export" ? "导出中…" : "导出备份包"}
               </button>
             </div>
+            {busy === "export" && exportProgress ? (
+              <p className="placeholder-note" role="status" data-testid="p13-export-progress">
+                {exportProgress.phase === "file"
+                  ? `正在打包文件 ${exportProgress.filesDone}/${exportProgress.filesTotal}（已写 ${fmtBytes(exportProgress.bytesWritten)}）`
+                  : exportProgress.phase === "manifest"
+                    ? `正在收尾（已写 ${fmtBytes(exportProgress.bytesWritten)}）`
+                    : `正在导出${exportProgress.table ? ` ${exportProgress.table}` : ""} ${exportProgress.rowsDone}/${exportProgress.rowsTotal} 行（已写 ${fmtBytes(exportProgress.bytesWritten)}）`}
+              </p>
+            ) : null}
             <p className="placeholder-note">无账号、无云同步：备份文件由你自己保管。只想导出一位朋友，去他的详情 ⋯ → 导出数据，可单独选人设 / 聊天 / 记忆 / 动态。</p>
             {exported ? (
               <div className="notice-card" data-testid="p13-export-result">
@@ -435,6 +473,18 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
                 }}
               />
             </div>
+            {busy === "preview" && uploadProgress ? (
+              <p className="placeholder-note" role="status" data-testid="p13-upload-progress">
+                正在读取备份文件 {fmtBytes(uploadProgress.sent)} / {fmtBytes(uploadProgress.total)}
+              </p>
+            ) : null}
+            {busy === "import" && importProgress ? (
+              <p className="placeholder-note" role="status" data-testid="p13-import-progress">
+                {importProgress.phase === "file"
+                  ? `正在恢复文件 ${importProgress.filesDone}/${importProgress.filesTotal}`
+                  : `正在导入${importProgress.table ? ` ${importProgress.table}` : ""} ${importProgress.rowsDone}/${importProgress.rowsTotal} 行`}
+              </p>
+            ) : null}
             {report ? (
               <div className="notice-card" data-testid="p13-import-report">
                 <Icon name="check" size={16} />

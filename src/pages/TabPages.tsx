@@ -230,9 +230,9 @@ function MessagesTab() {
         .then((remote) => {
           if (!alive) return;
           const seen = new Set(remote.friends.map((h) => h.friendId));
-          setHits({ friends: [...remote.friends, ...localFriends.filter((h) => !seen.has(h.friendId))], messages: remote.messages, moments: remote.moments ?? [] });
+          setHits({ friends: [...remote.friends, ...localFriends.filter((h) => !seen.has(h.friendId))], messages: remote.messages, moments: remote.moments ?? [], truncated: remote.truncated ?? false });
         })
-        .catch(() => { if (alive) setHits({ friends: localFriends, messages: [], moments: [] }); })
+        .catch(() => { if (alive) setHits({ friends: localFriends, messages: [], moments: [], truncated: false }); })
         .finally(() => { if (alive) setSearchBusy(false); });
     }, 250);
     return () => { alive = false; clearTimeout(timer); };
@@ -381,11 +381,16 @@ function MessagesTab() {
             ) : hits && hits.friends.length === 0 && hits.messages.length === 0 && hits.moments.length === 0 ? (
               <div className="state-card" data-testid="search-empty">
                 <p>没有找到「{query.trim()}」</p>
-                <p className="state-card__hint">换个关键词，或检查网名 / 备注</p>
+                <p className="state-card__hint">{hits.truncated ? "记录太多，本次只搜了最近的一部分，可能漏掉更早的——换更具体的关键词再试" : "换个关键词，或检查网名 / 备注"}</p>
               </div>
             ) : (
               hits && (
                 <>
+                  {hits.truncated ? (
+                    <p className="placeholder-note" role="status" data-testid="search-truncated">
+                      记录太多，本次只搜了最近的一部分，结果可能不完整——换更具体的关键词再试
+                    </p>
+                  ) : null}
                   {hits.friends.length > 0 ? (
                     <>
                       <h3 className="search-group-title">朋友</h3>
@@ -792,6 +797,11 @@ function ContactsTab() {
         null,
         "xuyu",
       );
+      if (!res.b64) {
+        // 大包流式落盘、b64 为空：不分享空文件，只报已存路径
+        setToast(`数据包较大，已保存：${res.savedPath}`);
+        return;
+      }
       const bin = Uint8Array.from(atob(res.b64), (c) => c.charCodeAt(0));
       const file = new File([bin], res.fileName, { type: "application/octet-stream" });
       const nav = navigator as Navigator & {

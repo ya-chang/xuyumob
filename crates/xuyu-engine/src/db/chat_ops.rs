@@ -163,17 +163,43 @@ pub fn list_chat_messages(
     before_rowid: Option<i64>,
 ) -> Result<Vec<ChatMessageRow>> {
     let limit = limit.clamp(1, 500) as i64;
+    // 压测 B3：游标条件动态拼 SQL。旧写法 `(?2 IS NULL OR created_at < ?2 OR …)`
+    // 参数化 OR 使 idx_messages_friend_time 无法范围扫，深翻历史全扫该朋友
+    // 全部行+临时排序（75 万深冷 14.7s；动态分支对照 0.3ms）。三种形态：
+    // 无游标 / 仅时间游标 / 复合游标（行值比较走索引范围扫）。
+    let (cursor_sql, args): (&str, Vec<Box<dyn rusqlite::ToSql>>) =
+        match (before_ms, before_rowid) {
+            (None, _) => ("", vec![Box::new(friend_id.to_string()), Box::new(limit)]),
+            (Some(ms), None) => (
+                "AND created_at < ?2",
+                vec![
+                    Box::new(friend_id.to_string()),
+                    Box::new(ms),
+                    Box::new(limit),
+                ],
+            ),
+            (Some(ms), Some(rid)) => (
+                "AND (created_at, rowid) < (?2, ?3)",
+                vec![
+                    Box::new(friend_id.to_string()),
+                    Box::new(ms),
+                    Box::new(rid),
+                    Box::new(limit),
+                ],
+            ),
+        };
+    let limit_idx = args.len();
     let mut stmt = conn.prepare(&format!(
         "SELECT {CHAT_COLS} FROM messages
          WHERE friend_id = ?1 AND deleted_at IS NULL
            AND (meta IS NULL OR meta NOT LIKE '%\"kind\":\"summary\"%')
-           AND (?2 IS NULL OR created_at < ?2
-                OR (created_at = ?2 AND ?3 IS NOT NULL AND rowid < ?3))
+           {cursor_sql}
          ORDER BY created_at DESC, rowid DESC
-         LIMIT ?4"
+         LIMIT ?{limit_idx}"
     ))?;
+    let params_ref: Vec<&dyn rusqlite::ToSql> = args.iter().map(|b| b.as_ref()).collect();
     let rows = stmt
-        .query_map(params![friend_id, before_ms, before_rowid, limit], row_to_chat)?
+        .query_map(params_ref.as_slice(), row_to_chat)?
         .collect::<std::result::Result<Vec<_>, _>>()?;
     Ok(rows)
 }
@@ -214,15 +240,26 @@ pub fn usage_summary(
     friend_id: &str,
     since_ms: Option<i64>,
 ) -> Result<UsageSummary> {
+    // 压测 B3 同类：since 可选条件动态拼，避免参数化 OR 挡索引。
+    let (since_sql, args): (&str, Vec<Box<dyn rusqlite::ToSql>>) = match since_ms {
+        Some(ms) => (
+            "AND created_at >= ?2",
+            vec![Box::new(friend_id.to_string()), Box::new(ms)],
+        ),
+        None => ("", vec![Box::new(friend_id.to_string())]),
+    };
+    let params_ref: Vec<&dyn rusqlite::ToSql> = args.iter().map(|b| b.as_ref()).collect();
     let row = conn.query_row(
-        "SELECT COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
+        &format!(
+            "SELECT COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
                 COALESCE(SUM(total_tokens), 0),
                 COALESCE(SUM(CASE WHEN role = 'assistant' THEN 1 ELSE 0 END), 0)
          FROM messages
          WHERE friend_id = ?1 AND total_tokens IS NOT NULL
            AND usage_source = 'api'
-           AND (?2 IS NULL OR created_at >= ?2)",
-        params![friend_id, since_ms],
+           {since_sql}"
+        ),
+        params_ref.as_slice(),
         |row| {
             Ok(UsageSummary {
                 input_tokens: row.get(0)?,

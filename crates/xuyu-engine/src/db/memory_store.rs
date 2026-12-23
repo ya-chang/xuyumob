@@ -165,12 +165,12 @@ impl SqliteMemoryStore {
             // 元组末两项：category / 是否已软删——锚点合并保护用（见下方删除循环）。
             let mut existing_mem: std::collections::HashMap<
                 String,
-                (String, f64, f64, i64, i64, i64, i64, String, bool),
+                (String, f64, f64, i64, i64, i64, i64, String, bool, String),
             > = std::collections::HashMap::new();
             {
                 let mut stmt = tx.prepare(
                     "SELECT id, content, weight, importance, last_turn, use_count, last_used, layer,
-                            category, deleted_at
+                            category, deleted_at, source_message_ids
                      FROM memories WHERE friend_id = ?1",
                 )?;
                 let rows = stmt.query_map(params![friend_id], |row| {
@@ -185,11 +185,15 @@ impl SqliteMemoryStore {
                         row.get::<_, i64>(7)?,
                         row.get::<_, String>(8)?,
                         row.get::<_, Option<i64>>(9)?.is_some(),
+                        row.get::<_, String>(10)?,
                     ))
                 })?;
                 for row in rows {
-                    let (id, content, w, imp, lr, k, lu, tau, cat, deleted) = row?;
-                    existing_mem.insert(content, (id, w, imp, lr, k, lu, tau, cat, deleted));
+                    let (id, content, w, imp, lr, k, lu, tau, cat, deleted, src) = row?;
+                    existing_mem.insert(
+                        content,
+                        (id, w, imp, lr, k, lu, tau, cat, deleted, src),
+                    );
                 }
             }
             let keep_mem: std::collections::HashSet<String> =
@@ -198,20 +202,40 @@ impl SqliteMemoryStore {
                 match existing_mem.get(&entry.c) {
                     // 锚点行元数据归 m9_ops 管理：引擎会话里的同内容条目不得
                     // 把锚点降层/改权重（category='anchor' 且未软删时跳过 UPDATE）。
-                    Some((_, _, _, _, _, _, _, cat, deleted))
-                        if cat == "anchor" && !deleted => {}
-                    Some((id, w, imp, lr, k, lu, tau, _, _)) => {
+                    Some((id, _, _, _, _, _, _, cat, deleted, src))
+                        if cat == "anchor" && !deleted =>
+                    {
+                        // 锚点元数据仍归 m9_ops；仅溯源回填例外（压测 B10）：
+                        // 库内 src 为空而引擎条目有来源时补写，不动层/权重。
+                        if (src.is_empty() || src == "[]") && !entry.src_ids.is_empty() {
+                            tx.execute(
+                                "UPDATE memories SET source_message_ids = ?1 WHERE id = ?2",
+                                params![
+                                    serde_json::to_string(&entry.src_ids)
+                                        .unwrap_or_else(|_| "[]".to_string()),
+                                    id
+                                ],
+                            )?;
+                        }
+                    }
+                    Some((id, w, imp, lr, k, lu, tau, _, _, src)) => {
+                        // 压测 B10：src_ids 变化也须落库——旧实现 UPDATE 不含
+                        // source_message_ids，已有行溯源永远停在 '[]'。
+                        let src_json = serde_json::to_string(&entry.src_ids)
+                            .unwrap_or_else(|_| "[]".to_string());
                         let changed = *w != entry.w
                             || *imp != entry.imp as f64
                             || *lr != entry.lr
                             || *k != entry.k as i64
                             || *lu != entry.lu
-                            || *tau != entry.tau as i64;
+                            || *tau != entry.tau as i64
+                            || *src != src_json;
                         if changed {
                             tx.execute(
                                 "UPDATE memories SET weight = ?1, importance = ?2, last_turn = ?3,
-                                        use_count = ?4, last_used = ?5, layer = ?6, updated_at = ?7
-                                 WHERE id = ?8",
+                                        use_count = ?4, last_used = ?5, layer = ?6, updated_at = ?7,
+                                        source_message_ids = ?8
+                                 WHERE id = ?9",
                                 params![
                                     entry.w,
                                     entry.imp as f64,
@@ -220,6 +244,7 @@ impl SqliteMemoryStore {
                                     entry.lu,
                                     entry.tau as i64,
                                     now,
+                                    src_json,
                                     id
                                 ],
                             )?;
@@ -248,7 +273,7 @@ impl SqliteMemoryStore {
                     }
                 }
             }
-            for (content, (id, _, _, _, _, _, _, cat, deleted)) in &existing_mem {
+            for (content, (id, _, _, _, _, _, _, cat, deleted, _)) in &existing_mem {
                 if keep_mem.contains(content) {
                     continue;
                 }
@@ -267,11 +292,13 @@ impl SqliteMemoryStore {
             // 导致摘要保存必失败（save 静默吞错→摘要从不落库）。取朋友当前会话补上。
             let conversation_id =
                 crate::db::chat_ops::ensure_conversation(tx, friend_id)?;
-            let mut existing_sum: std::collections::HashMap<String, (String, f64, i64, i64, String)> =
-                std::collections::HashMap::new();
+            let mut existing_sum: std::collections::HashMap<
+                String,
+                (String, f64, i64, i64, String, String),
+            > = std::collections::HashMap::new();
             {
                 let mut stmt = tx.prepare(
-                    "SELECT id, content, weight, last_turn, last_used, state
+                    "SELECT id, content, weight, last_turn, last_used, state, src_ids
                      FROM summaries WHERE friend_id = ?1",
                 )?;
                 let rows = stmt.query_map(params![friend_id], |row| {
@@ -282,11 +309,12 @@ impl SqliteMemoryStore {
                         row.get::<_, i64>(3)?,
                         row.get::<_, i64>(4)?,
                         row.get::<_, String>(5)?,
+                        row.get::<_, String>(6)?,
                     ))
                 })?;
                 for row in rows {
-                    let (id, content, w, lr, lu, state) = row?;
-                    existing_sum.insert(content, (id, w, lr, lu, state));
+                    let (id, content, w, lr, lu, state, src) = row?;
+                    existing_sum.insert(content, (id, w, lr, lu, state, src));
                 }
             }
             let keep_sum: std::collections::HashSet<String> =
@@ -299,16 +327,21 @@ impl SqliteMemoryStore {
                     entry.tokens.or(Some(Self::est_tokens(&entry.c)))
                 };
                 match existing_sum.get(&entry.c) {
-                    Some((id, w, lr, lu, state)) => {
+                    Some((id, w, lr, lu, state, src)) => {
+                        let src_json = serde_json::to_string(&entry.src_ids)
+                            .unwrap_or_else(|_| "[]".to_string());
                         let changed = *w != entry.w
                             || *lr != entry.lr
                             || *lu != entry.lu
-                            || *state != entry.state;
+                            || *state != entry.state
+                            || *src != src_json;
                         if changed {
                             tx.execute(
                                 "UPDATE summaries SET weight = ?1, last_turn = ?2, last_used = ?3,
-                                        state = ?4, updated_at = ?5 WHERE id = ?6",
-                                params![entry.w, entry.lr, entry.lu, entry.state, now, id],
+                                        state = ?4, updated_at = ?5, src_ids = ?6 WHERE id = ?7",
+                                params![
+                                    entry.w, entry.lr, entry.lu, entry.state, now, src_json, id
+                                ],
                             )?;
                         }
                     }

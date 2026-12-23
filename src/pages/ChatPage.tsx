@@ -16,8 +16,12 @@ import {
   pluginApi,
   socialApi,
   SETTING_KEYS,
+  MEMORY_SUMMARY_TOKEN_BUDGET_DEFAULT,
   MEMORY_TOKEN_BUDGET_DEFAULT,
+  RECENT_ROUNDS_DEFAULT,
   parseMemoryTokenBudget,
+  parseRecentRounds,
+  parseSummaryTokenBudget,
   type ChatFinishedEvent,
   type ChatInitView,
   type ChatMessageRow,
@@ -49,7 +53,7 @@ import {
   type RestReplyMode,
 } from "../lib/presence";
 import { STICKERS, stickerDataUrl } from "../lib/stickers";
-import { fmtTime, plainTextPreview, renderRich } from "../lib/chat-format";
+import { fmtTime, plainTextPreview, renderRich, retryHintText } from "../lib/chat-format";
 import { isLongFormReply, resolveModelWindow, windowSourceLabel } from "../lib/model-window";
 import { m9Api } from "../lib/api";
 import type { ContextUsageView, MemoryEntryView, MemoryLayerStatsView, PromptPackView } from "../lib/api";
@@ -658,6 +662,8 @@ export function ChatPage({
   // P14（M4 审计① P1）：「分条回复节奏」消费——分条按 pace 间隔逐条呈现，最后一条实时打字。
   const [revealCount, setRevealCount] = useState(0);
   const [streamReasoning, setStreamReasoning] = useState("");
+  // 退避重试提示（引擎 retry 事件）：typing 区状态行，正文/思考到达即清
+  const [retryHint, setRetryHint] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [input, setInput] = useState("");
   // M9⑫：插件 prompt: 动作 → 插入输入框（白名单文本，派发方见 PluginSlot runAction）
@@ -733,6 +739,10 @@ export function ChatPage({
   const [memoryCount, setMemoryCount] = useState<number | null>(null);
   // 记忆三层注入预算（settings memory.token_budget）：占用/记忆/提示词包抽屉口径读设置值
   const [memoryBudget, setMemoryBudget] = useState(MEMORY_TOKEN_BUDGET_DEFAULT);
+  // 摘要注入上限（settings memory.summary_token_budget，默认 200）与最近对话轮数
+  // （settings chat.recent_rounds，默认 15）：记忆抽屉文案/分母读设置值，不写死。
+  const [summaryBudget, setSummaryBudget] = useState(MEMORY_SUMMARY_TOKEN_BUDGET_DEFAULT);
+  const [recentRounds, setRecentRounds] = useState(RECENT_ROUNDS_DEFAULT);
   const [packList, setPackList] = useState<Array<{ id: string; name: string; scope: string; entries: number }>>([]);
   // M9④⑤⑥：记忆三层 / 上下文分层用量 / 我的提示词包（后端真数据，占位作废）
   const [ctxUsage, setCtxUsage] = useState<ContextUsageView | null>(null);
@@ -754,6 +764,7 @@ export function ChatPage({
   const [searchQuery, setSearchQuery] = useState("");
   const [searchHits, setSearchHits] = useState<Array<{ messageId: string; snippet: string; createdAt: number | null }>>([]);
   const [searchState, setSearchState] = useState<"idle" | "loading" | "done">("idle");
+  const [searchTruncated, setSearchTruncated] = useState(false);
   // 语音输入（系统识别转文字，可改再发；无识别能力时诚实提示，不伪造录音）
   const [voiceOn, setVoiceOn] = useState(false);
   const [voiceSecs, setVoiceSecs] = useState(0);
@@ -1037,6 +1048,8 @@ export function ChatPage({
     void socialApi.meProfileGet?.().then((me) => { if (alive) setMyAvatar(me?.avatar ?? null); }).catch(() => undefined);
     void api.settingGet("me.pat_suffix").then((v) => { if (alive) setSelfPatSuffix(v ?? ""); }).catch(() => undefined);
     void api.settingGet(SETTING_KEYS.memoryTokenBudget).then((v) => { if (alive) setMemoryBudget(parseMemoryTokenBudget(v)); }).catch(() => undefined);
+    void api.settingGet(SETTING_KEYS.summaryTokenBudget).then((v) => { if (alive) setSummaryBudget(parseSummaryTokenBudget(v)); }).catch(() => undefined);
+    void api.settingGet(SETTING_KEYS.recentRounds).then((v) => { if (alive) setRecentRounds(parseRecentRounds(v)); }).catch(() => undefined);
     void socialApi.relationStats?.(friendId).then((st) => { if (alive) setMemoryCount(st?.memoryCount ?? null); }).catch(() => undefined);
     return () => { alive = false; };
   }, [friendId]);
@@ -1148,15 +1161,22 @@ export function ChatPage({
     // M5 修复轮 P1-34：切会话重置流状态/去重集，防上一会话残留串话。
     setStreamBubbles([]);
     setStreamReasoning("");
+    setRetryHint(null);
     setRevealCount(0);
     seenChunksRef.current = new Set();
     const un1 = onChatEvent<ChatStreamEvent>("chat://stream", (e) => {
       if (e.friendId !== friendId) return;
+      // 重试提示先于 chunk 去重处理：同 chunkId 的多次重试都要更新状态行
+      if (e.retry) {
+        setRetryHint(retryHintText(e.retry));
+        return;
+      }
       // M5 修复轮 P1-34：同片重复投递（重复订阅/事件重发）去重——幻影重复文本。
       if (e.chunkId) {
         if (seenChunksRef.current.has(e.chunkId)) return;
         seenChunksRef.current.add(e.chunkId);
       }
+      setRetryHint(null);
       if (e.reasoning) {
         // 思考流总量上限：只保留尾部 4000 字（展示只取尾部），防超长思考撑爆内存/渲染。
         const chunk = e.reasoning.slice(-4000);
@@ -1174,6 +1194,7 @@ export function ChatPage({
     const un2 = onChatEvent<ChatFinishedEvent>("chat://finished", (e) => {
       if (e.friendId !== friendId) return;
       setBusy(false);
+      setRetryHint(null);
       // M5 修复轮 P1-34：停止保留部分输出并落占位行（旧 reload 把停止瞬间的流式
       // 输出冲掉、且无任何「已停止」标识）。
       if (e.status === "stopped") {
@@ -1699,16 +1720,18 @@ export function ChatPage({
   const runSearch = useCallback(async (raw?: string) => {
     const q = (raw ?? searchQuery).trim();
     const seq = ++searchSeqRef.current;
-    if (!q) { setSearchHits([]); setSearchState("idle"); return; }
+    if (!q) { setSearchHits([]); setSearchTruncated(false); setSearchState("idle"); return; }
     setSearchState("loading");
     try {
       const hits = await socialApi.searchAll(q);
       if (seq !== searchSeqRef.current) return; // 实时过滤竞态：旧结果不覆盖新输入
+      setSearchTruncated(hits.truncated ?? false);
       setSearchHits(hits.messages.filter((h) => h.friendId === friendId && h.messageId)
         .map((h) => ({ messageId: h.messageId as string, snippet: h.snippet, createdAt: h.createdAt })));
     } catch {
       if (seq !== searchSeqRef.current) return;
       // 后端搜索不可用时退回已加载消息内查找（诚实标注范围）
+      setSearchTruncated(false);
       setSearchHits(bubbles.filter((b) => b.row.content.includes(q))
         .map((b) => ({ messageId: b.row.id, snippet: plainTextPreview(b.row.content).slice(0, 80), createdAt: b.row.createdAt })));
       showToast("后端搜索不可用，仅在已加载消息中查找");
@@ -2047,18 +2070,22 @@ export function ChatPage({
         ) : null}
         {/* M8：生成中且尚无流式内容 → typing 三点气泡（Demo .typing） */}
         {busy && streamBubbles.length === 0 && (!streamReasoning || !showThinkingOn) ? (
-          <div className="msg-row msg-row--no-select msg-row--friend" data-testid="chat-typing" aria-live="polite" role="status">
+          <div className="msg-row msg-row--no-select msg-row--friend" data-testid={retryHint ? "chat-retry-hint" : "chat-typing"} aria-live="polite" role="status">
             {init.avatar ? (
               <img src={init.avatar} alt="" className="msg-avatar" onError={hideBrokenImg} />
             ) : (
               <MsgAvatarPlaceholder name={friendDisplay} />
             )}
             <div className="msg-bubble-wrap">
-              <span className="typing" aria-label="正在输入">
-                <span className="typing__dot" />
-                <span className="typing__dot" />
-                <span className="typing__dot" />
-              </span>
+              {retryHint ? (
+                <span className="msg-bubble msg-bubble--friend" role="status">{retryHint}</span>
+              ) : (
+                <span className="typing" aria-label="正在输入">
+                  <span className="typing__dot" />
+                  <span className="typing__dot" />
+                  <span className="typing__dot" />
+                </span>
+              )}
             </div>
           </div>
         ) : null}
@@ -2740,10 +2767,10 @@ export function ChatPage({
               <li>① 核心锚点 · 长期保留：{memStats ? `${memStats.anchorCount} 条` : ctxLoadError ? "读取失败" : "加载中…"}</li>
               <li>② 活跃上下文 · 随对话更新：{memStats ? `${memStats.activeCount} 条` : ctxLoadError ? "读取失败" : "加载中…"}</li>
               <li>③ 临时状态 · 当下情绪与场景：{memStats ? `${memStats.ephemeralCount} 条` : ctxLoadError ? "读取失败" : "加载中…"}</li>
-              <li>对话摘要：{memStats ? `${memStats.summaryCount} 条` : ctxLoadError ? "读取失败" : "加载中…"}；每轮注入上限 {formatTokens(memoryBudget)} Token · 只算记忆三层</li>
+              <li>对话摘要：{memStats ? `${memStats.summaryCount} 条` : ctxLoadError ? "读取失败" : "加载中…"}；每轮注入上限 {formatTokens(memoryBudget)} Token · 只算记忆三层，摘要另有 {formatTokens(summaryBudget)} Token 上限</li>
             </ul>
             <p className="sheet__hint">
-              不占这 {formatTokens(memoryBudget)} 的：人设与世界设定、已启用提示词包、最近 15 条对话与摘要。
+              不占这 {formatTokens(memoryBudget)} 的：人设与世界设定、已启用提示词包、最近 {recentRounds} 轮对话与摘要（摘要上限 {formatTokens(summaryBudget)} Token，均可在设置里调整；朋友单独设置的携带轮数优先）。
               超限时先裁临时状态、再裁活跃命中的低权重条，核心锚点最后裁；单条记忆最长 120 字。
               锚点为核心锚点层（长期保留），下方可查看 / 添加 / 删除 / 清空，全部走后端记忆接口。
             </p>
@@ -2873,6 +2900,9 @@ export function ChatPage({
                 {searchState === "loading" ? "查找中…" : "查找"}
               </button>
             </div>
+            {searchTruncated && searchState === "done" ? (
+              <p className="sheet__hint" role="status" data-testid="chat-search-truncated">记录太多，本次只搜了最近的一部分，结果可能不完整——换更具体的关键词再试</p>
+            ) : null}
             {searchState === "idle" ? (
               <div className="chat-panel-empty" data-testid="chat-search-idle"><p>输入关键词查找与{friendDisplay}的聊天记录</p></div>
             ) : searchState === "done" && searchHits.length === 0 ? (

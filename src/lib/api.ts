@@ -82,7 +82,7 @@ export interface SamplingInput {
   presencePenalty: number | null;
   frequencyPenalty: number | null;
   maxReplyTokens: number | null;
-  /** M9⑪：携带轮数（历史进上下文的轮数上限；null = 跟随全局 HISTORY_LIMIT） */
+  /** M9⑪：携带轮数（历史进上下文的轮数上限；null = 跟随全局 chat.recent_rounds，默认 15） */
   carryTurns?: number | null;
 }
 
@@ -349,7 +349,7 @@ function hydrateFriend(rawIn: FriendFullRaw): FriendFull {
 
 /**
  * 记忆三层注入预算（Token）：只计记忆三层（核心锚点/活跃上下文/临时状态），
- * 不含人设、世界书、提示词包、最近对话与摘要（摘要另有独立 200 上限）。
+ * 不含人设、世界书、提示词包、最近对话与摘要（摘要另有独立上限，见下）。
  * 用户可调：settings 键 `memory.token_budget`，默认 600、范围 200–2000，
  * 与 Rust engine::memory::TOKEN_BUDGET / parse_token_budget 同口径；
  * 前端唯一口径，页面读设置值经 parseMemoryTokenBudget 归一，勿再写死 600。
@@ -357,8 +357,26 @@ function hydrateFriend(rawIn: FriendFullRaw): FriendFull {
 export const MEMORY_TOKEN_BUDGET_DEFAULT = 600;
 export const MEMORY_TOKEN_BUDGET_MIN = 200;
 export const MEMORY_TOKEN_BUDGET_MAX = 2000;
-/** 摘要注入独立上限（不占三层预算）；本轮注入合计上限 = 三层预算 + 此值。 */
-export const MEMORY_SUMMARY_TOKEN_BUDGET = 200;
+/**
+ * 摘要注入独立上限（不占三层预算）；本轮注入合计上限 = 三层预算 + 摘要上限。
+ * 用户可调：settings 键 `memory.summary_token_budget`，默认 200、范围 0–1000
+ * （0=不注入摘要），与 Rust parse_summary_token_budget 同口径；
+ * 占用详情分母须读设置值经 parseSummaryTokenBudget 归一，勿写死 200。
+ */
+export const MEMORY_SUMMARY_TOKEN_BUDGET_DEFAULT = 200;
+export const MEMORY_SUMMARY_TOKEN_BUDGET_MIN = 0;
+export const MEMORY_SUMMARY_TOKEN_BUDGET_MAX = 1000;
+/** 兼容旧引用：仅摘要上限默认值，展示口径须读设置值。 */
+export const MEMORY_SUMMARY_TOKEN_BUDGET = MEMORY_SUMMARY_TOKEN_BUDGET_DEFAULT;
+/**
+ * 最近对话轮数（一问一答=1 轮）：每轮原样带给模型的历史长度。
+ * 用户可调：settings 键 `chat.recent_rounds`，默认 15、范围 5–100；
+ * 朋友级 persona.sampling.carryTurns 显式设置时优先于此全局值。
+ * 与 Rust parse_recent_rounds 同口径。
+ */
+export const RECENT_ROUNDS_DEFAULT = 15;
+export const RECENT_ROUNDS_MIN = 5;
+export const RECENT_ROUNDS_MAX = 100;
 /** 兼容旧引用：仅默认值，展示口径须读设置值。 */
 export const MEMORY_INJECT_CAP = MEMORY_TOKEN_BUDGET_DEFAULT;
 
@@ -367,6 +385,20 @@ export function parseMemoryTokenBudget(raw: string | null | undefined): number {
   const n = raw == null ? NaN : Number.parseInt(raw.trim(), 10);
   if (!Number.isFinite(n)) return MEMORY_TOKEN_BUDGET_DEFAULT;
   return Math.min(MEMORY_TOKEN_BUDGET_MAX, Math.max(MEMORY_TOKEN_BUDGET_MIN, n));
+}
+
+/** 解析 settings `memory.summary_token_budget` 原始值：缺失/非法回默认 200，越界钳制 0–1000。 */
+export function parseSummaryTokenBudget(raw: string | null | undefined): number {
+  const n = raw == null ? NaN : Number.parseInt(raw.trim(), 10);
+  if (!Number.isFinite(n)) return MEMORY_SUMMARY_TOKEN_BUDGET_DEFAULT;
+  return Math.min(MEMORY_SUMMARY_TOKEN_BUDGET_MAX, Math.max(MEMORY_SUMMARY_TOKEN_BUDGET_MIN, n));
+}
+
+/** 解析 settings `chat.recent_rounds` 原始值：缺失/非法回默认 15，越界钳制 5–100。 */
+export function parseRecentRounds(raw: string | null | undefined): number {
+  const n = raw == null ? NaN : Number.parseInt(raw.trim(), 10);
+  if (!Number.isFinite(n)) return RECENT_ROUNDS_DEFAULT;
+  return Math.min(RECENT_ROUNDS_MAX, Math.max(RECENT_ROUNDS_MIN, n));
 }
 
 /** 人设粗略 Token 估算（与 Rust rough_tokens 同口径；仅 UI 标注「粗略估算」，T5B 不落库）。 */
@@ -578,6 +610,16 @@ export interface ChatStreamEvent {
   usage?: { prompt_tokens: number; completion_tokens: number; total_tokens: number } | null;
   reasoning?: string | null;
   firstToken?: boolean | null;
+  /** 退避重试提示（空内容事件）：typing 区显示状态行，不进正文 */
+  retry?: ChatRetryNotice | null;
+}
+
+/** 模型调用退避重试提示（429/5xx/网络，引擎 router 发出）。 */
+export interface ChatRetryNotice {
+  attempt: number;
+  maxAttempts: number;
+  delayMs: number;
+  reason: string;
 }
 
 export interface ChatFinishedEvent {
@@ -622,6 +664,71 @@ export async function onChatEvent<T>(
   event: "chat://stream" | "chat://finished",
   handler: (payload: T) => void,
 ): Promise<() => void> {
+  return onTauriEvent(event, handler);
+}
+
+/** 1.0.21 流式备份导出进度（backup://export-progress，rows/files 为累计值）。 */
+export interface BackupProgressView {
+  phase: "table" | "file" | "manifest" | "done" | string;
+  table: string | null;
+  rowsDone: number;
+  rowsTotal: number;
+  filesDone: number;
+  filesTotal: number;
+  bytesWritten: number;
+}
+
+export async function onBackupProgress(
+  handler: (payload: BackupProgressView) => void,
+): Promise<() => void> {
+  return onTauriEvent("backup://export-progress", handler);
+}
+
+/** 流式导入进度（backup://import-progress，rows/files 为累计值）。 */
+export async function onBackupImportProgress(
+  handler: (payload: BackupProgressView) => void,
+): Promise<() => void> {
+  return onTauriEvent("backup://import-progress", handler);
+}
+
+/**
+ * 备份文件分片上传（>1GB 流式导入）：4MiB 切片逐块 b64 追加到后端
+ * .part 文件，前端内存只驻留一片，不再整文件 readAsDataURL。
+ * 返回 uploadId 供 previewUpload/importUpload；失败自动 abort 清理。
+ */
+export async function uploadBackupFile(
+  file: File,
+  onProgress?: (sentBytes: number, totalBytes: number) => void,
+): Promise<string> {
+  const CHUNK = 4 * 1024 * 1024;
+  const uploadId = await invoke<string>("backup_upload_begin");
+  try {
+    let offset = 0;
+    while (offset < file.size) {
+      const slice = file.slice(offset, Math.min(offset + CHUNK, file.size));
+      const dataUrl = await new Promise<string>((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result));
+        reader.onerror = () => reject(new Error("读取文件失败"));
+        reader.readAsDataURL(slice);
+      });
+      const b64 = dataUrl.slice(dataUrl.indexOf(",") + 1);
+      offset += slice.size;
+      await invoke<number>("backup_upload_chunk", { uploadId, b64 });
+      onProgress?.(offset, file.size);
+    }
+    if (file.size === 0) onProgress?.(0, 0);
+    return uploadId;
+  } catch (e) {
+    await invoke<void>("backup_upload_abort", { uploadId }).catch(() => undefined);
+    throw e;
+  }
+}
+
+async function onTauriEvent<T>(
+  event: string,
+  handler: (payload: T) => void,
+): Promise<() => void> {
   const g = globalThis as unknown as { __TAURI_INTERNALS__?: unknown };
   if (!g.__TAURI_INTERNALS__) return () => undefined;
   const { listen } = await import("@tauri-apps/api/event");
@@ -638,6 +745,8 @@ export const SETTING_KEYS = {
   compressPct: "token.budget.compress_pct",
   summaryMode: "chat.summary_mode",
   memoryTokenBudget: "memory.token_budget", // 记忆三层注入预算，默认 600、钳制 200-2000（只算三层）
+  summaryTokenBudget: "memory.summary_token_budget", // 摘要注入独立上限，默认 200、钳制 0-1000（0=不注入摘要）
+  recentRounds: "chat.recent_rounds", // 最近对话轮数全局默认，默认 15、钳制 5-100（朋友级 carryTurns 优先）
   showTokenUsage: "chat.show_token_usage",
   showThinking: "chat.show_thinking",
   // P14（M3）
@@ -698,6 +807,8 @@ export interface SearchHits {
   messages: SearchHit[];
   /** M9⑨：全局搜索覆盖动态（备注命中在 friends 内） */
   moments: SearchHit[];
+  /** 1.0.21：有界扫描预算耗尽/候选封顶，结果可能不完整（旧后端缺失=未截断） */
+  truncated?: boolean;
 }
 
 export interface MomentRow {
@@ -793,18 +904,39 @@ export interface PluginManifestInfo {
   signature?: string;
 }
 
+/** 插件治理信任分级（后端唯一口径）：official=官方签名钉扎命中；
+ *  verified=完整性签名有效但非官方；unverified=未签名/签名无效/被篡改。 */
+export type PluginTrust = "official" | "verified" | "unverified";
+
 export interface InstalledPluginInfo extends PluginManifestInfo {
   enabled: boolean;
   /** M9⑫：签名有效（未签名/篡改 = false，UI 扩展位隔离不注入） */
   verified: boolean;
+  /** 信任分级；旧数据缺失时前端按 verified 降级推导，永不推导为 official。 */
+  trust?: PluginTrust;
+  /** 受限模式（非 official）：禁高风险挂点、禁自动/批量更新。 */
+  restricted?: boolean;
+  autoUpdateAllowed?: boolean;
+  /** 已声明但被受限模式拦截的挂点 id。 */
+  blockedSlots?: string[];
   /** 完整清单（含声明式 UI 扩展位条目） */
   manifest: PluginManifestInfo;
 }
 
+/** 本地导入预览：manifest + 信任分级（确认安装前明示受限面）。 */
+export interface PluginInspectInfo extends PluginManifestInfo {
+  trust: PluginTrust;
+  restricted: boolean;
+  autoUpdateAllowed: boolean;
+  blockedSlots: string[];
+}
+
 export const pluginApi = {
-  installB64: (b64: string) => invoke<PluginManifestInfo>("plugin_install", { b64 }),
-  /** M4 审计③：本地导入先解析 manifest（含权限），展示确认后才 install。 */
-  inspectB64: (b64: string) => invoke<PluginManifestInfo>("plugin_inspect", { b64 }),
+  /** auto=true 为自动/批量更新通道，后端按信任分级拒绝非 official。 */
+  installB64: (b64: string, auto = false) =>
+    invoke<PluginManifestInfo>("plugin_install", { b64, auto }),
+  /** M4 审计③：本地导入先解析 manifest（含权限与信任分级），展示确认后才 install。 */
+  inspectB64: (b64: string) => invoke<PluginInspectInfo>("plugin_inspect", { b64 }),
   uninstall: (id: string) => invoke<void>("plugin_uninstall", { id }),
   list: () => invoke<InstalledPluginInfo[]>("plugin_list"),
   setEnabled: (id: string, enabled: boolean) => invoke<void>("plugin_set_enabled", { id, enabled }),
@@ -886,8 +1018,17 @@ export interface MemoryLayerStatsView {
   activeCount: number;
   ephemeralCount: number;
   summaryCount: number;
-  /** 本轮注入量（估算 token；上限 = 三层预算 memory.token_budget + 摘要 200） */
+  /** 本轮注入量（估算 token；上限 = 三层预算 memory.token_budget + 摘要上限 memory.summary_token_budget） */
   lastInjectTokens: number;
+}
+
+/** 记忆条目来源摘要：srcIds 指向本地 raw 缓冲原文，滚出缓冲后 sources 为空。 */
+export interface MemorySourceView {
+  id: number;
+  /** user / assistant */
+  role: string;
+  snippet: string;
+  ts: number;
 }
 
 export interface MemoryEntryView {
@@ -897,6 +1038,10 @@ export interface MemoryEntryView {
   category: string;
   importance: number;
   createdAt: number;
+  /** 来源 raw 消息编号（手动锚点为空；旧后端缺失时前端按空处理） */
+  srcIds?: number[];
+  /** 来源摘要（仍可解析到原文的部分） */
+  sources?: MemorySourceView[];
 }
 
 /** M9⑤：上下文分层用量（全部为本地粗估，只作占比参考、不计量）。
@@ -1011,6 +1156,7 @@ export interface FriendPackEstimateView {
 }
 
 export interface FriendPackExportResult {
+  /** 包 >64MB 时为空（流式落盘不回读内存）：见 b64 为空只提示 savedPath，勿分享空文件 */
   b64: string;
   fileName: string;
   savedPath: string;
@@ -1038,6 +1184,12 @@ export const m9Api = {
   memoryAnchorDelete: (friendId: string, id: string) =>
     invoke<boolean>("memory_anchor_delete", { friendId, id }),
   memoryAnchorClear: (friendId: string) => invoke<number>("memory_anchor_clear", { friendId }),
+  /** 记忆条目改（任意层 0/1/2，内容 1-2000 字） */
+  memoryEntryUpdate: (friendId: string, id: string, content: string) =>
+    invoke<boolean>("memory_entry_update", { friendId, id, content }),
+  /** 记忆条目删（任意层 0/1/2，软删后不再注入） */
+  memoryEntryDelete: (friendId: string, id: string) =>
+    invoke<boolean>("memory_entry_delete", { friendId, id }),
   /** 重新生成摘要（本地抽取，零 Token） */
   memoryRegenerateSummary: (friendId: string) =>
     invoke<RegenerateSummaryResult>("memory_regenerate_summary", { friendId }),
@@ -1098,6 +1250,7 @@ export interface BackupSectionsInput {
 }
 
 export interface BackupExportResult {
+  /** 包 >64MB 时为空（流式落盘不回读内存）：见 b64 为空只提示 savedPath，勿分享空文件 */
   b64: string;
   fileName: string;
   savedPath: string;
@@ -1160,6 +1313,20 @@ export const backupApi = {
   snapshotList: () => invoke<SnapshotItem[]>("backup_snapshot_list"),
   rollback: (snapshotName: string) =>
     invoke<BackupImportReport>("backup_rollback", { snapshotName }),
+  /** 分片上传版预览/导入（流式，>1GB 不全量进内存） */
+  previewUpload: (uploadId: string, password?: string | null) =>
+    invoke<BackupPreviewView>("backup_preview_upload", {
+      uploadId,
+      password: password ?? null,
+    }),
+  importUpload: (uploadId: string, mode: "merge" | "overwrite", password?: string | null) =>
+    invoke<BackupImportReport>("backup_import_upload", {
+      uploadId,
+      mode,
+      password: password ?? null,
+    }),
+  abortUpload: (uploadId: string) =>
+    invoke<void>("backup_upload_abort", { uploadId }),
 };
 
 // ---------------------------------------------------------------------------

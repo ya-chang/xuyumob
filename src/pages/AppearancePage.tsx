@@ -23,6 +23,7 @@ import {
 } from "../lib/theme";
 import { navHint } from "../lib/nav-hint";
 import { displayName } from "../lib/display";
+import { pluginTrust, TRUST_BADGE } from "../lib/plugin-trust";
 import { Avatar } from "../components/Avatar";
 import { SelectSheet } from "../components/SelectSheet";
 import { ImageCropper } from "../components/ImageCropper";
@@ -321,7 +322,7 @@ export function AppearancePage({ parentTab }: { parentTab?: TabKey } = {}): Reac
                 <Icon name="palette" size={20} />
                 <span className="provider-row__text">
                   <span className="provider-row__name">{t.name}</span>
-                  <span className="provider-row__meta">v{t.version} · {t.enabled ? "已启用" : "已停用"}{t.verified ? "" : " · 未签名 · 隔离运行"}</span>
+                  <span className="provider-row__meta">v{t.version} · {t.enabled ? "已启用" : "已停用"} · <span className={`plugin-trust-badge plugin-trust-badge--${pluginTrust(t)}`}>{TRUST_BADGE[pluginTrust(t)]}</span></span>
                 </span>
                 <button type="button" className="ghost-button ghost-button--sm" onClick={() => navigate("/plugins")}>管理</button>
               </div>

@@ -174,12 +174,26 @@ fn parse_usage(value: &Value) -> Option<TokenUsage> {
 /// 一个模型流增量：正文 或 思考过程。
 /// 豆包/火山方舟、DeepSeek-R1 等思考模型会先吐 `reasoning_content`（工作痕迹），
 /// 正文才走 `content`；两者必须分开透传，否则思考过程会被拼进正文或整段丢弃。
+/// 退避重试提示（前端显示「连接不稳，正在重试」）：attempt 为即将进行的
+/// 第几次重试（1 起），delay_ms 为本次等待时长，reason 为人话原因
+/// （限流/服务繁忙/网络波动），不带服务商原文防泄露细节。
+#[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct RetryNotice {
+    pub attempt: u32,
+    pub max_attempts: u32,
+    pub delay_ms: u64,
+    pub reason: String,
+}
+
 #[derive(Debug, Clone, PartialEq)]
 pub enum ModelDelta {
     Content(String),
     Reasoning(String),
     /// M5 修复轮 P1-12：usage 一解析到即透传（空正文报错/用户停止时已计费不丢）。
     Usage(TokenUsage),
+    /// 429/5xx/网络错误退避重试前发出（此前重试全程静默，用户只看到转圈）。
+    Retry(RetryNotice),
 }
 
 /// 解析一行 SSE 文本；返回 (正文增量, 思考增量, 是否收到 [DONE], token 用量)。
@@ -324,6 +338,15 @@ fn retry_delay(retries_done: u32, failure: &RetryFailure, emitted: bool) -> Opti
     })
 }
 
+/// 重试原因人话化：只给类别不给服务商原文（错误体可能含账号/额度细节）。
+fn retry_reason(failure: &RetryFailure) -> &'static str {
+    match failure {
+        RetryFailure::Network => "网络波动",
+        RetryFailure::Http { status: 429, .. } => "请求太频繁（限流）",
+        RetryFailure::Http { .. } => "服务繁忙",
+    }
+}
+
 /// Retry-After 两种形态：delta-seconds 与 HTTP-date（RFC 2822 兼容解析）。
 fn parse_retry_after(value: &str, now: chrono::DateTime<chrono::Utc>) -> Option<Duration> {
     let value = value.trim();
@@ -422,6 +445,16 @@ pub async fn chat_stream(
                 match delay {
                     Some(delay) => {
                         retries_done += 1;
+                        // 重试提示事件：sleep 前先发，前端 typing 区即时显示，
+                        // 不再让用户对着转圈猜是卡死还是在重试。
+                        if let Some(failure) = failure.as_ref() {
+                            let _ = tx.send(ModelDelta::Retry(RetryNotice {
+                                attempt: retries_done,
+                                max_attempts: MAX_RETRIES,
+                                delay_ms: delay.as_millis() as u64,
+                                reason: retry_reason(failure).to_string(),
+                            }));
+                        }
                         tokio::time::sleep(delay).await;
                     }
                     None => return Err(message),
@@ -1105,6 +1138,35 @@ mod tests {
         let (full, _) = chat_stream(&request, tx).await.unwrap();
         assert_eq!(full, "好");
         assert_eq!(count_requests(&mut rxb), 2);
+    }
+
+    #[tokio::test]
+    async fn stream_emits_retry_notice_before_backoff() {
+        // 重试提示事件：429 后、重发前先发 Retry，前端据此显示状态行
+        let (base, _rxb) = spawn_mock(vec![
+            http_response("429 Too Many Requests", "Retry-After: 0\r\n", "rate limited"),
+            http_response("503 Service Unavailable", "", "busy"),
+            ok_sse(),
+        ])
+        .await;
+        let mut request = sample_request();
+        request.base_url = Some(base);
+        let (tx, mut rx) = tokio::sync::mpsc::unbounded_channel::<ModelDelta>();
+        let (full, _) = chat_stream(&request, tx).await.unwrap();
+        assert_eq!(full, "好");
+        let mut notices = Vec::new();
+        while let Ok(delta) = rx.try_recv() {
+            if let ModelDelta::Retry(n) = delta {
+                notices.push(n);
+            }
+        }
+        assert_eq!(notices.len(), 2);
+        assert_eq!(notices[0].attempt, 1);
+        assert_eq!(notices[0].max_attempts, MAX_RETRIES);
+        assert!(notices[0].reason.contains("限流"), "{}", notices[0].reason);
+        assert_eq!(notices[1].attempt, 2);
+        assert!(notices[1].reason.contains("服务繁忙"), "{}", notices[1].reason);
+        assert!(notices[1].delay_ms >= 1000, "第二次退避至少 1s");
     }
 
     #[tokio::test]

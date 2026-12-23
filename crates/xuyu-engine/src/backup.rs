@@ -16,6 +16,7 @@
 //!   * 备份恢复零 Token（纯本地 IO）。
 
 use std::collections::BTreeMap;
+use std::io::Write as _;
 use std::path::{Path, PathBuf};
 
 use base64::Engine as _;
@@ -23,6 +24,14 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::error::EngineError;
+
+/// 流式文件版预览/导入（>1GB 包不全量进内存），实现见 backup_stream.rs。
+#[path = "backup_stream.rs"]
+mod stream_import;
+pub use stream_import::{
+    import_backup_file, import_backup_file_with_progress, preview_backup_file,
+    STREAM_MAX_ENTRIES, STREAM_MAX_SINGLE_FILE, STREAM_MAX_TOTAL_UNCOMPRESSED,
+};
 
 fn err(msg: impl Into<String>) -> EngineError {
     EngineError::InvalidInput(msg.into())
@@ -89,6 +98,53 @@ pub struct ImportReport {
     pub file_errors: Vec<String>,
 }
 
+/// 流式导出进度（回调给桥接层转发前端事件；rows/files 均为累计值，
+/// total 在导出开始前预数，bytes_written 为已写出包字节的近似累计）。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupProgress {
+    /// "table" | "file" | "manifest" | "done"
+    pub phase: String,
+    pub table: Option<String>,
+    pub rows_done: u64,
+    pub rows_total: u64,
+    pub files_done: u64,
+    pub files_total: u64,
+    pub bytes_written: u64,
+}
+
+/// 流式导出结果统计。
+#[derive(Debug, Clone, Default)]
+pub struct ExportStats {
+    pub counts: BTreeMap<String, u64>,
+    pub image_files: u64,
+    pub plugin_files: u64,
+    pub bytes_written: u64,
+}
+
+fn emit_progress(
+    progress: &mut Option<&mut dyn FnMut(&BackupProgress)>,
+    phase: &str,
+    table: Option<&str>,
+    rows_done: u64,
+    rows_total: u64,
+    files_done: u64,
+    files_total: u64,
+    bytes_written: u64,
+) {
+    if let Some(cb) = progress.as_deref_mut() {
+        cb(&BackupProgress {
+            phase: phase.to_string(),
+            table: table.map(|t| t.to_string()),
+            rows_done,
+            rows_total,
+            files_done,
+            files_total,
+            bytes_written,
+        });
+    }
+}
+
 /// 业务表全集（导入/清空范围）。
 const TABLES: &[&str] = &[
     "friends",
@@ -128,7 +184,13 @@ fn tables_for(sections: &BackupSections) -> Vec<&'static str> {
         out.extend(["friends", "lorebook_entries", "lorebook_triggers"]);
     }
     if sections.messages {
-        out.extend(["conversations", "messages", "memories", "summaries", "memory_raw"]);
+        out.extend([
+            "conversations",
+            "messages",
+            "memories",
+            "summaries",
+            "memory_raw",
+        ]);
     }
     if sections.plugins {
         out.push("plugins");
@@ -136,57 +198,164 @@ fn tables_for(sections: &BackupSections) -> Vec<&'static str> {
     out
 }
 
-/// 通用表导出：列名即 JSON 字段（INTEGER/REAL/TEXT/NULL 自动映射）。
-pub fn dump_table(conn: &rusqlite::Connection, table: &str) -> Result<Vec<Value>, EngineError> {
-    // 表名来自内部白名单，不做拼接注入面
+/// 表是否有 deleted_at 列（软删行不进备份的判定）。
+fn has_deleted_at(conn: &rusqlite::Connection, table: &str) -> Result<bool, EngineError> {
+    let mut info = conn
+        .prepare(&format!("PRAGMA table_info({table})"))
+        .map_err(|e| err(e.to_string()))?;
+    let names: Vec<String> = info
+        .query_map([], |r| r.get::<_, String>(1))
+        .map_err(|e| err(e.to_string()))?
+        .filter_map(|x| x.ok())
+        .collect();
+    Ok(names.iter().any(|n| n == "deleted_at"))
+}
+
+/// 全表导出 SQL（软删行排除，M5 修复轮 P1-30：已删数据不得随备份回流）。
+fn table_export_sql(conn: &rusqlite::Connection, table: &str) -> Result<String, EngineError> {
     if !TABLES.contains(&table) {
         return Err(err(format!("不允许导出的表：{table}")));
     }
-    // M5 修复轮 P1-30：软删行（deleted_at 非空）不进备份——旧实现导出全部行，
-    // 已删数据随备份回流（purge 的 memory_raw 级联已在 M5R-A 修）。
-    let has_deleted_at = {
-        let mut info = conn
-            .prepare(&format!("PRAGMA table_info({table})"))
-            .map_err(|e| err(e.to_string()))?;
-        let names: Vec<String> = info
-            .query_map([], |r| r.get::<_, String>(1))
-            .map_err(|e| err(e.to_string()))?
-            .filter_map(|x| x.ok())
-            .collect();
-        names.iter().any(|n| n == "deleted_at")
-    };
-    let sql = if has_deleted_at {
+    Ok(if has_deleted_at(conn, table)? {
         format!("SELECT * FROM {table} WHERE deleted_at IS NULL")
     } else {
         format!("SELECT * FROM {table}")
+    })
+}
+
+/// 预数导出行数（进度 total；与导出 SQL 同口径）。
+fn count_table_rows(conn: &rusqlite::Connection, table: &str) -> Result<u64, EngineError> {
+    let sql = table_export_sql(conn, table)?;
+    let count_sql = sql.replacen("SELECT *", "SELECT count(*)", 1);
+    conn.query_row(&count_sql, [], |r| r.get::<_, i64>(0))
+        .map(|n| n.max(0) as u64)
+        .map_err(|e| err(format!("导出计数失败 {table}: {e}")))
+}
+
+/// 单行 → JSON 对象（列名即字段；BLOB 走 base64: 前缀，与导入 sql_value 对称）。
+fn row_to_value(cols: &[String], row: &rusqlite::Row<'_>) -> Result<Value, EngineError> {
+    let mut obj = serde_json::Map::new();
+    for (i, name) in cols.iter().enumerate() {
+        let value = match row.get_ref(i).map_err(|e| err(e.to_string()))? {
+            rusqlite::types::ValueRef::Null => Value::Null,
+            rusqlite::types::ValueRef::Integer(v) => json!(v),
+            rusqlite::types::ValueRef::Real(v) => json!(v),
+            rusqlite::types::ValueRef::Text(v) => {
+                Value::String(String::from_utf8_lossy(v).to_string())
+            }
+            rusqlite::types::ValueRef::Blob(v) => Value::String(format!(
+                "base64:{}",
+                base64::engine::general_purpose::STANDARD.encode(v)
+            )),
+        };
+        obj.insert(name.clone(), value);
+    }
+    Ok(Value::Object(obj))
+}
+
+/// 导出前逐行脱敏（O4B）：providers.key_ref 置空、meta/persona 等 JSON 文本
+/// 剔除密钥键。流式导出逐行调用，与旧全量实现同口径。
+fn scrub_backup_row(table: &str, row: &mut Value) {
+    let Some(obj) = row.as_object_mut() else {
+        return;
     };
+    match table {
+        "providers" => {
+            if let Some(v) = obj.get_mut("key_ref") {
+                *v = Value::Null;
+            }
+            if let Some(Value::String(meta)) = obj.get_mut("meta") {
+                *meta = scrub_secret_keys_json(meta);
+            }
+        }
+        "friends" => {
+            for col in ["persona", "model_binding", "schedule"] {
+                if let Some(Value::String(text)) = obj.get_mut(col) {
+                    *text = scrub_secret_keys_json(text);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 通用表导出（全量 Vec 版，保留给小表/测试调用方）：列名即 JSON 字段。
+/// 大表生产路径走 stream_query_json 逐行写流，不在此拼全量。
+pub fn dump_table(conn: &rusqlite::Connection, table: &str) -> Result<Vec<Value>, EngineError> {
+    let sql = table_export_sql(conn, table)?;
     let mut stmt = conn
         .prepare(&sql)
         .map_err(|e| err(format!("导出查询失败 {table}: {e}")))?;
     let cols: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
     let mut rows = stmt
-        .query([]).map_err(|e| err(format!("导出查询失败 {table}: {e}")))?;
+        .query([])
+        .map_err(|e| err(format!("导出查询失败 {table}: {e}")))?;
     let mut out = Vec::new();
-    while let Some(row) = rows.next().map_err(|e| err(format!("导出行读取失败 {table}: {e}")))? {
-        let mut obj = serde_json::Map::new();
-        for (i, name) in cols.iter().enumerate() {
-            let value = match row.get_ref(i).map_err(|e| err(e.to_string()))? {
-                rusqlite::types::ValueRef::Null => Value::Null,
-                rusqlite::types::ValueRef::Integer(v) => json!(v),
-                rusqlite::types::ValueRef::Real(v) => json!(v),
-                rusqlite::types::ValueRef::Text(v) => {
-                    Value::String(String::from_utf8_lossy(v).to_string())
-                }
-                rusqlite::types::ValueRef::Blob(v) => Value::String(format!(
-                    "base64:{}",
-                    base64::engine::general_purpose::STANDARD.encode(v)
-                )),
-            };
-            obj.insert(name.clone(), value);
-        }
-        out.push(Value::Object(obj));
+    while let Some(row) = rows
+        .next()
+        .map_err(|e| err(format!("导出行读取失败 {table}: {e}")))?
+    {
+        out.push(row_to_value(&cols, row)?);
     }
     Ok(out)
+}
+
+/// 逐行流式写 JSON 数组：`[{row},{row}…]`，内存只驻留一行。
+/// scrub_table 非空时逐行脱敏；skip_deleted 时跳过 deleted_at 非空行
+/// （单朋友包查询未在 SQL 层过滤的表）；on_row 每行回调（收集图片名等，
+/// 只许收集轻量元数据）；progress_rows 每 1000 行及结束时回调本表累计行数。
+fn stream_query_json(
+    conn: &rusqlite::Connection,
+    table: &str,
+    sql: &str,
+    params: &[&dyn rusqlite::ToSql],
+    scrub: bool,
+    skip_deleted: bool,
+    sink: &mut dyn std::io::Write,
+    on_row: &mut dyn FnMut(&Value) -> Result<(), EngineError>,
+    progress_rows: &mut dyn FnMut(u64),
+) -> Result<u64, EngineError> {
+    let mut stmt = conn
+        .prepare(sql)
+        .map_err(|e| err(format!("导出查询失败 {table}: {e}")))?;
+    let cols: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+    let mut rows = stmt
+        .query(params)
+        .map_err(|e| err(format!("导出查询失败 {table}: {e}")))?;
+    let write = |sink: &mut dyn std::io::Write, bytes: &[u8]| {
+        sink.write_all(bytes)
+            .map_err(|e| err(format!("备份写入失败: {e}")))
+    };
+    write(sink, b"[")?;
+    let mut n: u64 = 0;
+    while let Some(row) = rows
+        .next()
+        .map_err(|e| err(format!("导出行读取失败 {table}: {e}")))?
+    {
+        let mut value = row_to_value(&cols, row)?;
+        if skip_deleted {
+            if let Some(v) = value.get("deleted_at") {
+                if !matches!(v, Value::Null) {
+                    continue;
+                }
+            }
+        }
+        if scrub {
+            scrub_backup_row(table, &mut value);
+        }
+        on_row(&value)?;
+        if n > 0 {
+            write(sink, b",")?;
+        }
+        serde_json::to_writer(&mut *sink, &value).map_err(|e| err(e.to_string()))?;
+        n += 1;
+        if n % 1000 == 0 {
+            progress_rows(n);
+        }
+    }
+    write(sink, b"]")?;
+    progress_rows(n);
+    Ok(n)
 }
 
 // ---------------------------------------------------------------------------
@@ -205,9 +374,14 @@ fn validate_zip_write(entries: &[(String, Vec<u8>)]) -> Result<(), EngineError> 
     validate_zip_write_inner(entries, true)
 }
 
-fn validate_zip_write_inner(entries: &[(String, Vec<u8>)], strict: bool) -> Result<(), EngineError> {
+fn validate_zip_write_inner(
+    entries: &[(String, Vec<u8>)],
+    strict: bool,
+) -> Result<(), EngineError> {
     if entries.len() > u16::MAX as usize {
-        return Err(err("文件条目数超过 zip 格式上限（65535），请减少动态图片后重试"));
+        return Err(err(
+            "文件条目数超过 zip 格式上限（65535），请减少动态图片后重试",
+        ));
     }
     let mut total: u64 = 0;
     let mut seen = std::collections::HashSet::new();
@@ -218,10 +392,12 @@ fn validate_zip_write_inner(entries: &[(String, Vec<u8>)], strict: bool) -> Resu
         }
         if strict
             && (name.is_empty()
-            || name.starts_with('/')
-            || name.contains('\\')
-            || name.chars().any(|c| c.is_control())
-            || name.split('/').any(|seg| seg.is_empty() || seg == "." || seg == ".."))
+                || name.starts_with('/')
+                || name.contains('\\')
+                || name.chars().any(|c| c.is_control())
+                || name
+                    .split('/')
+                    .any(|seg| seg.is_empty() || seg == "." || seg == ".."))
         {
             return Err(err(format!("导出条目路径非法：{name}")));
         }
@@ -230,7 +406,9 @@ fn validate_zip_write_inner(entries: &[(String, Vec<u8>)], strict: bool) -> Resu
         }
         total += data.len() as u64 + name.len() as u64 + 128;
         if total > u32::MAX as u64 {
-            return Err(err("数据总量超过 4GB，超出 zip 格式上限，无法导出为单个备份包"));
+            return Err(err(
+                "数据总量超过 4GB，超出 zip 格式上限，无法导出为单个备份包",
+            ));
         }
     }
     Ok(())
@@ -370,6 +548,352 @@ pub fn try_write_zip_deflated(entries: &[(String, Vec<u8>)]) -> Result<Vec<u8>, 
     Ok(out)
 }
 
+// ---------------------------------------------------------------------------
+// 流式 zip 写入（data descriptor）：逐条目写出，内存只驻留压缩缓冲。
+// 本地头 crc/大小先写 0 + flags bit3，数据后跟 descriptor，中央目录写真实值。
+// 旧导入器（plugin::read_zip_entries）对 bit3 跳过本地头一致性校验、按中央目录
+// csize 切数据，故新包旧版可读；标准 zip 工具同样支持 descriptor。
+// ---------------------------------------------------------------------------
+
+struct CountingWriter<W: std::io::Write> {
+    inner: W,
+    written: u64,
+}
+
+impl<W: std::io::Write> std::io::Write for CountingWriter<W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        let n = self.inner.write(buf)?;
+        self.written += n as u64;
+        Ok(n)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        self.inner.flush()
+    }
+}
+
+/// 流式条目写完后的元数据（manifest 哈希/计数用）。
+struct ZipEntryMeta {
+    name: String,
+    sha256: String,
+}
+
+struct CentralEntry {
+    name: String,
+    offset: u64,
+    crc: u32,
+    csize: u64,
+    usize_: u64,
+    method: u16,
+}
+
+/// 流式 zip 写器（压测 B8 zip64）：小包保持 zip32 旧格式（旧版应用可读）；
+/// 单条目/偏移/条目数任一超 zip32 上限时，该条目中央目录改 zip64 extra
+/// （0x0001，字段饱和 0xFFFFFFFF、version needed 45）、data descriptor
+/// 改 8 字节尺寸，包尾补 ZIP64 EOCD + locator。本地头始终 data-descriptor
+/// 形态（尺寸 0），中央目录为权威——标准工具与新版导入器均按中央目录读。
+/// zip64_threshold 仅测试可调小以便不写 4GB 也能覆盖 zip64 路径。
+struct ZipStreamWriter<W: std::io::Write> {
+    w: CountingWriter<W>,
+    central: Vec<CentralEntry>,
+    seen: std::collections::HashSet<String>,
+    zip64_threshold: u64,
+}
+
+/// 条目数据汇：明文字节先过 sha256/crc/计数，再进 deflate 或直写。
+enum EntryTarget<'a, W: std::io::Write> {
+    Deflate(flate2::write::DeflateEncoder<&'a mut CountingWriter<W>>),
+    Stored(&'a mut CountingWriter<W>),
+}
+
+struct EntrySink<'a, W: std::io::Write> {
+    target: EntryTarget<'a, W>,
+    crc: flate2::Crc,
+    sha: sha2::Sha256,
+    usize_: u64,
+}
+
+impl<W: std::io::Write> std::io::Write for EntrySink<'_, W> {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        use sha2::Digest as _;
+        self.crc.update(buf);
+        self.sha.update(buf);
+        self.usize_ += buf.len() as u64;
+        match &mut self.target {
+            EntryTarget::Deflate(enc) => enc.write_all(buf)?,
+            EntryTarget::Stored(w) => w.write_all(buf)?,
+        }
+        Ok(buf.len())
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        match &mut self.target {
+            EntryTarget::Deflate(enc) => enc.flush(),
+            EntryTarget::Stored(w) => w.flush(),
+        }
+    }
+}
+
+/// 条目名校验（与 validate_zip_write strict 同口径：重名/非法路径导出时即报错）。
+fn validate_entry_name(name: &str) -> Result<(), EngineError> {
+    if name.is_empty()
+        || name.len() > u16::MAX as usize
+        || name.starts_with('/')
+        || name.contains('\\')
+        || name.chars().any(|c| c.is_control())
+        || name
+            .split('/')
+            .any(|seg| seg.is_empty() || seg == "." || seg == "..")
+    {
+        return Err(err(format!("导出条目路径非法：{name}")));
+    }
+    Ok(())
+}
+
+/// 已压缩格式（图片/音视频/压缩包）stored 直写省 CPU 与膨胀，其余 deflate。
+fn entry_method(name: &str) -> u16 {
+    let lower = name.to_ascii_lowercase();
+    if [
+        ".jpg", ".jpeg", ".png", ".webp", ".gif", ".img", ".mp3", ".mp4", ".zip", ".gz",
+    ]
+    .iter()
+    .any(|e| lower.ends_with(e))
+    {
+        0
+    } else {
+        8
+    }
+}
+
+impl<W: std::io::Write> ZipStreamWriter<W> {
+    fn new(inner: W) -> Self {
+        Self {
+            w: CountingWriter { inner, written: 0 },
+            central: Vec::new(),
+            seen: std::collections::HashSet::new(),
+            zip64_threshold: u32::MAX as u64,
+        }
+    }
+
+    fn bytes_written(&self) -> u64 {
+        self.w.written
+    }
+
+    /// 写一个条目：fill 往汇里逐块/逐行写明文，写完自动补 descriptor 并登记中央目录。
+    fn write_entry(
+        &mut self,
+        name: &str,
+        method: u16,
+        fill: &mut dyn FnMut(&mut dyn std::io::Write) -> Result<(), EngineError>,
+    ) -> Result<ZipEntryMeta, EngineError> {
+        use sha2::Digest as _;
+        validate_entry_name(name)?;
+        if !self.seen.insert(name.to_string()) {
+            return Err(err(format!("导出含重名条目：{name}")));
+        }
+        let offset = self.w.written;
+        let name_bytes = name.as_bytes();
+        let mut head = Vec::with_capacity(30 + name_bytes.len());
+        head.extend_from_slice(&[0x50, 0x4b, 0x03, 0x04]);
+        head.extend_from_slice(&20u16.to_le_bytes()); // version needed
+        head.extend_from_slice(&0x0008u16.to_le_bytes()); // flags: data descriptor
+        head.extend_from_slice(&method.to_le_bytes());
+        head.extend_from_slice(&0u16.to_le_bytes()); // time
+        head.extend_from_slice(&0u16.to_le_bytes()); // date
+        head.extend_from_slice(&0u32.to_le_bytes()); // crc（descriptor/中央目录为准）
+        head.extend_from_slice(&0u32.to_le_bytes()); // csize
+        head.extend_from_slice(&0u32.to_le_bytes()); // usize
+        head.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+        head.extend_from_slice(&0u16.to_le_bytes()); // extra len
+        head.extend_from_slice(name_bytes);
+        self.w
+            .write_all(&head)
+            .map_err(|e| err(format!("备份写入失败: {e}")))?;
+        let data_start = self.w.written;
+        let (crc, sha256, usize_) = {
+            let mut sink = EntrySink {
+                target: if method == 8 {
+                    EntryTarget::Deflate(flate2::write::DeflateEncoder::new(
+                        &mut self.w,
+                        flate2::Compression::default(),
+                    ))
+                } else {
+                    EntryTarget::Stored(&mut self.w)
+                },
+                crc: flate2::Crc::new(),
+                sha: sha2::Sha256::new(),
+                usize_: 0,
+            };
+            fill(&mut sink)?;
+            let crc = sink.crc.sum();
+            let sha256 = sink
+                .sha
+                .finalize()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect::<String>();
+            let usize_ = sink.usize_;
+            if let EntryTarget::Deflate(enc) = sink.target {
+                enc.finish()
+                    .map_err(|e| err(format!("备份压缩失败: {e}")))?;
+            }
+            (crc, sha256, usize_)
+        };
+        let csize = self.w.written - data_start;
+        // data descriptor（带签名）：zip64 条目尺寸 8 字节，否则 4 字节。
+        let zip64 = usize_ > self.zip64_threshold
+            || csize > self.zip64_threshold
+            || offset > self.zip64_threshold;
+        let mut desc = Vec::with_capacity(24);
+        desc.extend_from_slice(&[0x50, 0x4b, 0x07, 0x08]);
+        desc.extend_from_slice(&crc.to_le_bytes());
+        if zip64 {
+            desc.extend_from_slice(&csize.to_le_bytes());
+            desc.extend_from_slice(&usize_.to_le_bytes());
+        } else {
+            desc.extend_from_slice(&(csize as u32).to_le_bytes());
+            desc.extend_from_slice(&(usize_ as u32).to_le_bytes());
+        }
+        self.w
+            .write_all(&desc)
+            .map_err(|e| err(format!("备份写入失败: {e}")))?;
+        self.central.push(CentralEntry {
+            name: name.to_string(),
+            offset,
+            crc,
+            csize,
+            usize_,
+            method,
+        });
+        Ok(ZipEntryMeta {
+            name: name.to_string(),
+            sha256,
+        })
+    }
+
+    /// 写中央目录 + （必要时 ZIP64 EOCD/locator）+ EOCD 并 flush，
+    /// 返回底层 writer 与总字节数。
+    fn finish(mut self) -> Result<(W, u64), EngineError> {
+        let thr = self.zip64_threshold;
+        let cd_start = self.w.written;
+        for e in &self.central {
+            let name_bytes = e.name.as_bytes();
+            let zip64 = e.usize_ > thr || e.csize > thr || e.offset > thr;
+            // zip64 extra：仅饱和字段按 usize/csize/offset 顺序出现。
+            let mut extra: Vec<u8> = Vec::new();
+            if zip64 {
+                let mut body: Vec<u8> = Vec::new();
+                if e.usize_ > thr {
+                    body.extend_from_slice(&e.usize_.to_le_bytes());
+                }
+                if e.csize > thr {
+                    body.extend_from_slice(&e.csize.to_le_bytes());
+                }
+                if e.offset > thr {
+                    body.extend_from_slice(&e.offset.to_le_bytes());
+                }
+                extra.extend_from_slice(&0x0001u16.to_le_bytes());
+                extra.extend_from_slice(&(body.len() as u16).to_le_bytes());
+                extra.extend_from_slice(&body);
+            }
+            let sat32 = |v: u64| -> u32 {
+                if v > thr {
+                    u32::MAX
+                } else {
+                    v as u32
+                }
+            };
+            let version: u16 = if zip64 { 45 } else { 20 };
+            let mut rec = Vec::with_capacity(46 + name_bytes.len() + extra.len());
+            rec.extend_from_slice(&[0x50, 0x4b, 0x01, 0x02]);
+            rec.extend_from_slice(&version.to_le_bytes()); // version made by
+            rec.extend_from_slice(&version.to_le_bytes()); // version needed
+            rec.extend_from_slice(&0x0008u16.to_le_bytes()); // flags 与本地头一致
+            rec.extend_from_slice(&e.method.to_le_bytes());
+            rec.extend_from_slice(&0u16.to_le_bytes());
+            rec.extend_from_slice(&0u16.to_le_bytes());
+            rec.extend_from_slice(&e.crc.to_le_bytes());
+            rec.extend_from_slice(&sat32(e.csize).to_le_bytes());
+            rec.extend_from_slice(&sat32(e.usize_).to_le_bytes());
+            rec.extend_from_slice(&(name_bytes.len() as u16).to_le_bytes());
+            rec.extend_from_slice(&(extra.len() as u16).to_le_bytes());
+            rec.extend_from_slice(&0u16.to_le_bytes()); // comment
+            rec.extend_from_slice(&0u16.to_le_bytes()); // disk
+            rec.extend_from_slice(&0u16.to_le_bytes()); // internal attrs
+            rec.extend_from_slice(&0u32.to_le_bytes()); // external attrs
+            rec.extend_from_slice(&sat32(e.offset).to_le_bytes());
+            rec.extend_from_slice(name_bytes);
+            rec.extend_from_slice(&extra);
+            self.w
+                .write_all(&rec)
+                .map_err(|e| err(format!("备份写入失败: {e}")))?;
+        }
+        let cd_size = self.w.written - cd_start;
+        let count = self.central.len() as u64;
+        let need_zip64_eocd = count > u16::MAX as u64
+            || cd_size > thr
+            || cd_start > thr
+            || self
+                .central
+                .iter()
+                .any(|e| e.usize_ > thr || e.csize > thr || e.offset > thr);
+        if need_zip64_eocd {
+            let eocd64_offset = self.w.written;
+            let mut rec = Vec::with_capacity(56);
+            rec.extend_from_slice(&[0x50, 0x4b, 0x06, 0x06]); // ZIP64 EOCD
+            rec.extend_from_slice(&44u64.to_le_bytes()); // record size - 12
+            rec.extend_from_slice(&45u16.to_le_bytes()); // version made by
+            rec.extend_from_slice(&45u16.to_le_bytes()); // version needed
+            rec.extend_from_slice(&0u32.to_le_bytes()); // disk
+            rec.extend_from_slice(&0u32.to_le_bytes()); // cd disk
+            rec.extend_from_slice(&count.to_le_bytes());
+            rec.extend_from_slice(&count.to_le_bytes());
+            rec.extend_from_slice(&cd_size.to_le_bytes());
+            rec.extend_from_slice(&cd_start.to_le_bytes());
+            self.w
+                .write_all(&rec)
+                .map_err(|e| err(format!("备份写入失败: {e}")))?;
+            let mut loc = Vec::with_capacity(20);
+            loc.extend_from_slice(&[0x50, 0x4b, 0x06, 0x07]); // ZIP64 locator
+            loc.extend_from_slice(&0u32.to_le_bytes()); // eocd64 disk
+            loc.extend_from_slice(&eocd64_offset.to_le_bytes());
+            loc.extend_from_slice(&1u32.to_le_bytes()); // total disks
+            self.w
+                .write_all(&loc)
+                .map_err(|e| err(format!("备份写入失败: {e}")))?;
+        }
+        let sat16 = |v: u64| -> u16 {
+            if v > u16::MAX as u64 {
+                u16::MAX
+            } else {
+                v as u16
+            }
+        };
+        let sat32 = |v: u64| -> u32 {
+            if v > thr {
+                u32::MAX
+            } else {
+                v as u32
+            }
+        };
+        let mut eocd = Vec::with_capacity(22);
+        eocd.extend_from_slice(&[0x50, 0x4b, 0x05, 0x06]);
+        eocd.extend_from_slice(&0u16.to_le_bytes());
+        eocd.extend_from_slice(&0u16.to_le_bytes());
+        eocd.extend_from_slice(&sat16(count).to_le_bytes());
+        eocd.extend_from_slice(&sat16(count).to_le_bytes());
+        eocd.extend_from_slice(&sat32(cd_size).to_le_bytes());
+        eocd.extend_from_slice(&sat32(cd_start).to_le_bytes());
+        eocd.extend_from_slice(&0u16.to_le_bytes());
+        self.w
+            .write_all(&eocd)
+            .map_err(|e| err(format!("备份写入失败: {e}")))?;
+        self.w
+            .flush()
+            .map_err(|e| err(format!("备份写入失败: {e}")))?;
+        let total = self.w.written;
+        Ok((self.w.inner, total))
+    }
+}
+
 /// SHA-256（hex）。导出/导入完整性校验共用；M5 修复轮 P1-26 回归测试需重算条目哈希，公开。
 pub fn sha256_hex(data: &[u8]) -> String {
     use sha2::Digest;
@@ -386,22 +910,25 @@ pub fn sha256_hex(data: &[u8]) -> String {
 // 导出
 // ---------------------------------------------------------------------------
 
-fn collect_dir_files(
-    dir: &Path,
-    prefix: &str,
-    out: &mut Vec<(String, Vec<u8>)>,
-) -> Result<(), EngineError> {
-    collect_dir_rec(dir, Path::new(""), prefix, out, 0)
+/// 待流式写入的文件条目（只登记路径与大小，不读内容进内存）。
+struct FileEntry {
+    zip_name: String,
+    path: PathBuf,
 }
 
-/// 递归收集目录下全部文件（M5-0.5）：嵌套子目录保留相对路径，zip 内统一 '/' 分隔。
+fn list_dir_files(dir: &Path, prefix: &str, out: &mut Vec<FileEntry>) -> Result<(), EngineError> {
+    list_dir_rec(dir, Path::new(""), prefix, out, 0)
+}
+
+/// 递归登记目录下全部文件（M5-0.5）：嵌套子目录保留相对路径，zip 内统一 '/' 分隔。
 /// 读失败/符号链接/超限一律报错：旧实现静默跳过，备份缺文件却报导出成功，
-/// manifest 哈希还与缺失后的文件集自洽，用户无从发现。
-fn collect_dir_rec(
+/// manifest 哈希还与缺失后的文件集自洽，用户无从发现。登记阶段不读文件内容，
+/// 内容在写入阶段逐文件分块拷贝（流式导出内存与文件总量无关）。
+fn list_dir_rec(
     dir: &Path,
     rel: &Path,
     prefix: &str,
-    out: &mut Vec<(String, Vec<u8>)>,
+    out: &mut Vec<FileEntry>,
     depth: usize,
 ) -> Result<(), EngineError> {
     if depth > 8 {
@@ -419,8 +946,8 @@ fn collect_dir_rec(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(()),
         Err(e) => return Err(err(format!("读取目录失败 {}: {e}", dir.display()))),
     }
-    let rd = std::fs::read_dir(dir)
-        .map_err(|e| err(format!("读取目录失败 {}: {e}", dir.display())))?;
+    let rd =
+        std::fs::read_dir(dir).map_err(|e| err(format!("读取目录失败 {}: {e}", dir.display())))?;
     let mut paths: Vec<PathBuf> = Vec::new();
     for entry in rd {
         let entry = entry.map_err(|e| err(format!("读取目录失败 {}: {e}", dir.display())))?;
@@ -448,19 +975,60 @@ fn collect_dir_rec(
         let meta = std::fs::symlink_metadata(&path)
             .map_err(|e| err(format!("读取文件失败 {}: {e}", path.display())))?;
         if meta.is_dir() {
-            collect_dir_rec(&path, &child_rel, prefix, out, depth + 1)?;
+            list_dir_rec(&path, &child_rel, prefix, out, depth + 1)?;
         } else if meta.is_file() {
             if meta.len() > 512 * 1024 * 1024 {
-                return Err(err(format!("单个文件超过 512MB，无法备份：{}", path.display())));
+                return Err(err(format!(
+                    "单个文件超过 512MB，无法备份：{}",
+                    path.display()
+                )));
             }
             if out.len() >= 100_000 {
                 return Err(err("文件数超过备份上限（100000）"));
             }
-            let data = std::fs::read(&path)
-                .map_err(|e| err(format!("读取文件失败 {}: {e}", path.display())))?;
             let rel_str = child_rel.to_string_lossy().replace('\\', "/");
-            out.push((format!("{prefix}{rel_str}"), data));
+            out.push(FileEntry {
+                zip_name: format!("{prefix}{rel_str}"),
+                path: path.clone(),
+            });
         }
+    }
+    Ok(())
+}
+
+/// 分块拷贝单个文件进条目汇（64KB 缓冲）；写入期间文件被改大超 512MB 同样拒绝，
+/// manifest 哈希以实际写入字节为准，包内自洽。
+fn stream_file_into(entry: &FileEntry, sink: &mut dyn std::io::Write) -> Result<(), EngineError> {
+    use std::io::Read as _;
+    // 打开前再验 symlink：登记与写入之间被换成链接不得跟随读出数据目录外文件。
+    let meta = std::fs::symlink_metadata(&entry.path)
+        .map_err(|e| err(format!("读取文件失败 {}: {e}", entry.path.display())))?;
+    if meta.file_type().is_symlink() || !meta.is_file() {
+        return Err(err(format!(
+            "文件已变为符号链接或非常规文件，拒绝备份：{}",
+            entry.path.display()
+        )));
+    }
+    let mut f = std::fs::File::open(&entry.path)
+        .map_err(|e| err(format!("读取文件失败 {}: {e}", entry.path.display())))?;
+    let mut buf = [0u8; 64 * 1024];
+    let mut total: u64 = 0;
+    loop {
+        let n = f
+            .read(&mut buf)
+            .map_err(|e| err(format!("读取文件失败 {}: {e}", entry.path.display())))?;
+        if n == 0 {
+            break;
+        }
+        total += n as u64;
+        if total > 512 * 1024 * 1024 {
+            return Err(err(format!(
+                "单个文件超过 512MB，无法备份：{}",
+                entry.path.display()
+            )));
+        }
+        sink.write_all(&buf[..n])
+            .map_err(|e| err(format!("备份写入失败: {e}")))?;
     }
     Ok(())
 }
@@ -481,7 +1049,13 @@ pub(crate) fn scrub_secret_keys_json(text: &str) -> String {
                         .to_ascii_lowercase();
                     if matches!(
                         norm.as_str(),
-                        "apikey" | "accesstoken" | "authtoken" | "secret" | "password" | "passwd" | "keyref"
+                        "apikey"
+                            | "accesstoken"
+                            | "authtoken"
+                            | "secret"
+                            | "password"
+                            | "passwd"
+                            | "keyref"
                     ) {
                         map.remove(&k);
                         changed = true;
@@ -511,68 +1085,56 @@ pub(crate) fn scrub_secret_keys_json(text: &str) -> String {
     }
 }
 
-/// 导出备份包字节。API Key（key_ref）永不进包（O4B）。
+/// 导出备份包字节（兼容入口）：内部走流式核心写进 Vec，内存随包大小增长，
+/// 大数据量生产路径应改用 export_backup_to_writer 直写文件。API Key 永不进包（O4B）。
 pub fn export_backup(
     conn: &rusqlite::Connection,
     data_dir: &Path,
     sections: &BackupSections,
     app_version: &str,
 ) -> Result<Vec<u8>, EngineError> {
-    let mut files: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for table in tables_for(sections) {
-        let mut rows = dump_table(conn, table)?;
-        if table == "providers" {
-            // O4B：剔除 key_ref（恢复后 Key 重填）；meta 里若混入密钥键一并剔除。
-            for row in &mut rows {
-                if let Some(obj) = row.as_object_mut() {
-                    if let Some(v) = obj.get_mut("key_ref") {
-                        *v = Value::Null;
-                    }
-                    if let Some(Value::String(meta)) = obj.get_mut("meta") {
-                        *meta = scrub_secret_keys_json(meta);
-                    }
-                }
-            }
-        }
-        if table == "friends" {
-            for row in &mut rows {
-                if let Some(obj) = row.as_object_mut() {
-                    for col in ["persona", "model_binding", "schedule"] {
-                        if let Some(Value::String(text)) = obj.get_mut(col) {
-                            *text = scrub_secret_keys_json(text);
-                        }
-                    }
-                }
-            }
-        }
-        counts.insert(table.to_string(), rows.len());
-        files.push((
-            format!("{table}.json"),
-            serde_json::to_vec(&rows).map_err(|e| err(e.to_string()))?,
-        ));
-    }
+    let mut buf: Vec<u8> = Vec::new();
+    export_backup_to_writer(conn, data_dir, sections, app_version, &mut buf, None)?;
+    Ok(buf)
+}
 
-    let mut image_files = 0usize;
-    let mut plugin_files = 0usize;
+/// 流式导出备份包：逐表逐行写 deflate 流、逐文件分块拷贝、manifest 最后一条。
+/// 内存与数据总量无关（只驻留一行 JSON + 64KB 缓冲 + 条目清单）。
+/// 先登记文件清单并预数行数：校验错误尽量在写出任何字节前暴露，进度 total 准确。
+/// 中途失败时 writer 里是半截包，调用方须丢弃（桥接层写 tmp 后 rename）。
+pub fn export_backup_to_writer<W: std::io::Write>(
+    conn: &rusqlite::Connection,
+    data_dir: &Path,
+    sections: &BackupSections,
+    app_version: &str,
+    writer: W,
+    mut progress: Option<&mut dyn FnMut(&BackupProgress)>,
+) -> Result<ExportStats, EngineError> {
+    // ---- 登记文件清单（不读内容） ----
+    let mut files: Vec<FileEntry> = Vec::new();
+    let mut image_files = 0u64;
+    let mut plugin_files = 0u64;
     if sections.moments_images {
-        let mut tmp = Vec::new();
-        collect_dir_files(&data_dir.join("moments"), "images/", &mut tmp)?;
-        image_files = tmp.len();
-        files.extend(tmp);
+        let before = files.len();
+        list_dir_files(&data_dir.join("moments"), "images/", &mut files)?;
+        image_files = (files.len() - before) as u64;
     }
     if sections.messages {
-        // M5 修复轮 P1-33：聊天背景文件随「聊天记忆」备份往返（旧主题/背景不进备份，恢复即丢）。
-        let mut tmp = Vec::new();
-        collect_dir_files(&data_dir.join("chat-bg"), "chat-bg/", &mut tmp)?;
-        files.extend(tmp);
+        // M5 修复轮 P1-33：聊天背景文件随「聊天记忆」备份往返。
+        list_dir_files(&data_dir.join("chat-bg"), "chat-bg/", &mut files)?;
     }
     if sections.friends {
-        // 情绪状态文件（emotions/<id>.json）随朋友备份：旧实现漏备份，换机/恢复即丢。
-        let mut tmp = Vec::new();
-        collect_dir_files(&data_dir.join("emotions"), "emotions/", &mut tmp)?;
-        tmp.retain(|(name, _)| name.ends_with(".json"));
-        files.extend(tmp);
+        // 情绪状态文件（emotions/<id>.json）随朋友备份。
+        let before = files.len();
+        list_dir_files(&data_dir.join("emotions"), "emotions/", &mut files)?;
+        let mut i = before;
+        while i < files.len() {
+            if files[i].zip_name.ends_with(".json") {
+                i += 1;
+            } else {
+                files.remove(i);
+            }
+        }
     }
     if sections.plugins {
         let plugins_root = data_dir.join("plugins");
@@ -612,25 +1174,96 @@ pub fn export_backup(
                 ids
             };
             for dir in dirs {
-                let id = dir.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                let id = dir
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default();
                 if id.starts_with('.') || !registered.contains(&id) {
                     continue;
                 }
                 if crate::plugin::check_plugin_id(&id).is_err() {
                     return Err(err(format!("插件目录名非法，无法备份：{id}")));
                 }
-                let mut tmp = Vec::new();
-                collect_dir_files(&dir, &format!("plugin-files/{id}/"), &mut tmp)?;
-                plugin_files += tmp.len();
-                files.extend(tmp);
+                let before = files.len();
+                list_dir_files(&dir, &format!("plugin-files/{id}/"), &mut files)?;
+                plugin_files += (files.len() - before) as u64;
             }
         }
     }
 
-    // manifest 的 files 校验和（不含 manifest 自身）
+    // ---- 预数行数（进度 total） ----
+    let tables = tables_for(sections);
+    let mut rows_total: u64 = 0;
+    for table in &tables {
+        rows_total += count_table_rows(conn, table)?;
+    }
+    let files_total = files.len() as u64;
+
+    // ---- 逐表逐行写 ----
+    let mut zip = ZipStreamWriter::new(std::io::BufWriter::with_capacity(64 * 1024, writer));
+    let mut metas: Vec<ZipEntryMeta> = Vec::new();
+    let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+    let mut rows_done: u64 = 0;
+    for table in &tables {
+        let sql = table_export_sql(conn, table)?;
+        let base_rows = rows_done;
+        let base_bytes = zip.bytes_written();
+        let mut n: u64 = 0;
+        let meta = zip.write_entry(&format!("{table}.json"), 8, &mut |sink| {
+            n = stream_query_json(
+                conn,
+                table,
+                &sql,
+                &[],
+                true,
+                false,
+                sink,
+                &mut |_| Ok(()),
+                &mut |done_in_table| {
+                    emit_progress(
+                        &mut progress,
+                        "table",
+                        Some(table),
+                        base_rows + done_in_table,
+                        rows_total,
+                        0,
+                        files_total,
+                        base_bytes,
+                    );
+                },
+            )?;
+            Ok(())
+        })?;
+        rows_done += n;
+        counts.insert(table.to_string(), n);
+        metas.push(meta);
+    }
+
+    // ---- 逐文件分块写 ----
+    let mut files_done: u64 = 0;
+    for entry in &files {
+        let method = entry_method(&entry.zip_name);
+        let meta = zip.write_entry(&entry.zip_name, method, &mut |sink| {
+            stream_file_into(entry, sink)
+        })?;
+        metas.push(meta);
+        files_done += 1;
+        emit_progress(
+            &mut progress,
+            "file",
+            None,
+            rows_done,
+            rows_total,
+            files_done,
+            files_total,
+            zip.bytes_written(),
+        );
+    }
+
+    // ---- manifest 最后一条（哈希此时齐全） ----
     let mut file_hashes = serde_json::Map::new();
-    for (name, data) in &files {
-        file_hashes.insert(name.clone(), Value::String(sha256_hex(data)));
+    for meta in &metas {
+        file_hashes.insert(meta.name.clone(), Value::String(meta.sha256.clone()));
     }
     let section_names: Vec<String> = {
         let mut v: Vec<String> = Vec::new();
@@ -652,7 +1285,10 @@ pub fn export_backup(
     manifest.insert("format".into(), json!(BACKUP_FORMAT));
     manifest.insert("formatVersion".into(), json!(BACKUP_FORMAT_VERSION));
     manifest.insert("appVersion".into(), json!(app_version));
-    manifest.insert("schemaVersion".into(), json!(crate::db::migrate::current_version(conn).map_err(|e| err(e.to_string()))?));
+    manifest.insert(
+        "schemaVersion".into(),
+        json!(crate::db::migrate::current_version(conn).map_err(|e| err(e.to_string()))?),
+    );
     manifest.insert("createdAt".into(), json!(crate::time::now_ms()));
     manifest.insert("sections".into(), json!(section_names));
     manifest.insert("imageFiles".into(), json!(image_files));
@@ -662,13 +1298,62 @@ pub fn export_backup(
         "note".into(),
         json!("API Key 不在备份中（O4B）：恢复后请在模型服务页重填 Key"),
     );
+    let manifest_bytes =
+        serde_json::to_vec(&Value::Object(manifest)).map_err(|e| err(e.to_string()))?;
+    emit_progress(
+        &mut progress,
+        "manifest",
+        None,
+        rows_done,
+        rows_total,
+        files_done,
+        files_total,
+        zip.bytes_written(),
+    );
+    zip.write_entry("manifest.json", 8, &mut |sink| {
+        sink.write_all(&manifest_bytes)
+            .map_err(|e| err(format!("备份写入失败: {e}")))
+    })?;
+    let (mut buf_writer, bytes_written) = zip.finish()?;
+    buf_writer
+        .flush()
+        .map_err(|e| err(format!("备份写入失败: {e}")))?;
+    emit_progress(
+        &mut progress,
+        "done",
+        None,
+        rows_done,
+        rows_total,
+        files_done,
+        files_total,
+        bytes_written,
+    );
+    Ok(ExportStats {
+        counts,
+        image_files,
+        plugin_files,
+        bytes_written,
+    })
+}
 
-    let mut entries: Vec<(String, Vec<u8>)> = vec![(
-        "manifest.json".into(),
-        serde_json::to_vec(&Value::Object(manifest)).map_err(|e| err(e.to_string()))?,
-    )];
-    entries.extend(files);
-    try_write_zip_deflated(&entries)
+/// 流式加密导出：zip 流直接喂 XUYUENC3 分块 AEAD 写器，包字节不进内存。
+/// 进度 bytes_written 为明文 zip 字节近似（密文字节略多：每 64KB 块 +20 字节帧头/标签）。
+pub fn export_backup_encrypted_to_writer<W: std::io::Write>(
+    conn: &rusqlite::Connection,
+    data_dir: &Path,
+    sections: &BackupSections,
+    app_version: &str,
+    password: &str,
+    writer: W,
+    progress: Option<&mut dyn FnMut(&BackupProgress)>,
+) -> Result<ExportStats, EngineError> {
+    let mut enc = EncryptWriter::new(writer, password)?;
+    let stats = export_backup_to_writer(conn, data_dir, sections, app_version, &mut enc, progress)?;
+    let (_inner, cipher_bytes) = enc.finish()?;
+    Ok(ExportStats {
+        bytes_written: cipher_bytes,
+        ..stats
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -746,7 +1431,10 @@ fn parse_and_verify(bytes: &[u8]) -> Result<(Value, Vec<(String, Vec<u8>)>), Eng
     }
     for (key, prefix) in [("imageFiles", "images/"), ("pluginFiles", "plugin-files/")] {
         if let Some(declared) = manifest.get(key).and_then(|v| v.as_u64()) {
-            let actual = entries.iter().filter(|(n, _)| n.starts_with(prefix)).count() as u64;
+            let actual = entries
+                .iter()
+                .filter(|(n, _)| n.starts_with(prefix))
+                .count() as u64;
             if declared != actual {
                 return Err(err(format!(
                     "备份包 {key} 声明数与实际文件数不符，整包已拒绝"
@@ -828,7 +1516,10 @@ pub fn preview_backup(bytes: &[u8]) -> Result<BackupPreview, EngineError> {
         }
     }
     let sections = manifest_sections(&manifest);
-    let format_version = manifest.get("formatVersion").and_then(|v| v.as_i64()).unwrap_or(1);
+    let format_version = manifest
+        .get("formatVersion")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(1);
     Ok(BackupPreview {
         format: BACKUP_FORMAT.to_string(),
         format_version,
@@ -837,19 +1528,34 @@ pub fn preview_backup(bytes: &[u8]) -> Result<BackupPreview, EngineError> {
             .and_then(|v| v.as_str())
             .unwrap_or("未知")
             .to_string(),
-        schema_version: manifest.get("schemaVersion").and_then(|v| v.as_i64()).unwrap_or(0),
-        created_at: manifest.get("createdAt").and_then(|v| v.as_i64()).unwrap_or(0),
+        schema_version: manifest
+            .get("schemaVersion")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0),
+        created_at: manifest
+            .get("createdAt")
+            .and_then(|v| v.as_i64())
+            .unwrap_or(0),
         sections,
         counts,
-        image_files: entries.iter().filter(|(n, _)| n.starts_with("images/")).count(),
-        plugin_files: entries.iter().filter(|(n, _)| n.starts_with("plugin-files/")).count(),
+        image_files: entries
+            .iter()
+            .filter(|(n, _)| n.starts_with("images/"))
+            .count(),
+        plugin_files: entries
+            .iter()
+            .filter(|(n, _)| n.starts_with("plugin-files/"))
+            .count(),
         providers_need_key: count_of(&entries, "providers")?,
         needs_migration: format_version < BACKUP_FORMAT_VERSION,
     })
 }
 
 /// 迁移链：旧 formatVersion → 当前（v0=缺 files 清单的早期包：补齐为全表导入）。
-fn migrate_entries(format_version: i64, mut entries: Vec<(String, Vec<u8>)>) -> Result<(Vec<(String, Vec<u8>)>, Option<i64>), EngineError> {
+fn migrate_entries(
+    format_version: i64,
+    mut entries: Vec<(String, Vec<u8>)>,
+) -> Result<(Vec<(String, Vec<u8>)>, Option<i64>), EngineError> {
     let mut migrated_from = None;
     if format_version < 1 {
         migrated_from = Some(format_version);
@@ -895,7 +1601,10 @@ fn validate_import_rows(table: &str, rows: &[Value]) -> Result<(), EngineError> 
                 let base = get_str(row, "base_url");
                 let schemed = crate::providers::ensure_scheme(base, allow_private);
                 crate::providers::check_base_url(&schemed, allow_private).map_err(|e| {
-                    err(format!("备份 providers 地址不安全：{}，整包已拒绝", e.detail()))
+                    err(format!(
+                        "备份 providers 地址不安全：{}，整包已拒绝",
+                        e.detail()
+                    ))
                 })?;
             }
         }
@@ -912,9 +1621,7 @@ fn validate_import_rows(table: &str, rows: &[Value]) -> Result<(), EngineError> 
                     serde_json::from_str(get_str(row, "manifest"))
                         .map_err(|_| err("备份 plugins manifest 格式错误，整包已拒绝"))?;
                 if manifest.id != id || manifest.kind != kind {
-                    return Err(err(
-                        "备份 plugins manifest 与行不一致，整包已拒绝",
-                    ));
+                    return Err(err("备份 plugins manifest 与行不一致，整包已拒绝"));
                 }
                 if !crate::plugin::valid_plugin_scope(&manifest.scope) {
                     return Err(err("备份 plugins scope 非法，整包已拒绝"));
@@ -954,9 +1661,7 @@ fn validate_import_rows(table: &str, rows: &[Value]) -> Result<(), EngineError> 
                 }
                 for col in ["avatar_path", "cover_path"] {
                     let v = get_str(row, col);
-                    if v.len() > 8 * 1024 * 1024
-                        || v.starts_with("data:image/svg")
-                    {
+                    if v.len() > 8 * 1024 * 1024 || v.starts_with("data:image/svg") {
                         return Err(err("备份 friends 头像/封面不合法，整包已拒绝"));
                     }
                 }
@@ -1039,12 +1744,19 @@ fn load_rows(
     }
     // 逐行校验：每行必须是对象且键集与首行一致。旧实现只看首行，
     // 后续行多键静默丢弃、非对象行整行写 NULL（数据无声损坏）。
-    let first_keys: std::collections::BTreeSet<&str> =
-        rows[0].as_object().unwrap().keys().map(|k| k.as_str()).collect();
+    let first_keys: std::collections::BTreeSet<&str> = rows[0]
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(|k| k.as_str())
+        .collect();
     for (i, row) in rows.iter().enumerate() {
-        let obj = row
-            .as_object()
-            .ok_or_else(|| err(format!("{table}.json 第 {} 行必须是对象，整包已拒绝", i + 1)))?;
+        let obj = row.as_object().ok_or_else(|| {
+            err(format!(
+                "{table}.json 第 {} 行必须是对象，整包已拒绝",
+                i + 1
+            ))
+        })?;
         let keys: std::collections::BTreeSet<&str> = obj.keys().map(|k| k.as_str()).collect();
         if keys != first_keys {
             return Err(err(format!(
@@ -1090,18 +1802,22 @@ fn load_rows(
                 }
             }
             let pk = if obj.contains_key("id") {
-                obj.get("id").and_then(|v| v.as_str()).map(|x| x.to_string())
+                obj.get("id")
+                    .and_then(|v| v.as_str())
+                    .map(|x| x.to_string())
             } else if obj.contains_key("key") {
-                obj.get("key").and_then(|v| v.as_str()).map(|x| x.to_string())
+                obj.get("key")
+                    .and_then(|v| v.as_str())
+                    .map(|x| x.to_string())
             } else {
                 Some(row.to_string())
             };
             match pk {
-                Some(pk) if !pk.is_empty() && pk.len() <= 512 && !pk.chars().any(|c| c.is_control()) => {
+                Some(pk)
+                    if !pk.is_empty() && pk.len() <= 512 && !pk.chars().any(|c| c.is_control()) =>
+                {
                     if !seen_pk.insert(pk) {
-                        return Err(err(format!(
-                            "{table}.json 含重复主键行，整包已拒绝"
-                        )));
+                        return Err(err(format!("{table}.json 含重复主键行，整包已拒绝")));
                     }
                 }
                 _ => {
@@ -1218,20 +1934,14 @@ fn load_rows(
             .map_err(|e| err(format!("导入 {table} 失败: {e}")))?;
         if clear_key {
             let id = row.get("id").and_then(|v| v.as_str()).unwrap_or("");
-            conn.execute(
-                "UPDATE providers SET key_ref = NULL WHERE id = ?1",
-                [id],
-            )
-            .map_err(|e| err(e.to_string()))?;
+            conn.execute("UPDATE providers SET key_ref = NULL WHERE id = ?1", [id])
+                .map_err(|e| err(e.to_string()))?;
         }
     }
     Ok(rows.len())
 }
 
-fn sql_value(
-    v: Option<&Value>,
-    col_type: &str,
-) -> Result<Box<dyn rusqlite::ToSql>, EngineError> {
+fn sql_value(v: Option<&Value>, col_type: &str) -> Result<Box<dyn rusqlite::ToSql>, EngineError> {
     Ok(match v {
         None | Some(Value::Null) => Box::new(rusqlite::types::Null),
         Some(Value::Bool(b)) => Box::new(*b as i64),
@@ -1298,7 +2008,9 @@ fn snapshot_at_ms(name: &str) -> i64 {
 /// list/resolve 兜底）。同名冲突时加序号后缀，绝不覆盖已有快照。
 pub fn migrate_legacy_snapshots(data_dir: &Path) {
     let legacy = legacy_auto_dir(data_dir);
-    let Ok(rd) = std::fs::read_dir(&legacy) else { return };
+    let Ok(rd) = std::fs::read_dir(&legacy) else {
+        return;
+    };
     let dir = snapshot_dir(data_dir);
     if std::fs::create_dir_all(&dir).is_err() {
         return;
@@ -1311,7 +2023,11 @@ pub fn migrate_legacy_snapshots(data_dir: &Path) {
         if !name.ends_with(".xuyu-backup.zip") {
             continue;
         }
-        if entry.file_type().map(|t| t.is_symlink() || !t.is_file()).unwrap_or(true) {
+        if entry
+            .file_type()
+            .map(|t| t.is_symlink() || !t.is_file())
+            .unwrap_or(true)
+        {
             continue;
         }
         let stem = name.trim_end_matches(".xuyu-backup.zip");
@@ -1327,9 +2043,7 @@ pub fn migrate_legacy_snapshots(data_dir: &Path) {
             n += 1;
         }
         // 跨目录 rename 失败（跨文件系统等）时退回 copy+删源。
-        if std::fs::rename(&path, &dest).is_err()
-            && std::fs::copy(&path, &dest).is_ok()
-        {
+        if std::fs::rename(&path, &dest).is_err() && std::fs::copy(&path, &dest).is_ok() {
             let _ = std::fs::remove_file(&path);
         }
     }
@@ -1343,14 +2057,17 @@ pub fn list_snapshots(data_dir: &Path) -> Vec<SnapshotInfo> {
         if let Ok(rd) = std::fs::read_dir(&dir) {
             for entry in rd.filter_map(|e| e.ok()) {
                 let path = entry.path();
-                let Some(name) = path.file_name().map(|n| n.to_string_lossy().to_string())
-                else {
+                let Some(name) = path.file_name().map(|n| n.to_string_lossy().to_string()) else {
                     continue;
                 };
                 if !name.ends_with(".xuyu-backup.zip") || out.iter().any(|i| i.name == name) {
                     continue;
                 }
-                if entry.file_type().map(|t| t.is_symlink() || !t.is_file()).unwrap_or(true) {
+                if entry
+                    .file_type()
+                    .map(|t| t.is_symlink() || !t.is_file())
+                    .unwrap_or(true)
+                {
                     continue;
                 }
                 out.push(SnapshotInfo {
@@ -1391,10 +2108,12 @@ pub fn resolve_snapshot_path(data_dir: &Path, name: &str) -> Option<PathBuf> {
     None
 }
 
-/// 原子写文件：临时文件（create_new 不跟随 symlink）+ rename，
-/// 写一半失败不在最终名下留半截文件。
-fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), EngineError> {
-    use std::io::Write;
+/// 原子流式写文件：fill 往 tmp 文件流式写（导出不拼全量字节），
+/// sync 后 rename；失败删 tmp，不在最终名下留半截文件。
+fn write_file_atomic_stream(
+    path: &Path,
+    fill: &mut dyn FnMut(&mut std::fs::File) -> Result<(), EngineError>,
+) -> Result<(), EngineError> {
     let parent = path.parent().ok_or_else(|| err("路径缺少父目录"))?;
     let tmp = parent.join(format!(
         ".tmp-{}-{}",
@@ -1408,7 +2127,7 @@ fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), EngineError> {
             .create_new(true)
             .open(&tmp)
             .map_err(|e| err(e.to_string()))?;
-        f.write_all(bytes).map_err(|e| err(e.to_string()))?;
+        fill(&mut f)?;
         f.sync_all().map_err(|e| err(e.to_string()))?;
         Ok(())
     })();
@@ -1423,12 +2142,21 @@ fn write_file_atomic(path: &Path, bytes: &[u8]) -> Result<(), EngineError> {
 }
 
 /// 快照（导入前自动）：复用导出格式全量存 snapshots/<ts>.xuyu-backup.zip，可回滚。
+/// 流式直写 tmp 文件再 rename，内存与数据总量无关。
 pub fn take_snapshot(
     conn: &rusqlite::Connection,
     data_dir: &Path,
     app_version: &str,
 ) -> Result<PathBuf, EngineError> {
-    let bytes = export_backup(conn, data_dir, &BackupSections::default(), app_version)?;
+    take_snapshot_with_progress(conn, data_dir, app_version, None)
+}
+
+pub fn take_snapshot_with_progress(
+    conn: &rusqlite::Connection,
+    data_dir: &Path,
+    app_version: &str,
+    mut progress: Option<&mut dyn FnMut(&BackupProgress)>,
+) -> Result<PathBuf, EngineError> {
     let dir = snapshot_dir(data_dir);
     if std::fs::symlink_metadata(&dir)
         .map(|m| m.file_type().is_symlink())
@@ -1445,7 +2173,20 @@ pub fn take_snapshot(
         path = dir.join(format!("snapshot-{ts}-{n}.xuyu-backup.zip"));
         n += 1;
     }
-    write_file_atomic(&path, &bytes).map_err(|e| err(format!("快照写入失败: {e}")))?;
+    write_file_atomic_stream(&path, &mut |f| {
+        export_backup_to_writer(
+            conn,
+            data_dir,
+            &BackupSections::default(),
+            app_version,
+            f,
+            progress
+                .as_deref_mut()
+                .map(|cb| cb as &mut dyn FnMut(&BackupProgress)),
+        )?;
+        Ok(())
+    })
+    .map_err(|e| err(format!("快照写入失败: {e}")))?;
     Ok(path)
 }
 
@@ -1458,7 +2199,10 @@ pub fn import_backup(
     app_version: &str,
 ) -> Result<ImportReport, EngineError> {
     let (manifest, entries) = parse_and_verify(bytes)?;
-    let format_version = manifest.get("formatVersion").and_then(|v| v.as_i64()).unwrap_or(1);
+    let format_version = manifest
+        .get("formatVersion")
+        .and_then(|v| v.as_i64())
+        .unwrap_or(1);
     let (entries, migrated_from) = migrate_entries(format_version, entries)?;
     let sections: Vec<String> = manifest_sections(&manifest);
     let has_section = |name: &str, prefix: &str| {
@@ -1472,8 +2216,11 @@ pub fn import_backup(
     let mut table_rows: Vec<(&str, Vec<Value>)> = Vec::new();
     for table in TABLES {
         let rows: Vec<Value> = match entries.iter().find(|(n, _)| n == &format!("{table}.json")) {
-            Some((_, d)) => serde_json::from_slice(d)
-                .map_err(|e| err(format!("{table}.json 解析失败，已中止导入（数据未改动）: {e}")))?,
+            Some((_, d)) => serde_json::from_slice(d).map_err(|e| {
+                err(format!(
+                    "{table}.json 解析失败，已中止导入（数据未改动）: {e}"
+                ))
+            })?,
             None => Vec::new(),
         };
         table_rows.push((table, rows));
@@ -1500,7 +2247,8 @@ pub fn import_backup(
     }
 
     let mut imported = BTreeMap::new();
-    conn.execute("BEGIN IMMEDIATE", []).map_err(|e| err(e.to_string()))?;
+    conn.execute("BEGIN IMMEDIATE", [])
+        .map_err(|e| err(e.to_string()))?;
     let result = (|| -> Result<(), EngineError> {
         if matches!(mode, ImportMode::Overwrite) {
             // M5 修复轮 P1-27：overwrite 只覆盖包内表——旧实现清空全部业务表，
@@ -1586,10 +2334,17 @@ pub fn import_backup(
                 .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
             && ext_ok(
                 parts[1],
-                &[".json", ".txt", ".md", ".png", ".jpg", ".jpeg", ".webp", ".gif"],
+                &[
+                    ".json", ".txt", ".md", ".png", ".jpg", ".jpeg", ".webp", ".gif",
+                ],
             )
         {
-            write_entry_file(&data_dir.join("plugins").join(parts[0]), parts[1], data, &mut file_errors);
+            write_entry_file(
+                &data_dir.join("plugins").join(parts[0]),
+                parts[1],
+                data,
+                &mut file_errors,
+            );
         } else {
             file_errors.push(format!("{rel}: 非法插件文件路径或类型，已跳过"));
         }
@@ -1656,7 +2411,10 @@ fn validate_backup_plugin_files(
                 .ok_or_else(|| err(format!("备份插件文件路径非法：{name}，整包已拒绝")))?;
             crate::plugin::check_plugin_id(id)
                 .map_err(|_| err(format!("备份插件 id 非法：{id}，整包已拒绝")))?;
-            by_id.entry(id.to_string()).or_default().push((rel.to_string(), data.clone()));
+            by_id
+                .entry(id.to_string())
+                .or_default()
+                .push((rel.to_string(), data.clone()));
         }
     }
     if by_id.is_empty() {
@@ -1678,7 +2436,9 @@ fn validate_backup_plugin_files(
             })?;
         let zip = write_zip_stored(files);
         let (manifest, _) = crate::plugin::validate_package(&zip).map_err(|e| {
-            err(format!("备份插件 {id} 校验失败：{e}，整包已拒绝、现有数据未改动"))
+            err(format!(
+                "备份插件 {id} 校验失败：{e}，整包已拒绝、现有数据未改动"
+            ))
         })?;
         let row_manifest: crate::plugin::PluginManifest =
             serde_json::from_str(row.get("manifest").and_then(|v| v.as_str()).unwrap_or(""))
@@ -1710,7 +2470,10 @@ fn write_entry_file(base: &Path, rel: &str, data: &[u8], file_errors: &mut Vec<S
         file_errors.push(format!("{rel}: 非法文件路径，已跳过"));
         return;
     }
-    if segs.iter().any(|s| s.len() > 255 || s.chars().any(|c| c.is_control())) {
+    if segs
+        .iter()
+        .any(|s| s.len() > 255 || s.chars().any(|c| c.is_control()))
+    {
         file_errors.push(format!("{rel}: 非法文件路径，已跳过"));
         return;
     }
@@ -1740,6 +2503,17 @@ pub fn auto_backup(
     interval_days: i64,
     app_version: &str,
 ) -> Result<Option<String>, EngineError> {
+    auto_backup_with_progress(conn, data_dir, max_copies, interval_days, app_version, None)
+}
+
+pub fn auto_backup_with_progress(
+    conn: &rusqlite::Connection,
+    data_dir: &Path,
+    max_copies: usize,
+    interval_days: i64,
+    app_version: &str,
+    mut progress: Option<&mut dyn FnMut(&BackupProgress)>,
+) -> Result<Option<String>, EngineError> {
     // 与导入前快照统一目录 snapshots/（旧 backups/auto 先迁移进来）；
     // 文件名 snapshot-auto-<ts> 与导入前 snapshot-<ts> 区分，保留份数
     // 只裁自动/手动快照，不误删导入前快照。
@@ -1762,14 +2536,27 @@ pub fn auto_backup(
     if now - last_at < interval_ms {
         return Ok(None);
     }
-    let bytes = export_backup(conn, data_dir, &BackupSections::default(), app_version)?;
     let mut path = dir.join(format!("snapshot-auto-{}.xuyu-backup.zip", now));
     let mut n = 1;
     while std::fs::symlink_metadata(&path).is_ok() {
         path = dir.join(format!("snapshot-auto-{}-{}.xuyu-backup.zip", now, n));
         n += 1;
     }
-    write_file_atomic(&path, &bytes).map_err(|e| err(format!("自动备份写入失败: {e}")))?;
+    // 流式直写 tmp 再 rename：自动备份不再把全量包字节拼进内存。
+    write_file_atomic_stream(&path, &mut |f| {
+        export_backup_to_writer(
+            conn,
+            data_dir,
+            &BackupSections::default(),
+            app_version,
+            f,
+            progress
+                .as_deref_mut()
+                .map(|cb| cb as &mut dyn FnMut(&BackupProgress)),
+        )?;
+        Ok(())
+    })
+    .map_err(|e| err(format!("自动备份写入失败: {e}")))?;
     conn.execute(
         "INSERT INTO settings (key, value, updated_at) VALUES ('backup.auto_last_at', ?1, ?2)
          ON CONFLICT(key) DO UPDATE SET value = ?1, updated_at = ?2",
@@ -1805,6 +2592,11 @@ pub fn auto_backup(
 //   v2 格式（新写）：magic "XUYUENC2" + kdf_id(1) + iterations(u32 LE)
 //     + salt(16) + nonce(12) + AES-256-GCM 密文；整个头部作 GCM AAD，
 //     篡改 KDF 参数/盐/nonce 即解密失败（防降迭代攻击）。
+//   v3 格式（流式新写）：magic "XUYUENC3" + 与 v2 相同的头部（kdf_id/iterations/
+//     salt/nonce）+ 分块帧 [ct_len u32 LE][ct]，明文块 ≤64KiB，
+//     nonce_i = base_nonce 末 4 字节加 i，AAD = 头部 || i(u64 LE) || final(0/1)。
+//     截断/重排/重复/尾随垃圾均被 AAD 与 final 标记拦截；导出不拼全量明文/密文。
+//     旧版应用不识 v3（加密包需新版导入）；明文 zip 新包旧版可读（descriptor）。
 //   v2 KDF：PBKDF2-HMAC-SHA256，600,000 轮（OWASP 2023 推荐值）。
 //     选型：已有依赖无 argon2/pbkdf2/scrypt；引入 argon2 需连带
 //     password-hash/blake2 等一串新依赖，与「轻量化」核心相悖且增大包体，
@@ -1818,6 +2610,9 @@ pub fn auto_backup(
 
 const ENC_MAGIC_V1: &[u8] = b"XUYUENC1";
 const ENC_MAGIC_V2: &[u8] = b"XUYUENC2";
+const ENC_MAGIC_V3: &[u8] = b"XUYUENC3";
+/// v3 分块明文上限（64KiB）：内存驻留一块，帧开销 4 字节长度 + 16 字节 GCM 标签。
+const ENC_CHUNK_PLAIN: usize = 64 * 1024;
 /// 兼容旧引用名：v1 magic。
 const ENC_MAGIC: &[u8] = ENC_MAGIC_V1;
 const ENC_KDF_ROUNDS_V1: u32 = 100_000;
@@ -1925,7 +2720,9 @@ pub fn open_pack_with_password(
     if !is_encrypted(blob) {
         return Ok(blob.to_vec());
     }
-    let pwd = password.map(str::trim).filter(|p| !p.is_empty())
+    let pwd = password
+        .map(str::trim)
+        .filter(|p| !p.is_empty())
         .ok_or_else(|| err("这是加密备份包，需要密码才能导入"))?;
     decrypt_blob(blob, pwd)
 }
@@ -1964,7 +2761,10 @@ fn encrypt_blob_with_iterations(
     let ct = cipher
         .encrypt(
             Nonce::from_slice(&nonce_bytes),
-            Payload { msg: plain, aad: &header },
+            Payload {
+                msg: plain,
+                aad: &header,
+            },
         )
         .map_err(|_| err("备份加密失败"))?;
     let mut out = Vec::with_capacity(header.len() + ct.len());
@@ -1973,9 +2773,199 @@ fn encrypt_blob_with_iterations(
     Ok(out)
 }
 
-/// 是否为加密包（v1/v2 magic 判定）。
+/// v3 分块加密写器：明文流式喂入，满 64KiB 封一块写出，finish 写 final 块。
+/// 内存只驻留一块明文 + 一块密文；zip 流可直接喂入（见 export_backup_encrypted_to_writer）。
+pub struct EncryptWriter<W: std::io::Write> {
+    inner: CountingWriter<W>,
+    header: Vec<u8>,
+    key: [u8; 32],
+    base_nonce: [u8; 12],
+    buf: Vec<u8>,
+    index: u64,
+}
+
+impl<W: std::io::Write> EncryptWriter<W> {
+    pub fn new(writer: W, password: &str) -> Result<Self, EngineError> {
+        Self::with_iterations(writer, password, ENC_KDF_ITERATIONS_V2)
+    }
+
+    /// 迭代数参数化仅供测试降速；生产入口固定 ENC_KDF_ITERATIONS_V2。
+    fn with_iterations(writer: W, password: &str, iterations: u32) -> Result<Self, EngineError> {
+        use rand::RngCore as _;
+        // 密码规范化与解密侧一致（trim）。
+        let password = password.trim();
+        if password.is_empty() || password.len() > 1024 {
+            return Err(err("加密密码为空或过长"));
+        }
+        let mut salt = [0u8; 16];
+        let mut base_nonce = [0u8; 12];
+        rand::rngs::OsRng.fill_bytes(&mut salt);
+        rand::rngs::OsRng.fill_bytes(&mut base_nonce);
+        let mut header = Vec::with_capacity(ENC_MAGIC_V3.len() + 1 + 4 + 16 + 12);
+        header.extend_from_slice(ENC_MAGIC_V3);
+        header.push(KDF_ID_PBKDF2_SHA256);
+        header.extend_from_slice(&iterations.to_le_bytes());
+        header.extend_from_slice(&salt);
+        header.extend_from_slice(&base_nonce);
+        let key = derive_key_pbkdf2(password, &salt, iterations);
+        let mut inner = CountingWriter {
+            inner: writer,
+            written: 0,
+        };
+        inner
+            .write_all(&header)
+            .map_err(|e| err(format!("备份写入失败: {e}")))?;
+        Ok(Self {
+            inner,
+            header,
+            key,
+            base_nonce,
+            buf: Vec::with_capacity(ENC_CHUNK_PLAIN),
+            index: 0,
+        })
+    }
+
+    fn seal_chunk(&mut self, plain: &[u8], final_chunk: bool) -> Result<(), EngineError> {
+        use aes_gcm::aead::{Aead, KeyInit, Payload};
+        use aes_gcm::{Aes256Gcm, Nonce};
+        let mut nonce_bytes = self.base_nonce;
+        let counter = u32::from_le_bytes(nonce_bytes[8..].try_into().unwrap())
+            .wrapping_add(self.index as u32);
+        nonce_bytes[8..].copy_from_slice(&counter.to_le_bytes());
+        let mut aad = Vec::with_capacity(self.header.len() + 9);
+        aad.extend_from_slice(&self.header);
+        aad.extend_from_slice(&self.index.to_le_bytes());
+        aad.push(final_chunk as u8);
+        let cipher = Aes256Gcm::new_from_slice(&self.key).map_err(|e| err(e.to_string()))?;
+        let ct = cipher
+            .encrypt(
+                Nonce::from_slice(&nonce_bytes),
+                Payload {
+                    msg: plain,
+                    aad: &aad,
+                },
+            )
+            .map_err(|_| err("备份加密失败"))?;
+        self.inner
+            .write_all(&(ct.len() as u32).to_le_bytes())
+            .and_then(|_| self.inner.write_all(&ct))
+            .map_err(|e| err(format!("备份写入失败: {e}")))?;
+        self.index += 1;
+        Ok(())
+    }
+
+    /// 写 final 块（剩余明文，可为空）并 flush，返回底层 writer 与密文总字节。
+    pub fn finish(mut self) -> Result<(W, u64), EngineError> {
+        let rest = std::mem::take(&mut self.buf);
+        self.seal_chunk(&rest, true)?;
+        self.inner
+            .flush()
+            .map_err(|e| err(format!("备份写入失败: {e}")))?;
+        let total = self.inner.written;
+        Ok((self.inner.inner, total))
+    }
+}
+
+impl<W: std::io::Write> std::io::Write for EncryptWriter<W> {
+    fn write(&mut self, mut data: &[u8]) -> std::io::Result<usize> {
+        let total = data.len();
+        while !data.is_empty() {
+            let room = ENC_CHUNK_PLAIN - self.buf.len();
+            let take = room.min(data.len());
+            self.buf.extend_from_slice(&data[..take]);
+            data = &data[take..];
+            if self.buf.len() == ENC_CHUNK_PLAIN {
+                let chunk = std::mem::take(&mut self.buf);
+                self.seal_chunk(&chunk, false)
+                    .map_err(std::io::Error::other)?;
+            }
+        }
+        Ok(total)
+    }
+    fn flush(&mut self) -> std::io::Result<()> {
+        // 只 flush 底层，不封块：块边界只由满块/finish 决定，解密端按帧读。
+        self.inner.flush()
+    }
+}
+
+/// v3 分块解密（整包 Vec 入口内部逐块解，峰值 = 明文总量 + 一块；
+/// 旧 v1/v2 整包格式走 decrypt_blob 原路径，兼容不变）。
+fn decrypt_blob_v3(blob: &[u8], password: &str) -> Result<Vec<u8>, EngineError> {
+    use aes_gcm::aead::{Aead, KeyInit, Payload};
+    use aes_gcm::{Aes256Gcm, Nonce};
+    let header_len = ENC_MAGIC_V3.len() + 1 + 4 + 16 + 12;
+    if blob.len() < header_len + 4 + 16 {
+        return Err(err("加密备份包已损坏（长度不足）"));
+    }
+    let (header, mut rest) = blob.split_at(header_len);
+    let kdf_id = header[ENC_MAGIC_V3.len()];
+    if kdf_id != KDF_ID_PBKDF2_SHA256 {
+        return Err(err(format!(
+            "加密备份包 KDF 版本过新（kdf_id={kdf_id}），请升级应用后再导入"
+        )));
+    }
+    let iterations = u32::from_le_bytes(
+        header[ENC_MAGIC_V3.len() + 1..ENC_MAGIC_V3.len() + 5]
+            .try_into()
+            .unwrap(),
+    );
+    if !(ENC_KDF_ITERATIONS_MIN..=ENC_KDF_ITERATIONS_MAX).contains(&iterations) {
+        return Err(err("加密备份包 KDF 参数非法，整包已拒绝"));
+    }
+    let salt = &header[ENC_MAGIC_V3.len() + 5..ENC_MAGIC_V3.len() + 21];
+    let base_nonce: [u8; 12] = header[ENC_MAGIC_V3.len() + 21..].try_into().unwrap();
+    let key = derive_key_pbkdf2(password, salt, iterations);
+    let cipher = Aes256Gcm::new_from_slice(&key).map_err(|e| err(e.to_string()))?;
+    let mut out: Vec<u8> = Vec::new();
+    let mut index: u64 = 0;
+    loop {
+        if rest.len() < 4 {
+            return Err(err("解密失败：备份已截断（缺 final 块）"));
+        }
+        let ct_len = u32::from_le_bytes(rest[..4].try_into().unwrap()) as usize;
+        if ct_len < 16 || ct_len > ENC_CHUNK_PLAIN + 16 {
+            return Err(err("解密失败：备份分块长度非法，整包已拒绝"));
+        }
+        if rest.len() < 4 + ct_len {
+            return Err(err("解密失败：备份已截断"));
+        }
+        let (ct, tail) = rest[4..].split_at(ct_len);
+        // final 标记在 AAD 里：先按「非 final 且后面还有帧 / final 且恰好到尾」
+        // 两种形态试解，哪种形态与帧位置不符都拒绝（截断/尾随垃圾拦截）。
+        let is_last = tail.is_empty();
+        let mut nonce_bytes = base_nonce;
+        let counter =
+            u32::from_le_bytes(nonce_bytes[8..].try_into().unwrap()).wrapping_add(index as u32);
+        nonce_bytes[8..].copy_from_slice(&counter.to_le_bytes());
+        let mut aad = Vec::with_capacity(header.len() + 9);
+        aad.extend_from_slice(header);
+        aad.extend_from_slice(&index.to_le_bytes());
+        aad.push(is_last as u8);
+        let plain = cipher
+            .decrypt(
+                Nonce::from_slice(&nonce_bytes),
+                Payload { msg: ct, aad: &aad },
+            )
+            .map_err(|_| err("解密失败：密码错误或备份已损坏"))?;
+        out.extend_from_slice(&plain);
+        index += 1;
+        if is_last {
+            break;
+        }
+        // 非 final 块必须是满块：短块只允许出现在 final，防帧边界造假。
+        if plain.len() != ENC_CHUNK_PLAIN {
+            return Err(err("解密失败：备份分块不完整，整包已拒绝"));
+        }
+        rest = tail;
+    }
+    Ok(out)
+}
+
+/// 是否为加密包（v1/v2/v3 magic 判定）。
 pub fn is_encrypted(blob: &[u8]) -> bool {
-    blob.starts_with(ENC_MAGIC_V1) || blob.starts_with(ENC_MAGIC_V2)
+    blob.starts_with(ENC_MAGIC_V1)
+        || blob.starts_with(ENC_MAGIC_V2)
+        || blob.starts_with(ENC_MAGIC_V3)
 }
 
 /// 解密整包字节；密码错/损坏/篡改均报错（不猜、不降级）。
@@ -1984,6 +2974,9 @@ pub fn decrypt_blob(blob: &[u8], password: &str) -> Result<Vec<u8>, EngineError>
     let password = password.trim();
     use aes_gcm::aead::{Aead, KeyInit, Payload};
     use aes_gcm::{Aes256Gcm, Nonce};
+    if blob.starts_with(ENC_MAGIC_V3) {
+        return decrypt_blob_v3(blob, password);
+    }
     if blob.starts_with(ENC_MAGIC_V2) {
         let header_len = ENC_MAGIC_V2.len() + 1 + 4 + 16 + 12;
         if blob.len() < header_len + 16 {
@@ -2011,7 +3004,10 @@ pub fn decrypt_blob(blob: &[u8], password: &str) -> Result<Vec<u8>, EngineError>
         return cipher
             .decrypt(
                 Nonce::from_slice(nonce_bytes),
-                Payload { msg: ct, aad: header },
+                Payload {
+                    msg: ct,
+                    aad: header,
+                },
             )
             .map_err(|_| err("解密失败：密码错误或备份已损坏"));
     }
@@ -2080,7 +3076,12 @@ fn friend_pack_tables(sections: &FriendPackSections) -> Vec<&'static str> {
     let mut out = Vec::new();
     if sections.persona {
         // 专属提示词包（scope='friend'）随人设走；全局包是全局配置不进单朋友包。
-        out.extend(["friends", "lorebook_entries", "lorebook_triggers", "prompt_packs"]);
+        out.extend([
+            "friends",
+            "lorebook_entries",
+            "lorebook_triggers",
+            "prompt_packs",
+        ]);
     }
     if sections.chat {
         out.extend(["conversations", "messages"]);
@@ -2095,17 +3096,13 @@ fn friend_pack_tables(sections: &FriendPackSections) -> Vec<&'static str> {
     out
 }
 
-/// 表级 friend_id 过滤导出（friends 表按 id 过滤）。
-fn dump_rows_for_friend(
-    conn: &rusqlite::Connection,
-    table: &str,
-    friend_id: &str,
-) -> Result<Vec<Value>, EngineError> {
+/// 表级 friend_id 过滤 SQL（friends 表按 id 过滤；软删行由流式写出时跳过）。
+fn friend_table_sql(table: &str) -> Result<String, EngineError> {
     if !TABLES.contains(&table) {
         return Err(err(format!("不允许导出的表：{table}")));
     }
     // 评论/点赞无 friend_id 列：按该朋友动态 id 集合导出。
-    let sql = match table {
+    Ok(match table {
         "moment_comments" | "moment_likes" => format!(
             "SELECT * FROM {table} WHERE moment_id IN \
              (SELECT id FROM moments WHERE friend_id = ?1 AND deleted_at IS NULL)"
@@ -2114,44 +3111,64 @@ fn dump_rows_for_friend(
             "SELECT * FROM prompt_packs WHERE friend_id = ?1 AND scope = 'friend'".to_string()
         }
         _ => {
-            let col = if table == "friends" { "id" } else { "friend_id" };
+            let col = if table == "friends" {
+                "id"
+            } else {
+                "friend_id"
+            };
             format!("SELECT * FROM {table} WHERE {col} = ?1")
         }
+    })
+}
+
+/// 预数该朋友某表导出行数（进度 total / manifest counts；软删行不计）。
+fn count_friend_rows(
+    conn: &rusqlite::Connection,
+    table: &str,
+    friend_id: &str,
+) -> Result<u64, EngineError> {
+    let sql = friend_table_sql(table)?;
+    let wrapped = if has_deleted_at(conn, table)? {
+        format!("SELECT count(*) FROM ({sql}) WHERE deleted_at IS NULL")
+    } else {
+        format!("SELECT count(*) FROM ({sql})")
     };
+    conn.query_row(&wrapped, [friend_id], |r| r.get::<_, i64>(0))
+        .map(|n| n.max(0) as u64)
+        .map_err(|e| err(format!("导出计数失败 {table}: {e}")))
+}
+
+/// 该朋友动态引用的图片名（去重、校验文件名；只收集名字不读内容）。
+fn friend_moment_images(
+    conn: &rusqlite::Connection,
+    friend_id: &str,
+) -> Result<Vec<String>, EngineError> {
     let mut stmt = conn
-        .prepare(&sql)
-        .map_err(|e| err(format!("导出查询失败 {table}: {e}")))?;
-    let cols: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+        .prepare("SELECT images FROM moments WHERE friend_id = ?1 AND deleted_at IS NULL")
+        .map_err(|e| err(e.to_string()))?;
     let mut rows = stmt
         .query([friend_id])
-        .map_err(|e| err(format!("导出查询失败 {table}: {e}")))?;
-    let mut out = Vec::new();
-    while let Some(row) = rows.next().map_err(|e| err(format!("导出行读取 {table}: {e}")))? {
-        let mut obj = serde_json::Map::new();
-        for (i, name) in cols.iter().enumerate() {
-            let value = match row.get_ref(i).map_err(|e| err(e.to_string()))? {
-                rusqlite::types::ValueRef::Null => Value::Null,
-                rusqlite::types::ValueRef::Integer(v) => json!(v),
-                rusqlite::types::ValueRef::Real(v) => json!(v),
-                rusqlite::types::ValueRef::Text(v) => {
-                    Value::String(String::from_utf8_lossy(v).to_string())
-                }
-                rusqlite::types::ValueRef::Blob(v) => Value::String(format!(
-                    "base64:{}",
-                    base64::engine::general_purpose::STANDARD.encode(v)
-                )),
-            };
-            obj.insert(name.clone(), value);
-        }
-        // 软删行不进包（与全量备份同口径）
-        if let Some(v) = obj.get("deleted_at") {
-            if !matches!(v, Value::Null) {
-                continue;
+        .map_err(|e| err(format!("导出查询失败 moments: {e}")))?;
+    let mut seen = std::collections::HashSet::new();
+    let mut names = Vec::new();
+    while let Some(row) = rows
+        .next()
+        .map_err(|e| err(format!("导出行读取 moments: {e}")))?
+    {
+        let imgs: Option<String> = row.get(0).map_err(|e| err(e.to_string()))?;
+        let Some(imgs) = imgs else { continue };
+        let parsed: Vec<String> =
+            serde_json::from_str(&imgs).map_err(|_| err("动态图片列表损坏，无法完整导出"))?;
+        for name in parsed {
+            if !crate::paths::safe_asset_name(&name) {
+                return Err(err(format!("动态图片文件名非法，无法导出：{name}")));
+            }
+            if seen.insert(name.clone()) {
+                names.push(name);
             }
         }
-        out.push(Value::Object(obj));
     }
-    Ok(out)
+    Ok(names)
 }
 
 fn friend_of(conn: &rusqlite::Connection, friend_id: &str) -> Result<String, EngineError> {
@@ -2177,6 +3194,7 @@ pub struct FriendPackPreview {
 }
 
 /// 预计大小与构成（前端「文件名与预计大小实时算」）。
+/// 流式计数：逐行序列化进计数汇量字节，不驻留全量行/JSON。
 pub fn friend_pack_estimate(
     conn: &rusqlite::Connection,
     data_dir: &Path,
@@ -2187,28 +3205,35 @@ pub fn friend_pack_estimate(
     let mut counts = BTreeMap::new();
     let mut size = 0usize;
     for table in friend_pack_tables(sections) {
-        let rows = dump_rows_for_friend(conn, table, friend_id)?;
-        if !rows.is_empty() {
-            size += serde_json::to_vec(&rows).map(|b| b.len()).unwrap_or(0);
-            counts.insert(table.to_string(), rows.len());
+        let sql = friend_table_sql(table)?;
+        let mut counter = CountingWriter {
+            inner: std::io::sink(),
+            written: 0,
+        };
+        let n = stream_query_json(
+            conn,
+            table,
+            &sql,
+            &[&friend_id as &dyn rusqlite::ToSql],
+            false,
+            true,
+            &mut counter,
+            &mut |_| Ok(()),
+            &mut |_| {},
+        )?;
+        if n > 0 {
+            size += counter.written as usize;
+            counts.insert(table.to_string(), n as usize);
         }
     }
-    // 动态图片随「他的动态」进包
+    // 动态图片随「他的动态」进包（只量文件大小，不读内容）
     if sections.moments {
-        if let Ok(rows) = dump_rows_for_friend(conn, "moments", friend_id) {
-            for row in &rows {
-                if let Some(imgs) = row.get("images").and_then(|v| v.as_str()) {
-                    if let Ok(names) = serde_json::from_str::<Vec<String>>(imgs) {
-                        for name in names {
-                            // 图片名来自 DB：safe_join 防 ../ 穿越读任意文件进包。
-                            if let Some(p) =
-                                crate::paths::safe_join(&data_dir.join("moments"), &name)
-                            {
-                                if let Ok(md) = std::fs::metadata(&p) {
-                                    size += md.len() as usize;
-                                }
-                            }
-                        }
+        if let Ok(names) = friend_moment_images(conn, friend_id) {
+            for name in names {
+                // 图片名来自 DB：safe_join 防 ../ 穿越读任意文件进包。
+                if let Some(p) = crate::paths::safe_join(&data_dir.join("moments"), &name) {
+                    if let Ok(md) = std::fs::metadata(&p) {
+                        size += md.len() as usize;
                     }
                 }
             }
@@ -2217,8 +3242,9 @@ pub fn friend_pack_estimate(
     Ok((size, counts))
 }
 
-/// 导出单朋友数据包。json_only=true 输出通用 JSON（不再导入），否则 .xuyu zip（可再导入）。
-/// 返回 (包字节, 文件名)。password 非空 → 整包 AES-GCM 加密。
+/// 导出单朋友数据包（兼容入口，内部流式写进 Vec）。
+/// json_only=true 输出通用 JSON（不再导入），否则 .xuyu zip（可再导入）。
+/// 返回 (包字节, 文件名)。password 非空 → 整包加密（流式 v3）。
 pub fn export_friend_pack(
     conn: &rusqlite::Connection,
     data_dir: &Path,
@@ -2228,6 +3254,35 @@ pub fn export_friend_pack(
     password: Option<&str>,
     json_only: bool,
 ) -> Result<(Vec<u8>, String), EngineError> {
+    let mut buf: Vec<u8> = Vec::new();
+    let (file_name, _) = export_friend_pack_to_writer(
+        conn,
+        data_dir,
+        friend_id,
+        sections,
+        app_version,
+        password,
+        json_only,
+        &mut buf,
+        None,
+    )?;
+    Ok((buf, file_name))
+}
+
+/// 流式导出单朋友数据包：逐表逐行、图片分块、manifest 最后一条（zip 模式）；
+/// 加密走 XUYUENC3 分块流。返回 (文件名, 写出字节数)。
+#[allow(clippy::too_many_arguments)]
+pub fn export_friend_pack_to_writer<W: std::io::Write>(
+    conn: &rusqlite::Connection,
+    data_dir: &Path,
+    friend_id: &str,
+    sections: &FriendPackSections,
+    app_version: &str,
+    password: Option<&str>,
+    json_only: bool,
+    writer: W,
+    mut progress: Option<&mut dyn FnMut(&BackupProgress)>,
+) -> Result<(String, u64), EngineError> {
     // JSON + 密码不得静默明文导出（旧实现忽略密码直接返回明文 JSON）。
     let password = password.filter(|p| !p.trim().is_empty());
     if json_only && password.is_some() {
@@ -2236,63 +3291,55 @@ pub fn export_friend_pack(
         ));
     }
     let friend_name = friend_of(conn, friend_id)?;
-    let mut image_files = 0usize;
-    let mut seen_images = std::collections::HashSet::new();
-    let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
-    let mut counts: BTreeMap<String, usize> = BTreeMap::new();
-    for table in friend_pack_tables(sections) {
-        let rows = dump_rows_for_friend(conn, table, friend_id)?;
-        if table == "moments" {
-            for row in &rows {
-                if let Some(imgs) = row.get("images").and_then(|v| v.as_str()) {
-                    let names: Vec<String> = serde_json::from_str(imgs)
-                        .map_err(|_| err("动态图片列表损坏，无法完整导出"))?;
-                    for name in names {
-                        if !crate::paths::safe_asset_name(&name) {
-                            return Err(err(format!("动态图片文件名非法，无法导出：{name}")));
-                        }
-                        if !seen_images.insert(name.clone()) {
-                            continue; // 同图多动态引用只带一份（重名条目导入会整包拒绝）
-                        }
-                        let p = crate::paths::safe_join(&data_dir.join("moments"), &name)
-                            .ok_or_else(|| err(format!("动态图片路径非法：{name}")))?;
-                        if std::fs::symlink_metadata(&p)
-                            .map(|m| m.file_type().is_symlink())
-                            .unwrap_or(false)
-                        {
-                            return Err(err(format!("动态图片是符号链接，拒绝导出：{name}")));
-                        }
-                        let data = std::fs::read(&p).map_err(|e| {
-                            err(format!("动态图片缺失或读取失败（{name}）：{e}，导出已取消"))
-                        })?;
-                        image_files += 1;
-                        entries.push((format!("images/{name}"), data));
-                    }
-                }
-            }
+    let tables = friend_pack_tables(sections);
+
+    // 预数行数 + 登记图片/情绪文件（校验在写出字节前完成）
+    let mut counts: BTreeMap<String, u64> = BTreeMap::new();
+    let mut rows_total: u64 = 0;
+    for table in &tables {
+        let n = count_friend_rows(conn, table, friend_id)?;
+        rows_total += n;
+        if n > 0 {
+            counts.insert(table.to_string(), n);
         }
-        if !rows.is_empty() {
-            counts.insert(table.to_string(), rows.len());
-        }
-        entries.push((
-            format!("{table}.json"),
-            serde_json::to_vec(&rows).map_err(|e| err(e.to_string()))?,
-        ));
     }
-    if sections.persona {
+    let mut image_entries: Vec<FileEntry> = Vec::new();
+    if sections.moments && !json_only {
+        for name in friend_moment_images(conn, friend_id)? {
+            let path = crate::paths::safe_join(&data_dir.join("moments"), &name)
+                .ok_or_else(|| err(format!("动态图片路径非法：{name}")))?;
+            let meta = std::fs::symlink_metadata(&path)
+                .map_err(|e| err(format!("动态图片缺失或读取失败（{name}）：{e}，导出已取消")))?;
+            if meta.file_type().is_symlink() {
+                return Err(err(format!("动态图片是符号链接，拒绝导出：{name}")));
+            }
+            if !meta.is_file() {
+                return Err(err(format!("动态图片缺失或读取失败（{name}），导出已取消")));
+            }
+            image_entries.push(FileEntry {
+                zip_name: format!("images/{name}"),
+                path,
+            });
+        }
+    }
+    let emotion_entry: Option<FileEntry> = if sections.persona && !json_only {
         let emotion_name = format!("{}.json", crate::engine::emotion::safe_id(friend_id));
         let emotion_path = data_dir.join("emotions").join(&emotion_name);
         match std::fs::symlink_metadata(&emotion_path) {
-            Ok(m) if m.is_file() && !m.file_type().is_symlink() => {
-                let data = std::fs::read(&emotion_path)
-                    .map_err(|e| err(format!("情绪状态读取失败：{e}")))?;
-                entries.push((format!("emotions/{emotion_name}"), data));
-            }
+            Ok(m) if m.is_file() && !m.file_type().is_symlink() => Some(FileEntry {
+                zip_name: format!("emotions/{emotion_name}"),
+                path: emotion_path,
+            }),
             Ok(_) => return Err(err("情绪状态文件不合法，拒绝导出")),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
             Err(e) => return Err(err(format!("情绪状态读取失败：{e}"))),
         }
-    }
+    } else {
+        None
+    };
+    let image_files = image_entries.len() as u64;
+    let files_total = image_files + emotion_entry.is_some() as u64;
+
     let mut manifest = serde_json::Map::new();
     manifest.insert("format".into(), json!(FRIEND_PACK_FORMAT));
     manifest.insert("formatVersion".into(), json!(FRIEND_PACK_FORMAT_VERSION));
@@ -2318,36 +3365,159 @@ pub fn export_friend_pack(
     );
 
     if json_only {
-        // 通用 JSON：单文件、明文（不加密——供外部阅读/迁移）。
-        let mut root = serde_json::Map::new();
-        root.insert("manifest".into(), Value::Object(manifest));
-        for (name, data) in &entries {
-            if name.contains('/') {
-                continue; // images/、emotions/ 文件不进纯 JSON
-            }
-            if let Some(table) = name.strip_suffix(".json") {
-                let rows: Value =
-                    serde_json::from_slice(data).unwrap_or(Value::Array(Vec::new()));
-                root.insert(table.to_string(), rows);
-            }
+        // 通用 JSON：单文件、明文（不加密——供外部阅读/迁移），逐表逐行流式写。
+        // images/、emotions/ 文件不进纯 JSON（与旧版同口径）。
+        let mut out = CountingWriter {
+            inner: std::io::BufWriter::with_capacity(64 * 1024, writer),
+            written: 0,
+        };
+        let write = |out: &mut dyn std::io::Write, bytes: &[u8]| {
+            out.write_all(bytes)
+                .map_err(|e| err(format!("备份写入失败: {e}")))
+        };
+        write(&mut out, b"{\"manifest\":")?;
+        serde_json::to_writer(&mut out, &Value::Object(manifest))
+            .map_err(|e| err(e.to_string()))?;
+        let mut rows_done: u64 = 0;
+        for table in &tables {
+            write(&mut out, format!(",\"{table}\":").as_bytes())?;
+            let sql = friend_table_sql(table)?;
+            let base_rows = rows_done;
+            let n = stream_query_json(
+                conn,
+                table,
+                &sql,
+                &[&friend_id as &dyn rusqlite::ToSql],
+                false,
+                true,
+                &mut out,
+                &mut |_| Ok(()),
+                &mut |done_in_table| {
+                    emit_progress(
+                        &mut progress,
+                        "table",
+                        Some(table),
+                        base_rows + done_in_table,
+                        rows_total,
+                        0,
+                        files_total,
+                        0,
+                    );
+                },
+            )?;
+            rows_done += n;
         }
-        let bytes = serde_json::to_vec_pretty(&Value::Object(root)).map_err(|e| err(e.to_string()))?;
-        return Ok((bytes, format!("{base_name}.json")));
+        write(&mut out, b"}\n")?;
+        out.flush().map_err(|e| err(format!("备份写入失败: {e}")))?;
+        let bytes = out.written;
+        emit_progress(
+            &mut progress,
+            "done",
+            None,
+            rows_done,
+            rows_total,
+            0,
+            files_total,
+            bytes,
+        );
+        return Ok((format!("{base_name}.json"), bytes));
     }
 
     // manifest 的 encrypted 必须与实际加密一致（空密码不声称已加密）。
     manifest.insert("encrypted".into(), json!(password.is_some()));
-    let mut all: Vec<(String, Vec<u8>)> = vec![(
-        "manifest.json".into(),
-        serde_json::to_vec(&Value::Object(manifest)).map_err(|e| err(e.to_string()))?,
-    )];
-    all.extend(entries);
-    let zip = try_write_zip_deflated(&all)?;
-    let payload = match password {
-        Some(pwd) => encrypt_blob(&zip, pwd)?,
-        None => zip,
+    let manifest_bytes =
+        serde_json::to_vec(&Value::Object(manifest)).map_err(|e| err(e.to_string()))?;
+
+    // zip 流（可选外层加密流）：内部闭包对任意 writer 写同一套条目。
+    let write_zip = |w: &mut dyn std::io::Write,
+                     progress: &mut Option<&mut dyn FnMut(&BackupProgress)>|
+     -> Result<u64, EngineError> {
+        let mut zip = ZipStreamWriter::new(std::io::BufWriter::with_capacity(64 * 1024, w));
+        let mut rows_done: u64 = 0;
+        for table in &tables {
+            let sql = friend_table_sql(table)?;
+            let base_rows = rows_done;
+            let base_bytes = zip.bytes_written();
+            let mut n: u64 = 0;
+            zip.write_entry(&format!("{table}.json"), 8, &mut |sink| {
+                n = stream_query_json(
+                    conn,
+                    table,
+                    &sql,
+                    &[&friend_id as &dyn rusqlite::ToSql],
+                    false,
+                    true,
+                    sink,
+                    &mut |_| Ok(()),
+                    &mut |done_in_table| {
+                        emit_progress(
+                            progress,
+                            "table",
+                            Some(table),
+                            base_rows + done_in_table,
+                            rows_total,
+                            0,
+                            files_total,
+                            base_bytes,
+                        );
+                    },
+                )?;
+                Ok(())
+            })?;
+            rows_done += n;
+        }
+        let mut files_done: u64 = 0;
+        for entry in image_entries.iter().chain(emotion_entry.iter()) {
+            let method = entry_method(&entry.zip_name);
+            zip.write_entry(&entry.zip_name, method, &mut |sink| {
+                stream_file_into(entry, sink)
+            })?;
+            files_done += 1;
+            emit_progress(
+                progress,
+                "file",
+                None,
+                rows_done,
+                rows_total,
+                files_done,
+                files_total,
+                zip.bytes_written(),
+            );
+        }
+        zip.write_entry("manifest.json", 8, &mut |sink| {
+            sink.write_all(&manifest_bytes)
+                .map_err(|e| err(format!("备份写入失败: {e}")))
+        })?;
+        let (mut buf_writer, bytes) = zip.finish()?;
+        buf_writer
+            .flush()
+            .map_err(|e| err(format!("备份写入失败: {e}")))?;
+        emit_progress(
+            progress,
+            "done",
+            None,
+            rows_done,
+            rows_total,
+            files_done,
+            files_total,
+            bytes,
+        );
+        Ok(bytes)
     };
-    Ok((payload, format!("{base_name}.xuyu")))
+
+    let bytes = match password {
+        Some(pwd) => {
+            let mut enc = EncryptWriter::new(writer, pwd)?;
+            write_zip(&mut enc, &mut progress)?;
+            let (_inner, cipher_bytes) = enc.finish()?;
+            cipher_bytes
+        }
+        None => {
+            let mut w = writer;
+            write_zip(&mut w, &mut progress)?
+        }
+    };
+    Ok((format!("{base_name}.xuyu"), bytes))
 }
 
 /// 解析后的单朋友包（通用 JSON 与 .xuyu zip 统一形态）。
@@ -2371,47 +3541,43 @@ fn parse_friend_pack(bytes: &[u8]) -> Result<ParsedFriendPack, EngineError> {
         .unwrap_or(false);
     if looks_json {
         if let Ok(root) = serde_json::from_slice::<Value>(bytes) {
-        if let Some(obj) = root.as_object() {
-            // manifest 优先；无 manifest 时容忍 format 在 root 的手写包。
-            let manifest = match obj.get("manifest") {
-                Some(m) if m.is_object() => Some(m.clone()),
-                _ if obj.get("format").and_then(|v| v.as_str()) == Some(FRIEND_PACK_FORMAT) => {
-                    Some(root.clone())
-                }
-                _ => None,
-            };
-            if let Some(manifest) = manifest {
-                if manifest.get("format").and_then(|v| v.as_str()) != Some(FRIEND_PACK_FORMAT) {
-                    return Err(err("不是絮语单朋友数据包（format 不匹配）"));
-                }
-                let mut tables_rows = Vec::new();
-                for (key, value) in obj {
-                    if key == "manifest" {
-                        continue;
+            if let Some(obj) = root.as_object() {
+                // manifest 优先；无 manifest 时容忍 format 在 root 的手写包。
+                let manifest = match obj.get("manifest") {
+                    Some(m) if m.is_object() => Some(m.clone()),
+                    _ if obj.get("format").and_then(|v| v.as_str()) == Some(FRIEND_PACK_FORMAT) => {
+                        Some(root.clone())
                     }
-                    match value.as_array() {
-                        Some(rows) => tables_rows.push((key.clone(), rows.clone())),
-                        None => {
-                            return Err(err(format!(
-                                "数据包 {key} 不是行数组，整包已拒绝"
-                            )));
+                    _ => None,
+                };
+                if let Some(manifest) = manifest {
+                    if manifest.get("format").and_then(|v| v.as_str()) != Some(FRIEND_PACK_FORMAT) {
+                        return Err(err("不是絮语单朋友数据包（format 不匹配）"));
+                    }
+                    let mut tables_rows = Vec::new();
+                    for (key, value) in obj {
+                        if key == "manifest" {
+                            continue;
+                        }
+                        match value.as_array() {
+                            Some(rows) => tables_rows.push((key.clone(), rows.clone())),
+                            None => {
+                                return Err(err(format!("数据包 {key} 不是行数组，整包已拒绝")));
+                            }
                         }
                     }
+                    return Ok(ParsedFriendPack {
+                        manifest,
+                        tables_rows,
+                        image_files: Vec::new(),
+                        emotion_files: Vec::new(),
+                    });
                 }
-                return Ok(ParsedFriendPack {
-                    manifest,
-                    tables_rows,
-                    image_files: Vec::new(),
-                    emotion_files: Vec::new(),
-                });
             }
         }
-        }
     }
-    let entries = crate::plugin::read_zip_entries_with_limits(
-        bytes,
-        &crate::plugin::BACKUP_ZIP_LIMITS,
-    )?;
+    let entries =
+        crate::plugin::read_zip_entries_with_limits(bytes, &crate::plugin::BACKUP_ZIP_LIMITS)?;
     let manifest_raw = entries
         .iter()
         .find(|(n, _)| n == "manifest.json")
@@ -2508,8 +3674,7 @@ fn validate_friend_pack_scope(
             }
             id.to_string()
         }
-        None => manifest_fid
-            .ok_or_else(|| err("数据包缺少 friendId，无法校验归属，整包已拒绝"))?,
+        None => manifest_fid.ok_or_else(|| err("数据包缺少 friendId，无法校验归属，整包已拒绝"))?,
     };
     // 评论/点赞归属：moment_id 必须属于包内动态集合，且作者/点赞者只能是我或该朋友。
     let pack_moment_ids: std::collections::HashSet<&str> = tables_rows
@@ -2668,9 +3833,7 @@ fn check_friend_pack_collisions(
                         }
                     }
                     if table == "messages" || table == "summaries" {
-                        if let Some(conv_id) =
-                            row.get("conversation_id").and_then(|v| v.as_str())
-                        {
+                        if let Some(conv_id) = row.get("conversation_id").and_then(|v| v.as_str()) {
                             if let Some(owner) = owner_of("conversations", conv_id)? {
                                 if owner.as_deref() != Some(friend_id) {
                                     return Err(reject(table));
@@ -2747,14 +3910,14 @@ pub fn import_friend_pack(
     check_friend_pack_collisions(conn, &friend_id, &pack.tables_rows)?;
     // 按外键依赖序导入（friends→世界书→会话→消息/摘要…），与导出表序一致。
     let order = friend_pack_tables(&FriendPackSections::default());
-    pack.tables_rows.sort_by_key(|(t, _)| {
-        order.iter().position(|x| x == t).unwrap_or(usize::MAX)
-    });
+    pack.tables_rows
+        .sort_by_key(|(t, _)| order.iter().position(|x| x == t).unwrap_or(usize::MAX));
 
     let snapshot = take_snapshot(conn, data_dir, app_version)?;
     let mut imported = BTreeMap::new();
 
-    conn.execute("BEGIN IMMEDIATE", []).map_err(|e| err(e.to_string()))?;
+    conn.execute("BEGIN IMMEDIATE", [])
+        .map_err(|e| err(e.to_string()))?;
     let result = (|| -> Result<(), EngineError> {
         if matches!(mode, ImportMode::Overwrite) {
             // 只清包内出现的表（未选分项的本地数据不动，与全量备份 overwrite 同口径）；
@@ -2911,6 +4074,59 @@ mod kdf_tests {
         );
     }
 
+    /// 压测 B8 zip64：阈值调小模拟 >4GB 条目——写出 ZIP64 EOCD/extra/
+    /// 8 字节 descriptor，自家导入器可读回；小包保持 zip32 无 zip64 标记
+    /// （旧版应用仍可读）。
+    #[test]
+    fn zip64_stream_writer_roundtrip_and_small_pack_stays_zip32() {
+        let data = vec![b'x'; 5000];
+        let mut zip = ZipStreamWriter::new(Vec::new());
+        zip.zip64_threshold = 1024;
+        zip.write_entry("messages.json", 0, &mut |sink| {
+            sink.write_all(&data)
+                .map_err(|e| err(format!("备份写入失败: {e}")))
+        })
+        .unwrap();
+        zip.write_entry("manifest.json", 0, &mut |sink| {
+            sink.write_all(b"{}")
+                .map_err(|e| err(format!("备份写入失败: {e}")))
+        })
+        .unwrap();
+        let (bytes, _) = zip.finish().unwrap();
+        assert!(
+            bytes.windows(4).any(|w| w == [0x50, 0x4b, 0x06, 0x06]),
+            "超限包必须含 ZIP64 EOCD"
+        );
+        assert!(
+            bytes.windows(4).any(|w| w == [0x50, 0x4b, 0x06, 0x07]),
+            "超限包必须含 ZIP64 locator"
+        );
+        let entries = crate::plugin::read_zip_entries_with_limits(
+            &bytes,
+            &crate::plugin::BACKUP_ZIP_LIMITS,
+        )
+        .unwrap();
+        assert_eq!(entries.len(), 2);
+        assert_eq!(entries[0].0, "messages.json");
+        assert_eq!(entries[0].1, data, "zip64 条目内容往返一致");
+        assert_eq!(entries[1].1, b"{}");
+
+        // 小包：无 zip64 标记，旧格式不变。
+        let mut zip = ZipStreamWriter::new(Vec::new());
+        zip.write_entry("a.txt", 0, &mut |sink| {
+            sink.write_all(b"hello")
+                .map_err(|e| err(format!("备份写入失败: {e}")))
+        })
+        .unwrap();
+        let (bytes, _) = zip.finish().unwrap();
+        assert!(
+            !bytes.windows(4).any(|w| w == [0x50, 0x4b, 0x06, 0x06]),
+            "小包不得带 ZIP64 EOCD（旧版兼容）"
+        );
+        let entries = crate::plugin::read_zip_entries(&bytes).unwrap();
+        assert_eq!(entries[0].1, b"hello");
+    }
+
     #[test]
     fn legacy_v1_backup_still_decrypts() {
         let blob = legacy_v1_blob("旧备份内容".as_bytes(), "old-pass");
@@ -2919,7 +4135,10 @@ mod kdf_tests {
             decrypt_blob(&blob, "old-pass").unwrap(),
             "旧备份内容".as_bytes()
         );
-        assert!(decrypt_blob(&blob, "wrong-pass").is_err(), "旧包错密码必须拒绝");
+        assert!(
+            decrypt_blob(&blob, "wrong-pass").is_err(),
+            "旧包错密码必须拒绝"
+        );
         // open_pack_with_password 入口同样兼容旧包。
         assert_eq!(
             open_pack_with_password(&blob, Some("old-pass")).unwrap(),
@@ -2933,10 +4152,7 @@ mod kdf_tests {
         let blob = encrypt_blob_with_iterations(b"hello backup", "s3cret", 10_000).unwrap();
         assert!(blob.starts_with(b"XUYUENC2"), "新写必须是 v2 格式");
         assert_eq!(blob[8], KDF_ID_PBKDF2_SHA256);
-        assert_eq!(
-            u32::from_le_bytes(blob[9..13].try_into().unwrap()),
-            10_000
-        );
+        assert_eq!(u32::from_le_bytes(blob[9..13].try_into().unwrap()), 10_000);
         assert!(is_encrypted(&blob));
         assert_eq!(decrypt_blob(&blob, "s3cret").unwrap(), b"hello backup");
         assert!(decrypt_blob(&blob, "wrong").is_err(), "错密码必须拒绝");
@@ -2945,7 +4161,10 @@ mod kdf_tests {
         let mut tampered = blob.clone();
         let last = tampered.len() - 1;
         tampered[last] ^= 1;
-        assert!(decrypt_blob(&tampered, "s3cret").is_err(), "篡改密文必须拒绝");
+        assert!(
+            decrypt_blob(&tampered, "s3cret").is_err(),
+            "篡改密文必须拒绝"
+        );
 
         // 篡改迭代数（降成本攻击）→ 头部 AAD 不符，拒绝。
         let mut downgraded = blob.clone();

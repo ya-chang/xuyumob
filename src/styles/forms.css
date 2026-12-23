@@ -1814,3 +1814,44 @@ input[type="range"].field__input {
   flex: 1 1 0;
   min-width: 0;
 }
+
+/* ---- 首启降门槛：拿 Key 图文向导 + 连通性自检（小圆角、灰白底） ---- */
+.key-guide {
+  display: flex;
+  flex-direction: column;
+  gap: var(--sp-3);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.key-guide__step { display: flex; gap: var(--sp-3); align-items: flex-start; }
+.key-guide__icon {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  border-radius: var(--r-md);
+  background: var(--accent-soft);
+  color: var(--accent);
+}
+.key-guide__text { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
+.key-guide__title { font-size: var(--fs-sub); font-weight: var(--fw-medium); color: var(--ink); }
+.key-guide__line { font-size: var(--fs-cap); color: var(--ink-2); line-height: 1.6; overflow-wrap: anywhere; }
+.self-check {
+  margin: var(--sp-3) 0;
+  padding: 10px var(--sp-3);
+  border-radius: var(--r-md);
+  background: var(--surface-2);
+}
+.self-check__title { margin: 0 0 var(--sp-2); font-size: var(--fs-sub); font-weight: var(--fw-medium); color: var(--ink); }
+.self-check__list { display: flex; flex-direction: column; gap: var(--sp-2); margin: 0; padding: 0; list-style: none; }
+.self-check__item { display: flex; gap: var(--sp-2); align-items: flex-start; }
+.self-check__item > svg { flex: none; margin-top: 2px; }
+.self-check__item--ok > svg { color: var(--accent); }
+.self-check__item--bad > svg { color: var(--danger); }
+.self-check__item--todo > svg { color: var(--ink-3); }
+.self-check__text { display: flex; flex-direction: column; min-width: 0; }
+.self-check__label { font-size: var(--fs-sub); color: var(--ink); }
+.self-check__hint { font-size: var(--fs-cap); color: var(--ink-2); line-height: 1.5; overflow-wrap: anywhere; }

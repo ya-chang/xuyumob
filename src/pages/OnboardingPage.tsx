@@ -16,11 +16,11 @@ export { onboardingDone } from "../lib/onboarding";
 const STEPS: Array<{ title: string; line: string }> = [
   {
     title: "创建第一位朋友",
-    line: "从模板开始，或导入角色卡；网名、备注、人设、作息都能改。",
+    line: "已预置示范朋友「小语（示例）」，本地人设、无需模型就能先逛；也可以从模板新建，或导入角色卡。",
   },
   {
     title: "绑定模型",
-    line: "每位朋友单独绑定，没有全局默认；密钥只存本机安全区。",
+    line: "模型页有「去哪拿 Key」四步向导和连通性自检，照着粘贴保存即可。每位朋友单独绑定，没有全局默认；密钥只存本机安全区。",
   },
   {
     title: "开始聊天",
@@ -84,15 +84,15 @@ export function OnboardingPage(): ReactElement {
           data-testid="onboarding-model"
           onClick={() => finish("/model-service")}
         >
-          先添加模型服务
+          先添加模型服务（有拿 Key 向导）
         </button>
         <button
           type="button"
           className="ghost-button"
           data-testid="onboarding-skip"
-          onClick={() => finish("/messages")}
+          onClick={() => finish("/contacts")}
         >
-          先逛逛
+          先逛逛示范朋友（无需模型）
         </button>
       </div>
     </section>

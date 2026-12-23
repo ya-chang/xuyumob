@@ -5,7 +5,7 @@
 use base64::Engine as _;
 use serde::Serialize;
 use tauri::State;
-use xuyu_engine::plugin::{InstalledPlugin, PluginManifest};
+use xuyu_engine::plugin::{InstalledPlugin, PluginInspect, PluginManifest};
 
 use crate::state::AppState;
 
@@ -14,7 +14,11 @@ pub(crate) fn root_of(state: &AppState) -> std::path::PathBuf {
 }
 
 #[tauri::command]
-pub fn plugin_install(state: State<'_, AppState>, b64: String) -> Result<PluginManifest, String> {
+pub fn plugin_install(
+    state: State<'_, AppState>,
+    b64: String,
+    auto: Option<bool>,
+) -> Result<PluginManifest, String> {
     // 解码前预检：插件包上限 50MB，base64 约 67MB（防超大串先耗内存再被拒）。
     if b64.len() > 70 * 1024 * 1024 {
         return Err("插件包过大（上限 50MB）".to_string());
@@ -25,20 +29,29 @@ pub fn plugin_install(state: State<'_, AppState>, b64: String) -> Result<PluginM
     let root = root_of(&state);
     std::fs::create_dir_all(&root).map_err(|e| e.to_string())?;
     let db = crate::state::lock_recover(&state.db);
-    xuyu_engine::plugin::install(db.conn(), &root, &bytes).map_err(|e| e.to_string())
+    // auto=true 为自动/批量更新通道：引擎侧按信任分级拦截非 official；
+    // 手动逐包安装/更新不传或传 false。
+    xuyu_engine::plugin::install_governed(
+        db.conn(),
+        &root,
+        &bytes,
+        auto.unwrap_or(false),
+        xuyu_engine::plugin::OFFICIAL_SIGNATURE_PINS,
+    )
+    .map_err(|e| e.to_string())
 }
 
 /// M4 审计③：本地导入先解析 manifest（含权限声明）展示，用户确认后才 install。
 #[tauri::command]
-pub fn plugin_inspect(b64: String) -> Result<PluginManifest, String> {
+pub fn plugin_inspect(b64: String) -> Result<PluginInspect, String> {
     if b64.len() > 70 * 1024 * 1024 {
         return Err("插件包过大（上限 50MB）".to_string());
     }
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(b64.trim())
         .map_err(|e| format!("插件包解码失败: {e}"))?;
-    let (manifest, _) = xuyu_engine::plugin::validate_package(&bytes).map_err(|e| e.to_string())?;
-    Ok(manifest)
+    // 含信任分级/受限面，本地导入确认前先明示（自声明不提升等级）。
+    xuyu_engine::plugin::inspect_package(&bytes).map_err(|e| e.to_string())
 }
 
 #[tauri::command]

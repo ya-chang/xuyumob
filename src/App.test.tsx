@@ -11,6 +11,33 @@ vi.mock("./lib/api", () => {
   const ok = (value: unknown) => vi.fn(() => Promise.resolve(value));
   return {
     onChatEvent: () => Promise.resolve(() => undefined),
+    onBackupProgress: () => Promise.resolve(() => undefined),
+    onBackupImportProgress: () => Promise.resolve(() => undefined),
+    uploadBackupFile: () => Promise.resolve("upload-test"),
+    // 1.0.21 三项可调常量/解析（页面 import，mock 须齐全）
+    MEMORY_TOKEN_BUDGET_DEFAULT: 600,
+    MEMORY_TOKEN_BUDGET_MIN: 200,
+    MEMORY_TOKEN_BUDGET_MAX: 2000,
+    MEMORY_SUMMARY_TOKEN_BUDGET_DEFAULT: 200,
+    MEMORY_SUMMARY_TOKEN_BUDGET_MIN: 0,
+    MEMORY_SUMMARY_TOKEN_BUDGET_MAX: 1000,
+    MEMORY_SUMMARY_TOKEN_BUDGET: 200,
+    RECENT_ROUNDS_DEFAULT: 15,
+    RECENT_ROUNDS_MIN: 5,
+    RECENT_ROUNDS_MAX: 100,
+    MEMORY_INJECT_CAP: 600,
+    parseMemoryTokenBudget: (raw: string | null | undefined) => {
+      const n = raw == null ? NaN : Number(raw);
+      return Number.isFinite(n) ? Math.min(2000, Math.max(200, n)) : 600;
+    },
+    parseSummaryTokenBudget: (raw: string | null | undefined) => {
+      const n = raw == null ? NaN : Number(raw);
+      return Number.isFinite(n) ? Math.min(1000, Math.max(0, n)) : 200;
+    },
+    parseRecentRounds: (raw: string | null | undefined) => {
+      const n = raw == null ? NaN : Number(raw);
+      return Number.isFinite(n) ? Math.min(100, Math.max(5, n)) : 15;
+    },
     // M5 修复轮 P1-24：坏库自愈提示依赖
     dbStatus: () =>
       Promise.resolve({
@@ -41,6 +68,9 @@ vi.mock("./lib/api", () => {
       language: "app.language",
       showTokenUsage: "chat.show_token_usage",
       showThinking: "chat.show_thinking",
+      memoryTokenBudget: "memory.token_budget",
+      summaryTokenBudget: "memory.summary_token_budget",
+      recentRounds: "chat.recent_rounds",
     },
     // M4 审计①/②/④：新 API mock（theme/设置页/聊天页依赖）
     appApi: {
@@ -63,6 +93,9 @@ vi.mock("./lib/api", () => {
       autoRun: ok(null),
       snapshotList: ok([]),
       rollback: ok({ imported: {}, mode: "overwrite", snapshotPath: "/tmp/snap", migratedFrom: null }),
+      previewUpload: ok(null),
+      importUpload: ok({ imported: {}, mode: "merge", snapshotPath: "/tmp/snap", migratedFrom: null, fileErrors: [] }),
+      abortUpload: ok(undefined),
     },
     desktopApi: {
       preview: ok(null),
@@ -93,7 +126,7 @@ vi.mock("./lib/api", () => {
       conversationMarkRead: ok(undefined),
       conversationSetDraft: ok(undefined),
       conversationClear: ok(undefined),
-      searchAll: ok({ friends: [], messages: [], moments: [] }),
+      searchAll: ok({ friends: [], messages: [], moments: [], truncated: false }),
       messageFriend: ok(null),
       momentList: ok([]),
       momentGet: ok(null),

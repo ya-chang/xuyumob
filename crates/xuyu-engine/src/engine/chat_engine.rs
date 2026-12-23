@@ -7,7 +7,7 @@
 // - stubs.memory / stubs.emotion 换真实 Memory / Emotion 实例；
 // - build_request 不再回查全局 provider 表，base_url/api_key/max_tokens 由壳层解析传入；
 // - system prompt 按 05 分层组装：系统规则/人设 + 触发世界书 + 预算内记忆 + 滚动摘要；
-//   「最近 15 条」走消息数组（build_messages），不再重复注入 system prompt（省 Token）；
+//   最近对话（全局 chat.recent_rounds 默认 15 轮 / 朋友级 carryTurns）走消息数组（build_messages），不再重复注入 system prompt（省 Token）；
 // - V4 摘要：默认本地抽取，chat.summary_mode=llm 时每约 50 轮追加一次 LLM 摘要调用。
 
 use serde::Serialize;
@@ -50,6 +50,9 @@ pub struct StreamEvent {
     /// V4 LLM 摘要调用回执（与主回复分离，壳层据此把摘要用量计入 usage 汇总）。
     #[serde(skip_serializing_if = "Option::is_none")]
     pub summary_call: Option<SummaryCall>,
+    /// 退避重试提示（空内容事件，前端 typing 区显示，不进正文缓冲）。
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub retry: Option<router::RetryNotice>,
 }
 
 #[derive(Debug, Clone)]
@@ -83,9 +86,12 @@ pub struct SendParams {
     /// 关时组装不注入记忆三层与滚动摘要，本轮注入量记 0；记忆记录本身不停。
     pub memory_inject: bool,
     /// 记忆三层注入预算（settings memory.token_budget，默认 600、钳制 200–2000）：
-    /// 只算锚点/活跃/临时三层，摘要另有 200 小上限、最近对话不占此预算。
+    /// 只算锚点/活跃/临时三层，摘要另有独立上限、最近对话不占此预算。
     /// 壳层 chat_bridge 读 settings 后填入（同 summary_mode/memory_inject 路径）。
     pub memory_token_budget: usize,
+    /// 摘要注入独立上限（settings memory.summary_token_budget，默认 200、
+    /// 钳制 0–1000，0=不注入摘要）；壳层 chat_bridge 读 settings 后填入。
+    pub summary_token_budget: usize,
     /// 朋友高级页的采样参数覆盖（P07），最后参与融合。
     pub sampling_overrides: Option<sampling::SamplingOverrides>,
 }
@@ -178,6 +184,16 @@ impl SendParams {
             memory_token_budget: crate::engine::memory::parse_token_budget(
                 params
                     .get("memoryTokenBudget")
+                    .and_then(|v| {
+                        v.as_i64()
+                            .map(|n| n.to_string())
+                            .or_else(|| v.as_str().map(|t| t.to_string()))
+                    })
+                    .as_deref(),
+            ),
+            summary_token_budget: crate::engine::memory::parse_summary_token_budget(
+                params
+                    .get("summaryTokenBudget")
                     .and_then(|v| {
                         v.as_i64()
                             .map(|n| n.to_string())
@@ -353,6 +369,7 @@ fn emit_with_usage(
         reasoning: None,
         first_token: None,
         summary_call: None,
+        retry: None,
     });
 }
 
@@ -369,6 +386,7 @@ fn emit_reasoning(tx: &UnboundedSender<StreamEvent>, id: &str, text: &str) {
         reasoning: Some(text.to_string()),
         first_token: None,
         summary_call: None,
+        retry: None,
     });
 }
 
@@ -385,6 +403,24 @@ fn emit_first_token(tx: &UnboundedSender<StreamEvent>, id: &str) {
         reasoning: None,
         first_token: Some(true),
         summary_call: None,
+        retry: None,
+    });
+}
+
+/// 重试提示：与正文/思考分开推送，前端只显示状态行、不进正文缓冲。
+fn emit_retry(tx: &UnboundedSender<StreamEvent>, id: &str, notice: router::RetryNotice) {
+    let _ = tx.send(StreamEvent {
+        chunk_id: id.to_string(),
+        content: String::new(),
+        index: 0,
+        total: 1,
+        is_last: false,
+        replace: None,
+        usage: None,
+        reasoning: None,
+        first_token: None,
+        summary_call: None,
+        retry: Some(notice),
     });
 }
 
@@ -625,21 +661,25 @@ impl ChatEngine {
 
         // 层 3/4：核心锚点（强制注入）+ 预算内记忆 + 滚动摘要
         // （fit_budget_layered 已按三层预算 memory.token_budget 分层裁剪：
-        // 临时先裁、活跃其次、锚点最后裁；摘要独立 200 上限不占三层预算）。
+        // 临时先裁、活跃其次、锚点最后裁；摘要独立上限 memory.summary_token_budget
+        // 默认 200、可调 0–1000，不占三层预算）。
         // M5 修复轮 P1-10：记忆是「先记后取」，检索可能命中刚写入的本条消息，
         // 与消息本体注入形成同句双注入——去重（与本条正文完全相同的记忆不注入；
         // 锚点是核心事实，不因与本条同文而去掉）。
         // 注入记忆关：不取记忆上下文（连检索计数副作用一并跳过），
         // 锚点/相关记忆/滚动摘要都不进 prompt，本轮注入量为真实 0。
         let context = if params.memory_inject {
-            self.memory
-                .get_context_with_budget(&params.content, params.memory_token_budget)
+            self.memory.get_context_with_budgets(
+                &params.content,
+                params.memory_token_budget,
+                params.summary_token_budget,
+            )
         } else {
             Default::default()
         };
         let relevant = Self::dedupe_relevant(&context.relevant_memories, params.content.trim());
         // 本轮真实注入量：实际进 prompt 的锚点 + 相关记忆（去重后）+ 摘要逐条估算，
-        // 口径 = 三层预算（默认 600、可调 200–2000）+ 摘要独立上限 200；
+        // 口径 = 三层预算（默认 600、可调 200–2000）+ 摘要独立上限（默认 200、可调 0–1000）；
         // recent_messages 不经记忆块注入
         // （历史走消息数组），不计。壳层生成结束后 take 落库。
         let injected_tokens: usize = context
@@ -947,6 +987,7 @@ impl ChatEngine {
             summary_call: Some(SummaryCall {
                 usage: summary_usage,
             }),
+            retry: None,
         });
     }
 
@@ -975,6 +1016,7 @@ impl ChatEngine {
                     reasoning: None,
                     first_token: None,
                     summary_call: None,
+        retry: None,
                 });
             }
             return Ok(response);
@@ -1000,6 +1042,7 @@ impl ChatEngine {
                         reasoning: None,
                         first_token: None,
                         summary_call: None,
+        retry: None,
                     });
                 }
                 return Ok(template);
@@ -1079,6 +1122,7 @@ impl ChatEngine {
                         emit(&tx2, &id2, &chunk, false, None)
                     }
                     router::ModelDelta::Reasoning(text) => emit_reasoning(&tx2, &id2, &text),
+                    router::ModelDelta::Retry(notice) => emit_retry(&tx2, &id2, notice),
                     router::ModelDelta::Usage(u) => {
                         if let Ok(mut slot) = early_usage2.lock() {
                             *slot = Some(u);
@@ -1107,6 +1151,7 @@ impl ChatEngine {
                         reasoning: None,
                         first_token: None,
                         summary_call: None,
+        retry: None,
                     });
                 }
                 return Err(err);
@@ -1227,6 +1272,7 @@ mod tests {
             humanize: false,
             memory_inject: true,
             memory_token_budget: crate::engine::memory::TOKEN_BUDGET,
+            summary_token_budget: crate::engine::memory::SUMMARY_TOKEN_BUDGET,
             sampling_overrides: None,
         }
     }

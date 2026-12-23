@@ -11,6 +11,15 @@ import { Icon } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
 import { PROVIDER_PRESETS, presetById, type ProviderPreset } from "../data/providerPresets";
 import {
+  KEY_GUIDE_STEPS,
+  deriveProviderName,
+  friendlyProbeError,
+  friendlyProbeLine,
+  normalizeQuickBaseUrl,
+  parseQuickPaste,
+  selfCheckItems,
+} from "../lib/provider-quick";
+import {
   api,
   DEFAULT_BUDGET,
   SETTING_KEYS,
@@ -146,6 +155,8 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
   const [fetchingModels, setFetchingModels] = useState(false);
   const [toast, setToast] = useToast();
   const [saving, setSaving] = useState(false);
+  // 一步保存并测试失败后才出现的逃生口：接口不支持 /models 探测时仍可先保存
+  const [probeFailed, setProbeFailed] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
   const draftKeyRef = useRef<string>("");
   useEffect(() => { draftKeyRef.current = draft ? `${draft.id ?? "new"}|${draft.baseUrl}` : ""; }, [draft?.id, draft?.baseUrl]);
@@ -195,6 +206,8 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
   }, [reload]);
 
   const startAdd = () => {
+    setEditorIntent("edit");
+    setProbeFailed(false);
     setProbe(null);
     setFetchedModels([]);
     setSaveError(null);
@@ -203,6 +216,8 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
   };
 
   const pickPreset = (p: ProviderPreset) => {
+    setEditorIntent("edit");
+    setProbeFailed(false);
     setDraft(draftFromPreset(p));
     setDraftPicking(false);
     setProbe(null);
@@ -213,6 +228,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
 
   const startEdit = (p: ProviderView, intent: "edit" | "add-model" | "edit-key" = "edit") => {
     setEditorIntent(intent);
+    setProbeFailed(false);
     setProbe(null);
     setFetchedModels([]);
     setSaveError(null);
@@ -223,20 +239,33 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
 
   const runProbe = async () => {
     if (!draft || probing) return;
-    const key = `${draft.id ?? "new"}|${draft.baseUrl}`;
+    // 粘贴形态先收敛（补 https/截完整端点/Key 去空白），收敛不了直接人话提示不发请求
+    const norm = normalizeQuickBaseUrl(draft.baseUrl);
+    if (!norm.ok) {
+      setProbe({ ok: false, latencyMs: 0, errorKind: "address", errorDetail: norm.message, models: [] });
+      setProbeFailed(true);
+      return;
+    }
+    const baseUrl = norm.url;
+    const apiKey = draft.apiKey.trim();
+    if (baseUrl !== draft.baseUrl || apiKey !== draft.apiKey) {
+      setDraft({ ...draft, baseUrl, apiKey });
+    }
+    const key = `${draft.id ?? "new"}|${baseUrl}`;
     draftKeyRef.current = key;
     setProbing(true);
     setProbe(null);
     try {
       let result: TestResult;
-      if (draft.id && !draft.apiKey) {
+      if (draft.id && !apiKey) {
         // 编辑且未重填 Key：用 Keystore 里的 Key 测试（同时刷新连接状态）
         result = await api.providerTest(draft.id);
       } else {
-        result = await api.providerProbe(draft.baseUrl, draft.apiKey || null, draft.allowPrivateHttp);
+        result = await api.providerProbe(baseUrl, apiKey || null, draft.allowPrivateHttp);
       }
       if (draftKeyRef.current !== key) return; // 已切换/关闭草稿，旧结果不回填
       setProbe(result);
+      setProbeFailed(!result.ok);
       if (result.ok) {
         setDraft((d) => {
           if (!d) return d;
@@ -260,6 +289,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
     } catch (e) {
       if (draftKeyRef.current !== key) return;
       // 不吞错误：超时/后端异常原文回显，用户能判断是网络还是地址问题
+      setProbeFailed(true);
       setProbe({
         ok: false,
         latencyMs: 0,
@@ -276,8 +306,9 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
    *  已保存且未重填 Key 时只传 providerId（后端用密钥库 Key），否则传 baseUrl+Key。 */
   const fetchModels = async () => {
     if (!draft || fetchingModels) return;
-    if (!draft.baseUrl.trim()) {
-      setToast("先填写接口地址 baseUrl，再更新可用模型");
+    const norm = normalizeQuickBaseUrl(draft.baseUrl);
+    if (!norm.ok) {
+      setToast(norm.message);
       return;
     }
     const key = `${draft.id ?? "new"}|${draft.baseUrl}`;
@@ -286,8 +317,8 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
     try {
       const models = await api.providerFetchModels({
         providerId: draft.id && !draft.apiKey ? draft.id : null,
-        baseUrl: draft.baseUrl.trim(),
-        apiKey: draft.apiKey || null,
+        baseUrl: norm.url,
+        apiKey: draft.apiKey.trim() || null,
         allowPrivateHttp: draft.allowPrivateHttp,
       });
       if (draftKeyRef.current !== key) return;
@@ -312,13 +343,19 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
       });
       setToast(`已更新 ${models.length} 个可用模型，点模型框搜索选择`);
     } catch (e) {
-      setToast(`更新可用模型失败：${String(e)}`);
+      setToast(`更新可用模型失败：${friendlyProbeLine(null, String(e), { hasKey: Boolean(draft.apiKey.trim()) || draft.keyExists })}`);
     } finally {
       setFetchingModels(false);
     }
   };
 
-  const save = async () => {
+  /**
+   * 保存。新建 = 一步「保存并测试连接」：先探测（/models，零 Token），
+   * 通了自动选模型再保存并落连接状态；没通不落库、编辑器留页给友好文案，
+   * 改完再点即可（另有「仍要保存」逃生口给不支持探测的接口）。
+   * 编辑已有服务商保持原口径：只保存，不强测（改名/加模型不该被网络拦）。
+   */
+  const save = async (opts: { skipProbe?: boolean } = {}) => {
     if (!draft || saving) return;
     setSaveError(null);
     // 审计⑫：删后不复活——保存前校验编辑对象仍存在，写回已删对象被拒绝。
@@ -327,41 +364,89 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
       setDraft(null);
       return;
     }
-    const name = draft.name.trim();
-    if (!name) {
-      setSaveError("请填写服务商名称");
+    const norm = normalizeQuickBaseUrl(draft.baseUrl);
+    if (!norm.ok) {
+      setSaveError(norm.message);
       return;
     }
-    if (!draft.baseUrl.trim()) {
-      setSaveError("请填写接口地址 baseUrl");
-      return;
-    }
-    const input: ProviderInput = {
-      id: draft.id,
-      name,
-      presetId: draft.presetId,
-      baseUrl: draft.baseUrl.trim(),
-      model: draft.model.trim() || null,
-      contextWindow: draft.contextWindow.trim() ? Number(draft.contextWindow.trim()) : null,
-      allowPrivateHttp: draft.allowPrivateHttp,
-      apiKey: draft.clearKey ? "" : draft.apiKey ? draft.apiKey : null,
-    };
+    const baseUrl = norm.url;
+    const apiKey = draft.apiKey.trim();
+    // 名称不拦首启：留空/通用模板名自动用域名，多个服务分得清
+    const name = deriveProviderName(baseUrl, draft.name, presetById(draft.presetId ?? "")?.name);
+    let model = draft.model.trim();
+    let contextWindow = draft.contextWindow.trim();
+
     setSaving(true);
     try {
+      if (!draft.id && !opts.skipProbe) {
+        let result: TestResult;
+        try {
+          result = await api.providerProbe(baseUrl, apiKey || null, draft.allowPrivateHttp);
+        } catch (e) {
+          result = {
+            ok: false,
+            latencyMs: 0,
+            errorKind: "unknown",
+            errorDetail: e instanceof Error && e.message ? e.message : String(e),
+            models: [],
+          };
+        }
+        setProbe(result);
+        if (!result.ok) {
+          // 没通不保存坏记录：留页、字段原样保留，用户照提示改完再点
+          setProbeFailed(true);
+          setDraft({ ...draft, baseUrl, apiKey, name });
+          return;
+        }
+        setProbeFailed(false);
+        const ids = result.models.map((m) => m.id);
+        if (!model && ids.length > 0) {
+          const fallback = presetById(draft.presetId ?? "")?.defaultModel;
+          model = fallback && ids.includes(fallback) ? fallback : ids[0];
+        }
+        if (!draft.windowManual && model) {
+          const chosen = result.models.find((m) => m.id === model);
+          const resolved = resolveModelWindow({ model, declared: chosen?.contextWindow });
+          contextWindow = resolved.window != null ? String(resolved.window) : "";
+        }
+      }
+      const input: ProviderInput = {
+        id: draft.id,
+        name,
+        presetId: draft.presetId,
+        baseUrl,
+        model: model || null,
+        contextWindow: contextWindow ? Number(contextWindow) : null,
+        allowPrivateHttp: draft.allowPrivateHttp,
+        apiKey: draft.clearKey ? "" : apiKey ? apiKey : null,
+      };
       const saved = await api.providerSave(input);
       const isNew = !draft.id;
       setDraft(null);
+      setProbeFailed(false);
       await reload();
       if (isNew && saved?.id) {
-        // 定版「保存并测试连接」：新服务商保存后立即真测一次，结果 toast 明示
-        try {
-          const r = await api.providerTest(saved.id);
-          setToast(r.ok ? `已保存，连接成功 · ${r.latencyMs}ms` : `已保存，但连接未通：${r.errorDetail ?? "请检查地址与密钥"}`);
-          await reload();
-        } catch (e) { setToast(`已保存，测试连接失败：${String(e)}`); }
+        if (opts.skipProbe) {
+          setToast(model ? `已保存「${name}」（未测试，点卡片「测试连接」可验）` : `已保存「${name}」（未测试），记得选模型并测试连接`);
+        } else {
+          // 落 lastTest 连接状态（卡片绿点口径）；探测已通，这里失败也不回滚保存
+          try {
+            const r = await api.providerTest(saved.id);
+            setToast(
+              r.ok
+                ? `已保存并连通「${name}」${model ? ` · 模型 ${model}` : ""} · ${r.latencyMs}ms，去朋友详情绑定吧`
+                : `已保存「${name}」，但复测没通：${friendlyProbeLine(r.errorKind, r.errorDetail, { hasKey: Boolean(apiKey) })}`,
+            );
+            await reload();
+          } catch {
+            setToast(`已保存「${name}」${model ? ` · 模型 ${model}` : ""}，去朋友详情绑定吧`);
+          }
+        }
       }
     } catch (e) {
-      setSaveError(String(e));
+      // 保存本身失败也给人话 + 原始报错脱敏次行，不甩裸异常
+      const f = friendlyProbeError("unknown", String(e), { hasKey: Boolean(apiKey) });
+      setSaveError(`没保存上：${f.hint}${f.detail ? `（原始报错：${f.detail}）` : ""}`);
     } finally {
       setSaving(false);
     }
@@ -441,6 +526,25 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
     return Array.from(new Set([...fetchedModels.map((m) => m.id), ...probed, ...base].filter(Boolean)));
   }, [draft?.presetId, probe, fetchedModels]);
 
+  /** 图文向导：去哪拿 Key（四步）。空状态/模板抽屉/编辑器共用，折叠不占一屏。 */
+  const renderKeyGuide = (testId: string, defaultOpen = false) => (
+    <FoldSection title="不知道去哪拿 Key？四步向导" testId={testId} defaultOpen={defaultOpen}>
+      <ol className="key-guide" data-testid={`${testId}-steps`}>
+        {KEY_GUIDE_STEPS.map((step, i) => (
+          <li className="key-guide__step" key={step.title}>
+            <span className="key-guide__icon" aria-hidden="true">
+              <Icon name={step.icon} size={18} />
+            </span>
+            <span className="key-guide__text">
+              <span className="key-guide__title">{i + 1} · {step.title}</span>
+              <span className="key-guide__line">{step.line}</span>
+            </span>
+          </li>
+        ))}
+      </ol>
+    </FoldSection>
+  );
+
   return (
     <section className="secondary-page" data-testid="secondary-P12" data-page-id="P12" aria-label="模型服务">
       <PageHeader
@@ -483,12 +587,17 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
           <div className="state-card" data-testid="p12-empty">
             <Icon name="server" size={28} />
             <p>还没有模型服务商</p>
-            <p className="state-card__hint">添加服务商后，朋友就能绑定模型开始聊天</p>
+            <p className="state-card__hint">添加服务商后，朋友就能绑定模型开始聊天；还没 Key 先看下方四步向导</p>
             <button type="button" className="primary-button" onClick={startAdd} data-testid="p12-empty-add">
               添加服务商
             </button>
+            <button type="button" className="ghost-button" onClick={() => navigate("/contacts")} data-testid="p12-empty-demo">
+              先逛逛示范朋友（无需模型）
+            </button>
           </div>
         ) : null}
+
+        {state === "ready" && providers.length === 0 ? renderKeyGuide("p12-key-guide", true) : null}
 
         {state === "ready" && providers.length > 0 ? (
           <div className="provider-list" data-testid="p12-list">
@@ -504,7 +613,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
                     <span className="provider-row__name">{p.name}</span>
                     <span className="provider-row__meta">
                       {host} · {p.keyStatus.exists ? `密钥 ${p.keyStatus.masked || "••••"}` : "免密钥"}
-                      {p.lastTest ? ` · ${p.lastTest.ok ? `${p.lastTest.latencyMs}ms` : p.lastTest.errorKind ?? "连接失败"}` : ""}
+                      {p.lastTest ? ` · ${p.lastTest.ok ? `${p.lastTest.latencyMs}ms` : friendlyProbeError(p.lastTest.errorKind, p.lastTest.errorDetail).title}` : ""}
                     </span>
                   </span>
                   <span className="entry-grid__badge" data-testid={`p12-conn-${p.id}`}>{conn}</span>
@@ -531,7 +640,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
                       setCardTesting(p.id);
                       try {
                         const r = await api.providerTest(p.id);
-                        setToast(r.ok ? `「${p.name}」连接成功 · ${r.latencyMs}ms` : `「${p.name}」${r.errorDetail ?? "连接失败"}`);
+                        setToast(r.ok ? `「${p.name}」连接成功 · ${r.latencyMs}ms` : `「${p.name}」${friendlyProbeLine(r.errorKind, r.errorDetail, { hasKey: p.keyStatus.exists })}`);
                         await reload();
                       } catch (e) { setToast(String(e)); } finally { setCardTesting(null); }
                     }}>{cardTesting === p.id ? "测试中…" : "测试连接"}</button>
@@ -648,6 +757,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
 
       {draftPicking && draft ? (
         <Sheet onClose={() => setDraftPicking(false)} testId="p12-preset-sheet" closeOnMask={false} title={<>选择服务商模板</>}>
+            {renderKeyGuide("p12-preset-guide")}
             <div className="preset-grid">
               {PROVIDER_PRESETS.map((p) => (
                 <button
@@ -669,6 +779,14 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
 
       {draft && !draftPicking ? (
         <Sheet onClose={() => setDraft(null)} testId="p12-editor" tall closeOnMask={false} closeDisabled={saving} title={<>{!draft.id ? "添加服务商" : editorIntent === "add-model" ? "添加模型" : editorIntent === "edit-key" ? "编辑密钥" : "编辑服务商"}</>}>
+            {!draft.id ? (
+              <p className="hint-line" data-testid="p12-quick-hint">
+                {draft.presetId === "custom"
+                  ? "把服务商给你的接口地址和 Key 粘进来（整段一起粘进地址框也能自动拆开），点「保存并测试连接」一步完成；模型留空会自动选第一个可用模型。"
+                  : "地址已填好，只粘 Key，点「保存并测试连接」一步完成；模型留空会自动选。Key 只存本机安全区。"}
+              </p>
+            ) : null}
+            {!draft.id ? renderKeyGuide("p12-editor-guide") : null}
             {editorIntent === "add-model" ? <p className="hint-line" data-testid="p12-intent-add-model">填模型名与上下文窗口，保存后即可在朋友详情绑定；当前模型会被新模型替换。</p> : null}
             {editorIntent === "edit-key" ? <p className="hint-line" data-testid="p12-intent-edit-key">密钥只存本机安全区，永不进入备份包；留空不改，清除后需重新填写。</p> : null}
             <label className="field">
@@ -676,6 +794,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
               <input
                 className="field__input"
                 value={draft.name}
+                placeholder="留空自动用域名"
                 onChange={(e) => setDraft({ ...draft, name: e.target.value })}
                 data-testid="p12-input-name"
               />
@@ -687,16 +806,27 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
                 value={draft.baseUrl}
                 placeholder="https://api.example.com/v1"
                 onChange={(e) => {
-                  const baseUrl = e.target.value;
+                  const raw = e.target.value;
+                  // 服务商整段「地址 + Key」粘进来自动拆：Key 进 Key 框，地址只留地址
+                  const split = parseQuickPaste(raw);
+                  const baseUrl = split.baseUrl ?? raw;
                   setDraft((d) => {
                     if (!d) return d;
                     // 审计⑪：改地址清理残留——新地址不在私网放开范围时收回勾选。
                     return {
                       ...d,
                       baseUrl,
+                      apiKey: split.apiKey ?? d.apiKey,
+                      clearKey: split.apiKey ? false : d.clearKey,
                       allowPrivateHttp: looksPrivateHttp(baseUrl) ? d.allowPrivateHttp : false,
                     };
                   });
+                  if (split.apiKey) setToast("已拆开地址和 Key，点「保存并测试连接」即可");
+                }}
+                onBlur={() => {
+                  // 离开输入框即收敛粘贴形态（补 https/截完整端点），用户看得见改了什么
+                  const norm = normalizeQuickBaseUrl(draft.baseUrl);
+                  if (norm.ok && norm.url !== draft.baseUrl) setDraft({ ...draft, baseUrl: norm.url });
                 }}
                 data-testid="p12-input-baseurl"
               />
@@ -709,7 +839,24 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
                   type={keyVisible ? "text" : "password"}
                   value={draft.apiKey}
                   placeholder={draft.id ? "已保存，留空不改" : "sk-..."}
-                  onChange={(e) => setDraft({ ...draft, apiKey: e.target.value, clearKey: false })}
+                  onChange={(e) => {
+                    const raw = e.target.value;
+                    const split = parseQuickPaste(raw);
+                    if (split.apiKey || split.baseUrl) {
+                      setDraft({
+                        ...draft,
+                        apiKey: split.apiKey ?? raw.trim(),
+                        baseUrl: split.baseUrl ?? draft.baseUrl,
+                        clearKey: false,
+                      });
+                      if (split.baseUrl) setToast("已拆开地址和 Key，点「保存并测试连接」即可");
+                    } else {
+                      setDraft({ ...draft, apiKey: raw, clearKey: false });
+                    }
+                  }}
+                  onBlur={() => {
+                    if (draft.apiKey !== draft.apiKey.trim()) setDraft({ ...draft, apiKey: draft.apiKey.trim() });
+                  }}
                   data-testid="p12-input-key"
                 />
                 {draft.apiKey ? (
@@ -756,7 +903,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
             ) : null}
 
             <div className="field">
-              <span className="field__label">模型（可搜索选择，也可手动输入）</span>
+              <span className="field__label">模型（可搜索选择，也可手动输入{draft.id ? "" : "；留空保存时自动选"}）</span>
               <ModelSelect
                 value={draft.model}
                 options={modelOptions}
@@ -825,21 +972,55 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
               </span>
             </label>
 
+            <div className="self-check" data-testid="p12-selfcheck" aria-label="连通性自检">
+              <p className="self-check__title">连通性自检</p>
+              <ul className="self-check__list">
+                {selfCheckItems({
+                  baseUrl: draft.baseUrl,
+                  hasKey: Boolean(draft.apiKey.trim()) || draft.keyExists,
+                  probe,
+                }).map((item) => (
+                  <li key={item.id} className={`self-check__item self-check__item--${item.state}`} data-testid={`p12-selfcheck-${item.id}`}>
+                    <Icon name={item.state === "ok" ? "check" : item.state === "bad" ? "circle-alert" : "info"} size={16} />
+                    <span className="self-check__text">
+                      <span className="self-check__label">{item.label}</span>
+                      <span className="self-check__hint">{item.hint}</span>
+                    </span>
+                  </li>
+                ))}
+              </ul>
+            </div>
             <div className="form-actions">
               <button type="button" className="ghost-button" onClick={() => void runProbe()} disabled={probing} data-testid="p12-test">
-                {probing ? "测试中…" : "测试连接"}
+                {probing ? "自检中…" : "连通性自检"}
               </button>
               <button type="button" className="primary-button" disabled={saving} onClick={() => void save()} data-testid="p12-save">
-                {saving ? "保存中…" : draft.id ? "保存" : "保存并测试连接"}
+                {saving ? (draft.id ? "保存中…" : "测试并保存中…") : draft.id ? "保存" : "保存并测试连接"}
               </button>
             </div>
 
             {probe ? (
-              <div className={`form-result ${probe.ok ? "form-ok" : "form-error"}`} data-testid="p12-test-result">
+              <div className={`form-result ${probe.ok ? "form-ok" : "form-error"}`} data-testid="p12-test-result" role={probe.ok ? "status" : "alert"}>
                 {probe.ok
-                  ? `连接成功 · ${probe.latencyMs}ms · ${probe.models.length} 个模型`
-                  : probe.errorDetail ?? "连接失败"}
+                  ? `连接成功 · ${probe.latencyMs}ms · ${probe.models.length} 个模型${draft.id ? "" : "，点「保存并测试连接」完成接入"}`
+                  : (() => {
+                      const f = friendlyProbeError(probe.errorKind, probe.errorDetail, {
+                        hasKey: Boolean(draft.apiKey.trim()) || draft.keyExists,
+                      });
+                      return `${f.title}。${f.hint}${f.detail ? `（原始报错：${f.detail}）` : ""}${draft.id ? "" : " 还没保存，改完再点一次即可。"}`;
+                    })()}
               </div>
+            ) : null}
+            {!draft.id && probeFailed && probe && !probe.ok ? (
+              <button
+                type="button"
+                className="ghost-button"
+                disabled={saving}
+                onClick={() => void save({ skipProbe: true })}
+                data-testid="p12-save-anyway"
+              >
+                仍要保存（稍后再测）
+              </button>
             ) : null}
             {saveError ? (
               <div className="form-error" data-testid="p12-save-error">

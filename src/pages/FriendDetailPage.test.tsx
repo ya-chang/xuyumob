@@ -13,6 +13,8 @@ const mocks = vi.hoisted(() => ({
   friendList: vi.fn(),
   charaExport: vi.fn(),
   settingGet: vi.fn(),
+  memoryEntryUpdate: vi.fn(),
+  memoryEntryDelete: vi.fn(),
 }));
 
 vi.mock("../lib/api", async (importOriginal) => {
@@ -23,14 +25,21 @@ vi.mock("../lib/api", async (importOriginal) => {
     m9Api: {
       ...orig.m9Api,
       memoryStats: vi.fn().mockResolvedValue({
-        anchorCount: 1, activeCount: 1, ephemeralCount: 0, summaryCount: 2, lastInjectTokens: 548,
+        anchorCount: 1, activeCount: 1, ephemeralCount: 1, summaryCount: 2, lastInjectTokens: 548,
       }),
       memoryEntries: vi.fn().mockResolvedValue([
-        { id: "a1", layer: 0, content: "喜欢旧书店", category: "anchor", importance: 1, createdAt: 1 },
-        { id: "b1", layer: 1, content: "周末去拿书", category: "fact", importance: 0.5, createdAt: 2 },
+        { id: "a1", layer: 0, content: "喜欢旧书店", category: "anchor", importance: 1, createdAt: 1, srcIds: [], sources: [] },
+        {
+          id: "b1", layer: 1, content: "周末去拿书", category: "fact", importance: 0.5, createdAt: 2,
+          srcIds: [7, 99],
+          sources: [{ id: 7, role: "user", snippet: "周末去旧书店拿那本绝版书", ts: Date.now() }],
+        },
+        { id: "c1", layer: 2, content: "有点困", category: "state", importance: 0.3, createdAt: 3, srcIds: [8], sources: [] },
       ]),
       memoryAnchorAdd: vi.fn().mockResolvedValue("a2"),
       memoryAnchorDelete: vi.fn().mockResolvedValue(true),
+      memoryEntryUpdate: mocks.memoryEntryUpdate,
+      memoryEntryDelete: mocks.memoryEntryDelete,
       memoryAnchorClear: vi.fn().mockResolvedValue(1),
       friendPackEstimate: vi.fn().mockResolvedValue(null),
     },
@@ -77,6 +86,8 @@ beforeEach(() => {
   mocks.providerList.mockResolvedValue([]);
   mocks.charaExport.mockResolvedValue('{"spec":"chara_card_v2"}');
   mocks.settingGet.mockResolvedValue(null); // memory.token_budget 未设置 → 默认 600
+  mocks.memoryEntryUpdate.mockResolvedValue(true);
+  mocks.memoryEntryDelete.mockResolvedValue(true);
 });
 
 afterEach(cleanup);
@@ -138,6 +149,38 @@ describe("P06 定版：备注优先 / 状态点 / 作息总开关 / 记忆 / 导
     expect(screen.getByTestId("p06-memory-regen-summary")).toBeTruthy();
   });
 
+  it("记忆条目来源显示 + 任意层可编辑/删除", async () => {
+    render(<FriendDetailPage parentTab="contacts" friendId="f1" />);
+    await screen.findByTestId("p06-profile");
+    await userEvent.click(screen.getByTestId("p06-memory-row"));
+    await userEvent.click(await screen.findByTestId("p06-fold-memory-layers"));
+    // 来源：手动锚点 / 可解析原文（含等 N 条）/ 原文已滚出缓冲
+    expect(screen.getByTestId("p06-memory-src-a1").textContent).toContain("手动添加");
+    expect(screen.getByTestId("p06-memory-src-b1").textContent).toContain("我");
+    expect(screen.getByTestId("p06-memory-src-b1").textContent).toContain("周末去旧书店拿那本绝版书");
+    expect(screen.getByTestId("p06-memory-src-b1").textContent).toContain("等 2 条来源");
+    expect(screen.getByTestId("p06-memory-src-c1").textContent).toContain("已滚出本地缓冲");
+    // 三层都有编辑/删除入口
+    for (const id of ["a1", "b1", "c1"]) {
+      expect(screen.getByTestId(`p06-memory-edit-${id}`)).toBeTruthy();
+      expect(screen.getByTestId(`p06-memory-delete-${id}`)).toBeTruthy();
+    }
+    // 编辑 layer1 条目并保存
+    await userEvent.click(screen.getByTestId("p06-memory-edit-b1"));
+    const input = await screen.findByTestId("p06-memory-edit-input-b1");
+    await userEvent.clear(input);
+    await userEvent.type(input, "周六去拿书");
+    await userEvent.click(screen.getByTestId("p06-memory-edit-save-b1"));
+    await waitFor(() =>
+      expect(mocks.memoryEntryUpdate).toHaveBeenCalledWith("f1", "b1", "周六去拿书"),
+    );
+    // 删除 layer2 条目
+    await userEvent.click(await screen.findByTestId("p06-memory-delete-c1"));
+    await waitFor(() =>
+      expect(mocks.memoryEntryDelete).toHaveBeenCalledWith("f1", "c1"),
+    );
+  });
+
   it("记忆抽屉预算读设置值：memory.token_budget=1200 时上限 1200、注入合计分母 1400", async () => {
     mocks.settingGet.mockImplementation(async (k: string) => (k === "memory.token_budget" ? "1200" : null));
     render(<FriendDetailPage parentTab="contacts" friendId="f1" />);
@@ -145,6 +188,17 @@ describe("P06 定版：备注优先 / 状态点 / 作息总开关 / 记忆 / 导
     await userEvent.click(screen.getByTestId("p06-memory-row"));
     expect((await screen.findByTestId("p06-memory-cap")).textContent).toContain("1200 Token（只算记忆三层");
     expect((await screen.findByTestId("p06-memory-inject")).textContent).toContain("548 / 1400 Token");
+  });
+
+  it("1.0.21：摘要上限读设置值进分母：summary=500 时注入合计分母 600+500=1100", async () => {
+    mocks.settingGet.mockImplementation(async (k: string) =>
+      k === "memory.summary_token_budget" ? "500" : null,
+    );
+    render(<FriendDetailPage parentTab="contacts" friendId="f1" />);
+    await screen.findByTestId("p06-profile");
+    await userEvent.click(screen.getByTestId("p06-memory-row"));
+    expect((await screen.findByTestId("p06-memory-cap")).textContent).toContain("摘要另有 500 Token 上限");
+    expect((await screen.findByTestId("p06-memory-inject")).textContent).toContain("548 / 1100 Token");
   });
 
   it("分组可改并落接口；导出范围说明不含 API Key", async () => {

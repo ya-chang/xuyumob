@@ -133,21 +133,58 @@ pub fn read_zip_entries_with_limits(
     // 不支持多磁盘、中央目录区间必须恰好落在 EOCD 之前。
     let disk_no = u16::from_le_bytes([bytes[eocd + 4], bytes[eocd + 5]]);
     let cd_disk = u16::from_le_bytes([bytes[eocd + 6], bytes[eocd + 7]]);
-    let entries_this_disk = u16::from_le_bytes([bytes[eocd + 8], bytes[eocd + 9]]) as usize;
-    let total_entries = u16::from_le_bytes([bytes[eocd + 10], bytes[eocd + 11]]) as usize;
-    let cd_size = u32::from_le_bytes([bytes[eocd + 12], bytes[eocd + 13], bytes[eocd + 14], bytes[eocd + 15]]) as usize;
-    let cd_offset = u32::from_le_bytes([bytes[eocd + 16], bytes[eocd + 17], bytes[eocd + 18], bytes[eocd + 19]]) as usize;
+    let entries_this_disk = u16::from_le_bytes([bytes[eocd + 8], bytes[eocd + 9]]) as u64;
+    let mut total_entries = u16::from_le_bytes([bytes[eocd + 10], bytes[eocd + 11]]) as u64;
+    let mut cd_size = u32::from_le_bytes([bytes[eocd + 12], bytes[eocd + 13], bytes[eocd + 14], bytes[eocd + 15]]) as u64;
+    let mut cd_offset = u32::from_le_bytes([bytes[eocd + 16], bytes[eocd + 17], bytes[eocd + 18], bytes[eocd + 19]]) as u64;
     let comment_len = u16::from_le_bytes([bytes[eocd + 20], bytes[eocd + 21]]) as usize;
-    if disk_no != 0 || cd_disk != 0 || entries_this_disk != total_entries {
+    if disk_no != 0 || cd_disk != 0 {
         return Err(err("插件包不是合法 zip（多磁盘包不支持）"));
     }
     if eocd.checked_add(22 + comment_len) != Some(n) {
         return Err(err("插件包不是合法 zip（尾部数据与声明不符）"));
     }
-    if total_entries > limits.max_entries {
+    // 压测 B8 zip64：EOCD 前若有 ZIP64 locator（20B）+ ZIP64 EOCD（56B），
+    // 条目数/中央目录尺寸/偏移以 64 位记录为准，EOCD 对应字段为饱和值。
+    let mut cd_end = eocd;
+    if eocd >= 20 && &bytes[eocd - 20..eocd - 16] == [0x50, 0x4b, 0x06, 0x07] {
+        let loc = eocd - 20;
+        let eocd64_disk = u32::from_le_bytes(bytes[loc + 4..loc + 8].try_into().unwrap());
+        let eocd64_off = u64::from_le_bytes(bytes[loc + 8..loc + 16].try_into().unwrap());
+        let total_disks = u32::from_le_bytes(bytes[loc + 16..loc + 20].try_into().unwrap());
+        if eocd64_disk != 0 || total_disks != 1 {
+            return Err(err("插件包不是合法 zip（多磁盘包不支持）"));
+        }
+        let e64 = usize::try_from(eocd64_off)
+            .ok()
+            .filter(|off| off.checked_add(56) == Some(loc))
+            .ok_or_else(|| err("插件包 ZIP64 中央目录尾损坏"))?;
+        if &bytes[e64..e64 + 4] != [0x50, 0x4b, 0x06, 0x06] {
+            return Err(err("插件包 ZIP64 中央目录尾损坏"));
+        }
+        let rec_size = u64::from_le_bytes(bytes[e64 + 4..e64 + 12].try_into().unwrap());
+        let disk64 = u32::from_le_bytes(bytes[e64 + 16..e64 + 20].try_into().unwrap());
+        let cd_disk64 = u32::from_le_bytes(bytes[e64 + 20..e64 + 24].try_into().unwrap());
+        let entries_disk64 = u64::from_le_bytes(bytes[e64 + 24..e64 + 32].try_into().unwrap());
+        total_entries = u64::from_le_bytes(bytes[e64 + 32..e64 + 40].try_into().unwrap());
+        cd_size = u64::from_le_bytes(bytes[e64 + 40..e64 + 48].try_into().unwrap());
+        cd_offset = u64::from_le_bytes(bytes[e64 + 48..e64 + 56].try_into().unwrap());
+        if rec_size < 44 || disk64 != 0 || cd_disk64 != 0 || entries_disk64 != total_entries {
+            return Err(err("插件包不是合法 zip（多磁盘包不支持）"));
+        }
+        cd_end = e64;
+    } else if entries_this_disk != total_entries {
+        return Err(err("插件包不是合法 zip（多磁盘包不支持）"));
+    }
+    if total_entries > limits.max_entries as u64 {
         return Err(err(format!("zip 条目数超上限（{}）", limits.max_entries)));
     }
-    if cd_offset.checked_add(cd_size) != Some(eocd) {
+    let total_entries = total_entries as usize;
+    let cd_size = usize::try_from(cd_size)
+        .map_err(|_| err("插件包中央目录损坏（区间与声明不符）"))?;
+    let cd_offset = usize::try_from(cd_offset)
+        .map_err(|_| err("插件包中央目录损坏（区间与声明不符）"))?;
+    if cd_offset.checked_add(cd_size) != Some(cd_end) {
         return Err(err("插件包中央目录损坏（区间与声明不符）"));
     }
 
@@ -162,12 +199,12 @@ pub fn read_zip_entries_with_limits(
         let flags = u16::from_le_bytes([bytes[p + 8], bytes[p + 9]]);
         let method = u16::from_le_bytes([bytes[p + 10], bytes[p + 11]]);
         let crc = u32::from_le_bytes([bytes[p + 16], bytes[p + 17], bytes[p + 18], bytes[p + 19]]);
-        let csize = u32::from_le_bytes([bytes[p + 20], bytes[p + 21], bytes[p + 22], bytes[p + 23]]) as usize;
-        let usize_ = u32::from_le_bytes([bytes[p + 24], bytes[p + 25], bytes[p + 26], bytes[p + 27]]) as usize;
+        let mut csize = u32::from_le_bytes([bytes[p + 20], bytes[p + 21], bytes[p + 22], bytes[p + 23]]) as u64;
+        let mut usize_ = u32::from_le_bytes([bytes[p + 24], bytes[p + 25], bytes[p + 26], bytes[p + 27]]) as u64;
         let name_len = u16::from_le_bytes([bytes[p + 28], bytes[p + 29]]) as usize;
         let extra_len = u16::from_le_bytes([bytes[p + 30], bytes[p + 31]]) as usize;
         let comment_len = u16::from_le_bytes([bytes[p + 32], bytes[p + 33]]) as usize;
-        let local_off = u32::from_le_bytes([bytes[p + 42], bytes[p + 43], bytes[p + 44], bytes[p + 45]]) as usize;
+        let mut local_off = u32::from_le_bytes([bytes[p + 42], bytes[p + 43], bytes[p + 44], bytes[p + 45]]) as u64;
         let name_end = p
             .checked_add(46 + name_len)
             .filter(|e| *e <= n)
@@ -183,9 +220,56 @@ pub fn read_zip_entries_with_limits(
         if flags & 0x1 != 0 {
             return Err(err(format!("zip 条目已加密，不支持：{name}")));
         }
-        if csize == 0xffff_ffff || usize_ == 0xffff_ffff || local_off == 0xffff_ffff {
-            return Err(err(format!("zip64 条目不支持：{name}")));
+        // 压测 B8 zip64 extra（0x0001）：饱和字段按 usize/csize/offset
+        // 顺序在 extra 中给 64 位真值；缺失/截断即损坏包。
+        if usize_ == 0xffff_ffff || csize == 0xffff_ffff || local_off == 0xffff_ffff {
+            let extra_start = name_end;
+            let extra_end = extra_start
+                .checked_add(extra_len)
+                .filter(|e| *e <= cd_end)
+                .ok_or_else(|| err("插件包中央目录损坏（extra 越界）"))?;
+            let mut q = extra_start;
+            let mut found = false;
+            while q + 4 <= extra_end {
+                let id = u16::from_le_bytes([bytes[q], bytes[q + 1]]);
+                let len = u16::from_le_bytes([bytes[q + 2], bytes[q + 3]]) as usize;
+                let body = q + 4;
+                if body.checked_add(len).filter(|e| *e <= extra_end).is_none() {
+                    return Err(err("插件包中央目录损坏（extra 越界）"));
+                }
+                if id == 0x0001 {
+                    let mut r = body;
+                    let take64 = |r: &mut usize| -> Result<u64, DbError> {
+                        if *r + 8 > body + len {
+                            return Err(err("插件包 ZIP64 extra 损坏"));
+                        }
+                        let v = u64::from_le_bytes(bytes[*r..*r + 8].try_into().unwrap());
+                        *r += 8;
+                        Ok(v)
+                    };
+                    if usize_ == 0xffff_ffff {
+                        usize_ = take64(&mut r)?;
+                    }
+                    if csize == 0xffff_ffff {
+                        csize = take64(&mut r)?;
+                    }
+                    if local_off == 0xffff_ffff {
+                        local_off = take64(&mut r)?;
+                    }
+                    found = true;
+                }
+                q = body + len;
+            }
+            if !found {
+                return Err(err(format!("zip64 条目缺 extra：{name}")));
+            }
         }
+        let csize = usize::try_from(csize)
+            .map_err(|_| err(format!("zip 内文件过大：{name}")))?;
+        let usize_ = usize::try_from(usize_)
+            .map_err(|_| err(format!("zip 内文件过大：{name}")))?;
+        let local_off = usize::try_from(local_off)
+            .map_err(|_| err(format!("插件包文件头损坏：{name}")))?;
         if out.iter().any(|(existing, _)| existing == &name) {
             return Err(err(format!("zip 含重名条目：{name}")));
         }
@@ -281,10 +365,10 @@ pub fn read_zip_entries_with_limits(
         }
         p = p
             .checked_add(46 + name_len + extra_len + comment_len)
-            .filter(|e| *e <= eocd)
+            .filter(|e| *e <= cd_end)
             .ok_or_else(|| err("插件包中央目录损坏（条目越界）"))?;
     }
-    if p != eocd {
+    if p != cd_end {
         return Err(err("插件包中央目录损坏（长度与声明不符）"));
     }
     // 文件/目录路径冲突（a 与 a/b 并存）整包拒绝：落盘时写一半才失败会留残缺目录。
@@ -484,6 +568,156 @@ pub fn verify_signature(manifest: &PluginManifest, entries: &[(String, Vec<u8>)]
     !manifest.signature.is_empty() && manifest.signature == package_signature(entries)
 }
 
+// —— 插件治理：官方签名信任分级 + 受限模式 ——
+//
+// 三级（后端唯一口径，前端只展示/执行，不自行提升）：
+// - official：完整性签名有效，且官方签名摘要命中 App 内置钉扎表。
+//   manifest 的 author/name 等自声明、市场清单字段永不提升等级——
+//   任何人都能自算内容哈希并自称「官方」，自声明不构成信任。
+// - verified：完整性签名有效（内容与签名一致、防篡改），但非官方。
+// - unverified：未签名、签名无效或落盘内容已被篡改。
+// 受限模式（非 official 一律受限）：禁高风险挂点、禁自动/批量更新；
+// unverified 更严，全部 UI 挂点不注入（沿用 M9⑫ 隔离，不放松）。
+// 手动单包安装/更新仍允许（用户逐包确认），受限只拦自动通道与高风险面。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PluginTrust {
+    Official,
+    Verified,
+    Unverified,
+}
+
+/// 官方签名钉扎表：官方插件发布时，把 `official_digest(manifest)` 写入此表
+/// 随 App 发版。摘要覆盖全部 manifest 字段（含 ui 声明）+ 内容签名，
+/// 改名/改挂点/换内容任一处即不再命中、降为 verified。
+/// 当前无官方插件发布，表为空——不预置、不伪造官方身份。
+pub const OFFICIAL_SIGNATURE_PINS: &[&str] = &[];
+
+/// 高风险挂点：常驻全局导航/顶栏（可冒充 App 本体）、消息级动作、
+/// 设置与市场等可信面入口。非 official 一律不注入这些位置。
+pub const HIGH_RISK_SLOTS: [&str; 6] = [
+    "tabbar.slot",
+    "topbar.slot",
+    "message.actions",
+    "settings.plugins",
+    "market.theme-packs",
+    "market.prompt-packs",
+];
+
+pub fn is_high_risk_slot(slot: &str) -> bool {
+    HIGH_RISK_SLOTS.contains(&slot)
+}
+
+/// 官方签名摘要：SHA-256(全部 manifest 字段 + 内容签名)，字段以 0 分隔防拼接歧义。
+pub fn official_digest(manifest: &PluginManifest) -> String {
+    use sha2::Digest;
+    let mut h = sha2::Sha256::new();
+    fn field(h: &mut sha2::Sha256, v: &str) {
+        use sha2::Digest;
+        h.update(v.as_bytes());
+        h.update([0u8]);
+    }
+    field(&mut h, &manifest.id);
+    field(&mut h, &manifest.name);
+    field(&mut h, &manifest.version);
+    field(&mut h, &manifest.kind);
+    field(&mut h, &manifest.author);
+    field(&mut h, &manifest.description);
+    field(&mut h, &manifest.scope);
+    field(&mut h, &manifest.signature);
+    for perm in &manifest.permissions {
+        field(&mut h, perm);
+    }
+    h.update([1u8]);
+    for e in &manifest.ui {
+        field(&mut h, &e.slot);
+        field(&mut h, &e.label);
+        field(&mut h, &e.icon);
+        field(&mut h, &e.action);
+    }
+    h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+}
+
+/// 信任分级（pins 可注入以便测试官方路径；生产传 OFFICIAL_SIGNATURE_PINS）。
+pub fn classify_trust_with_pins(
+    manifest: &PluginManifest,
+    signature_valid: bool,
+    pins: &[&str],
+) -> PluginTrust {
+    if !signature_valid {
+        return PluginTrust::Unverified;
+    }
+    if pins.contains(&official_digest(manifest).as_str()) {
+        PluginTrust::Official
+    } else {
+        PluginTrust::Verified
+    }
+}
+
+pub fn classify_trust(manifest: &PluginManifest, signature_valid: bool) -> PluginTrust {
+    classify_trust_with_pins(manifest, signature_valid, OFFICIAL_SIGNATURE_PINS)
+}
+
+/// 受限模式：非 official 即受限。
+pub fn is_restricted(trust: PluginTrust) -> bool {
+    trust != PluginTrust::Official
+}
+
+/// 自动/批量更新仅 official；非 official 只能用户逐包手动更新。
+pub fn auto_update_allowed(trust: PluginTrust) -> bool {
+    trust == PluginTrust::Official
+}
+
+/// 该等级下被拦截的已声明挂点（去重、保声明序）：official 无拦截；
+/// verified 只拦高风险；unverified 全部不注入。
+pub fn blocked_slots(manifest: &PluginManifest, trust: PluginTrust) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for e in &manifest.ui {
+        let blocked = match trust {
+            PluginTrust::Official => false,
+            PluginTrust::Verified => is_high_risk_slot(&e.slot),
+            PluginTrust::Unverified => true,
+        };
+        if blocked && !out.contains(&e.slot) {
+            out.push(e.slot.clone());
+        }
+    }
+    out
+}
+
+/// 挂点是否允许注入（前端 PluginSlot 同口径镜像）。
+pub fn slot_allowed(trust: PluginTrust, slot: &str) -> bool {
+    match trust {
+        PluginTrust::Official => true,
+        PluginTrust::Verified => !is_high_risk_slot(slot),
+        PluginTrust::Unverified => false,
+    }
+}
+
+/// 安装前预览（本地导入详情）：manifest + 信任分级，确认前先明示受限面。
+#[derive(Debug, Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginInspect {
+    #[serde(flatten)]
+    pub manifest: PluginManifest,
+    pub trust: PluginTrust,
+    pub restricted: bool,
+    pub auto_update_allowed: bool,
+    pub blocked_slots: Vec<String>,
+}
+
+pub fn inspect_package(bytes: &[u8]) -> Result<PluginInspect, DbError> {
+    let (manifest, entries) = validate_package(bytes)?;
+    let trust = classify_trust(&manifest, verify_signature(&manifest, &entries));
+    Ok(PluginInspect {
+        blocked_slots: blocked_slots(&manifest, trust),
+        restricted: is_restricted(trust),
+        auto_update_allowed: auto_update_allowed(trust),
+        manifest,
+        trust,
+    })
+}
+
 /// M9⑫：从落盘目录重算签名（list 时校验，防安装后篡改）。
 fn disk_signature(install_root: &Path, id: &str) -> Option<String> {
     if check_plugin_id(id).is_err() {
@@ -624,7 +858,28 @@ pub fn install(
     install_root: &Path,
     bytes: &[u8],
 ) -> Result<PluginManifest, DbError> {
+    install_governed(conn, install_root, bytes, false, OFFICIAL_SIGNATURE_PINS)
+}
+
+/// 治理版安装：`auto=true` 为自动/批量更新通道，仅 official 放行，
+/// 非 official（verified/unverified）在落盘前拒绝；手动逐包安装不受此限。
+pub fn install_governed(
+    conn: &rusqlite::Connection,
+    install_root: &Path,
+    bytes: &[u8],
+    auto: bool,
+    pins: &[&str],
+) -> Result<PluginManifest, DbError> {
     let (manifest, entries) = validate_package(bytes)?;
+    if auto {
+        let trust =
+            classify_trust_with_pins(&manifest, verify_signature(&manifest, &entries), pins);
+        if !auto_update_allowed(trust) {
+            return Err(err(
+                "受限模式：非官方插件禁止自动/批量更新，请在插件详情里逐包手动更新",
+            ));
+        }
+    }
     check_plugin_id(&manifest.id)?;
     if std::fs::symlink_metadata(install_root)
         .map(|m| m.file_type().is_symlink())
@@ -782,6 +1037,13 @@ pub struct InstalledPlugin {
     pub manifest: PluginManifest,
     /// M9⑫：签名有效（manifest.signature 非空且与落盘内容一致）。未签名 = false，隔离运行。
     pub verified: bool,
+    /// 插件治理：信任分级 official/verified/unverified（后端唯一口径）。
+    pub trust: PluginTrust,
+    /// 受限模式（非 official）：禁高风险挂点、禁自动/批量更新。
+    pub restricted: bool,
+    pub auto_update_allowed: bool,
+    /// 已声明但被受限模式拦截的挂点（详情明示，不静默消失）。
+    pub blocked_slots: Vec<String>,
 }
 
 pub fn list_installed(
@@ -840,14 +1102,19 @@ pub fn list_installed(
         let verified = manifest_ok
             && !manifest.signature.is_empty()
             && disk_signature(install_root, &id).as_deref() == Some(manifest.signature.as_str());
+        let trust = classify_trust(&manifest, verified);
         out.push(InstalledPlugin {
             id,
             name,
             version,
             kind,
             enabled: enabled != 0,
+            blocked_slots: blocked_slots(&manifest, trust),
+            restricted: is_restricted(trust),
+            auto_update_allowed: auto_update_allowed(trust),
             manifest,
             verified,
+            trust,
         });
     }
     Ok(out)

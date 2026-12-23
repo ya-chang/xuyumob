@@ -13,12 +13,18 @@ import type { ReactElement } from "react";
 import { Icon, type IconName } from "../components/Icon";
 import { PageHeader } from "../components/ShellParts";
 import {
+  MEMORY_SUMMARY_TOKEN_BUDGET_MAX,
+  MEMORY_SUMMARY_TOKEN_BUDGET_MIN,
   MEMORY_TOKEN_BUDGET_MAX,
   MEMORY_TOKEN_BUDGET_MIN,
+  RECENT_ROUNDS_MAX,
+  RECENT_ROUNDS_MIN,
   SETTING_KEYS,
   api,
   appApi,
   parseMemoryTokenBudget,
+  parseRecentRounds,
+  parseSummaryTokenBudget,
   pluginApi,
   type LockTiming,
 } from "../lib/api";
@@ -279,6 +285,34 @@ export function SettingsPage({ parentTab }: { parentTab?: TabKey } = {}): ReactE
                 onChange={(e) => void set(SETTING_KEYS.memoryTokenBudget, e.target.value)}
               />
               <span className="form-label">{parseMemoryTokenBudget(values[SETTING_KEYS.memoryTokenBudget])} Token</span>
+            </label>
+            <label className="form-field">
+              <span className="form-label">{t("chat.summaryTokenBudget")}<small>{t("chat.summaryTokenBudgetHint")}</small></span>
+              <input
+                type="range"
+                min={MEMORY_SUMMARY_TOKEN_BUDGET_MIN}
+                max={MEMORY_SUMMARY_TOKEN_BUDGET_MAX}
+                step={50}
+                value={parseSummaryTokenBudget(values[SETTING_KEYS.summaryTokenBudget])}
+                data-testid="p14-summary-token-budget"
+                aria-label={t("chat.summaryTokenBudget")}
+                onChange={(e) => void set(SETTING_KEYS.summaryTokenBudget, e.target.value)}
+              />
+              <span className="form-label">{parseSummaryTokenBudget(values[SETTING_KEYS.summaryTokenBudget])} Token</span>
+            </label>
+            <label className="form-field">
+              <span className="form-label">{t("chat.recentRounds")}<small>{t("chat.recentRoundsHint")}</small></span>
+              <input
+                type="range"
+                min={RECENT_ROUNDS_MIN}
+                max={RECENT_ROUNDS_MAX}
+                step={5}
+                value={parseRecentRounds(values[SETTING_KEYS.recentRounds])}
+                data-testid="p14-recent-rounds"
+                aria-label={t("chat.recentRounds")}
+                onChange={(e) => void set(SETTING_KEYS.recentRounds, e.target.value)}
+              />
+              <span className="form-label">{parseRecentRounds(values[SETTING_KEYS.recentRounds])} 轮</span>
             </label>
           </>,
         )}

@@ -8,6 +8,17 @@ import type { ReactNode } from "react";
 
 import { STICKER_BY_CHAR } from "./stickers";
 
+/** 重试提示文案：连接不稳正在重试（第 n/m 次），等待秒数向上取整、至少 1 秒。 */
+export function retryHintText(notice: {
+  attempt: number;
+  maxAttempts: number;
+  delayMs: number;
+  reason: string;
+}): string {
+  const secs = Math.max(1, Math.ceil(notice.delayMs / 1000));
+  return `${notice.reason}，${secs} 秒后自动重试（第 ${notice.attempt}/${notice.maxAttempts} 次）…`;
+}
+
 export function fmtTime(ms: number): string {
   // NaN/Infinity/超界时间戳兜底为空，不渲染「NaN:NaN」。
   if (!Number.isFinite(ms)) return "";

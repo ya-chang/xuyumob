@@ -799,16 +799,20 @@ pub struct MemoryLayerStats {
     /// 摘要条数（summaries）
     pub summary_count: i64,
     /// 本轮注入量（估算 token；由发送管线写入 settings，
-    /// 上限口径 = 三层预算 memory.token_budget（默认 600）+ 摘要独立上限 200）
+    /// 上限口径 = 三层预算 memory.token_budget（默认 600）
+    /// + 摘要独立上限 memory.summary_token_budget（默认 200））
     pub last_inject_tokens: i64,
 }
 
 /// 本轮注入量展示/落库钳制上限：三层预算（settings `memory.token_budget`，
-/// 默认 600、钳制 200–2000）+ 摘要独立上限 200，与引擎实际注入量口径一致。
+/// 默认 600、钳制 200–2000）+ 摘要独立上限（settings
+/// `memory.summary_token_budget`，默认 200、钳制 0–1000），
+/// 与引擎实际注入量口径一致（占用详情分母同步读同一组设置值）。
 fn inject_tokens_cap(conn: &Connection) -> Result<i64> {
     let raw = crate::db::ops::get_setting(conn, "memory.token_budget")?;
+    let summary_raw = crate::db::ops::get_setting(conn, "memory.summary_token_budget")?;
     Ok((crate::engine::memory::parse_token_budget(raw.as_deref())
-        + crate::engine::memory::SUMMARY_TOKEN_BUDGET) as i64)
+        + crate::engine::memory::parse_summary_token_budget(summary_raw.as_deref())) as i64)
 }
 
 pub fn memory_stats(conn: &Connection, friend_id: &str) -> Result<MemoryLayerStats> {
@@ -889,6 +893,21 @@ pub fn clear_anchors(conn: &Connection, friend_id: &str) -> Result<usize> {
     Ok(n)
 }
 
+/// 记忆条目来源摘要：src_ids 指向 memory_raw 环形缓冲里的原文消息，
+/// 摘要只回角色 + 截断片段 + 时间（原文已滚出缓冲时 sources 为空、
+/// src_ids 仍保留条数供前端说明）。手动锚点 src_ids 为空。
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MemorySourceView {
+    /// raw 消息编号（与 src_ids 对应）
+    pub id: i64,
+    /// user / assistant
+    pub role: String,
+    /// 原文片段（清洗表情/图片 data URL、折叠空白、截断 60 字）
+    pub snippet: String,
+    pub ts: i64,
+}
+
 /// 三层条目列表（供记忆抽屉真实数据；layer 0/1/2）。
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -899,6 +918,20 @@ pub struct MemoryEntryView {
     pub category: String,
     pub importance: f64,
     pub created_at: i64,
+    /// 来源 raw 消息编号（source_message_ids 原样返回）
+    pub src_ids: Vec<i64>,
+    /// 来源摘要（src_ids 在 memory_raw 中仍可解析到的部分，按 src_ids 顺序）
+    pub sources: Vec<MemorySourceView>,
+}
+
+fn source_snippet(raw: &str) -> String {
+    let cleaned = crate::engine::chat_engine::sanitize_prompt_text(raw);
+    let collapsed = cleaned.split_whitespace().collect::<Vec<_>>().join(" ");
+    let mut snippet: String = collapsed.chars().take(60).collect();
+    if collapsed.chars().count() > 60 {
+        snippet.push('…');
+    }
+    snippet
 }
 
 pub fn list_memory_entries(
@@ -913,26 +946,124 @@ pub fn list_memory_entries(
             ));
         }
     }
+    // 来源原文在 memory_raw 快照里（raw id → 角色/片段/时间），整表只读一次。
+    let raw_by_id: std::collections::HashMap<i64, MemorySourceView> = conn
+        .query_row(
+            "SELECT raw_json FROM memory_raw WHERE friend_id = ?1",
+            params![friend_id],
+            |row| row.get::<_, String>(0),
+        )
+        .optional()?
+        .and_then(|json| {
+            serde_json::from_str::<Vec<crate::engine::memory::RawMessage>>(&json).ok()
+        })
+        .map(|raws| {
+            raws.into_iter()
+                .map(|m| {
+                    (
+                        m.id,
+                        MemorySourceView {
+                            id: m.id,
+                            role: m.r,
+                            snippet: source_snippet(&m.c),
+                            ts: m.ts,
+                        },
+                    )
+                })
+                .collect()
+        })
+        .unwrap_or_default();
     let mut stmt = conn.prepare(
-        "SELECT id, layer, content, category, importance, created_at FROM memories
+        "SELECT id, layer, content, category, importance, created_at, source_message_ids
+         FROM memories
          WHERE friend_id = ?1 AND deleted_at IS NULL AND (?2 IS NULL OR layer = ?2)
          ORDER BY layer ASC, created_at DESC LIMIT 1000",
     )?;
     let rows = stmt.query_map(params![friend_id, layer], |row| {
-        Ok(MemoryEntryView {
-            id: row.get(0)?,
-            layer: row.get(1)?,
-            content: row.get(2)?,
-            category: row.get(3)?,
-            importance: row.get(4)?,
-            created_at: row.get(5)?,
-        })
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, i64>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, String>(3)?,
+            row.get::<_, f64>(4)?,
+            row.get::<_, i64>(5)?,
+            row.get::<_, String>(6)?,
+        ))
     })?;
-    Ok(rows.collect::<std::result::Result<Vec<_>, _>>()?)
+    let mut entries = Vec::new();
+    for row in rows {
+        let (id, layer, content, category, importance, created_at, src_json) = row?;
+        let src_ids: Vec<i64> = serde_json::from_str(&src_json).unwrap_or_default();
+        let sources = src_ids
+            .iter()
+            .filter_map(|src_id| raw_by_id.get(src_id).cloned())
+            .collect();
+        entries.push(MemoryEntryView {
+            id,
+            layer,
+            content,
+            category,
+            importance,
+            created_at,
+            src_ids,
+            sources,
+        });
+    }
+    Ok(entries)
+}
+
+/// 记忆条目改（任意层 0/1/2 原地更新内容，层/权重/来源不变）。
+/// 内容口径与 add_anchor 一致：trim 后 1-2000 字；与同朋友另一条
+/// 未删条目内容完全相同则拒绝（引擎按内容去重/同步，重复行会互相吞没）。
+/// 条目不存在/已删/不属于该朋友返回 false。直写库后桥层须失效引擎缓存。
+pub fn update_memory_entry(
+    conn: &Connection,
+    friend_id: &str,
+    id: &str,
+    content: &str,
+) -> Result<bool> {
+    let content = content.trim();
+    if content.is_empty() || content.chars().count() > 2000 {
+        return Err(crate::error::EngineError::InvalidInput(
+            "记忆内容须为 1-2000 字".into(),
+        ));
+    }
+    let duplicate: Option<String> = conn
+        .query_row(
+            "SELECT id FROM memories
+             WHERE friend_id = ?1 AND id != ?2 AND content = ?3 AND deleted_at IS NULL
+             LIMIT 1",
+            params![friend_id, id, content],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if duplicate.is_some() {
+        return Err(crate::error::EngineError::InvalidInput(
+            "已有相同内容的记忆".into(),
+        ));
+    }
+    let n = conn.execute(
+        "UPDATE memories SET content = ?3, updated_at = ?4
+         WHERE id = ?1 AND friend_id = ?2 AND deleted_at IS NULL",
+        params![id, friend_id, content, now_ms()],
+    )?;
+    Ok(n > 0)
+}
+
+/// 记忆条目删（任意层 0/1/2 单条软删；delete_anchor 的全层版）。
+/// 直写库后桥层须失效引擎缓存，防缓存会话继续注入/保存复活。
+pub fn delete_memory_entry(conn: &Connection, friend_id: &str, id: &str) -> Result<bool> {
+    let n = conn.execute(
+        "UPDATE memories SET deleted_at = ?3, updated_at = ?3
+         WHERE id = ?1 AND friend_id = ?2 AND deleted_at IS NULL",
+        params![id, friend_id, now_ms()],
+    )?;
+    Ok(n > 0)
 }
 
 /// 发送管线写入「本轮注入量」（memory.last_inject_tokens.<friend>；
-/// 钳制口径 = 三层预算 memory.token_budget + 摘要 200，由引擎裁剪保证不超）。
+/// 钳制口径 = 三层预算 memory.token_budget + 摘要上限 memory.summary_token_budget，
+/// 由引擎裁剪保证不超）。
 pub fn record_inject_tokens(conn: &Connection, friend_id: &str, tokens: i64) -> Result<()> {
     crate::db::ops::set_setting(
         conn,
@@ -1136,8 +1267,11 @@ pub fn token_budget_status(conn: &Connection, month_start_ms: i64) -> Result<Tok
     let monthly_budget: i64 = crate::db::ops::get_setting(conn, "token.budget.monthly_budget")?
         .and_then(|v| v.parse().ok())
         .unwrap_or(0);
+    // INDEXED BY 0008 ②部分覆盖索引（同 global_stats.total_tokens）：
+    // 无统计时规划器误选时间索引逐行回表，月 SUM 百万行实测 1.1s 级。
     let month_used: i64 = conn.query_row(
-        "SELECT COALESCE(SUM(total_tokens), 0) FROM messages
+        "SELECT COALESCE(SUM(total_tokens), 0)
+         FROM messages INDEXED BY idx_messages_api_usage_time
          WHERE deleted_at IS NULL AND usage_source = 'api' AND created_at >= ?1",
         params![month_start_ms],
         |r| r.get(0),
@@ -1328,6 +1462,69 @@ mod tests {
         assert_eq!(memory_stats(&conn, "f1").unwrap().anchor_count, 0);
         // layer1/2 不受锚点清空影响
         assert_eq!(memory_stats(&conn, "f1").unwrap().active_count, 1);
+    }
+
+    #[test]
+    fn memory_entry_update_delete_any_layer_and_sources() {
+        let (_d, conn) = test_db();
+        seed_friend(&conn, "f1", "小明", None);
+        seed_friend(&conn, "f2", "小红", None);
+        let now = now_ms();
+        // raw 缓冲：src 7 可解析、src 99 已滚出缓冲
+        conn.execute(
+            "INSERT INTO memory_raw (friend_id, raw_json, updated_at) VALUES ('f1', ?1, ?2)",
+            params![
+                serde_json::json!([
+                    {"id": 7, "r": "user", "c": "周末去旧书店拿那本绝版书", "ts": now},
+                    {"id": 8, "r": "assistant", "c": "好，我陪你去", "ts": now + 1},
+                ])
+                .to_string(),
+                now
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO memories (id, friend_id, layer, content, category, importance, source_message_ids, created_at, updated_at)
+             VALUES ('m1','f1',1,'周末去拿书','fact',0.5,'[7,99]',?1,?1),
+                    ('m2','f1',2,'有点困','state',0.5,'[8]',?1,?1)",
+            params![now],
+        )
+        .unwrap();
+        add_anchor(&conn, "f1", "喜欢旧书店").unwrap();
+
+        // entries 带 srcIds + 来源摘要；滚出缓冲的 99 只留编号；手动锚点无来源
+        let entries = list_memory_entries(&conn, "f1", None).unwrap();
+        let m1 = entries.iter().find(|e| e.id == "m1").unwrap();
+        assert_eq!(m1.src_ids, vec![7, 99]);
+        assert_eq!(m1.sources.len(), 1, "只有仍在 raw 缓冲的来源可解析");
+        assert_eq!(m1.sources[0].role, "user");
+        assert!(m1.sources[0].snippet.contains("旧书店"));
+        let anchor = entries.iter().find(|e| e.layer == 0).unwrap();
+        assert!(anchor.src_ids.is_empty() && anchor.sources.is_empty());
+
+        // 任意层改：layer1/layer2/锚点都可改，层与来源保留
+        assert!(update_memory_entry(&conn, "f1", "m1", "  周六去拿书  ").unwrap());
+        assert!(update_memory_entry(&conn, "f1", "m2", "已经睡醒了").unwrap());
+        assert!(update_memory_entry(&conn, "f1", &anchor.id, "喜欢旧书店和唱片店").unwrap());
+        let entries = list_memory_entries(&conn, "f1", None).unwrap();
+        let m1 = entries.iter().find(|e| e.id == "m1").unwrap();
+        assert_eq!(m1.content, "周六去拿书", "trim 后落库");
+        assert_eq!(m1.layer, 1);
+        assert_eq!(m1.src_ids, vec![7, 99], "改内容不丢来源");
+        // 空/超长/重复内容拒绝；错朋友/不存在返回 false
+        assert!(update_memory_entry(&conn, "f1", "m1", "   ").is_err());
+        assert!(update_memory_entry(&conn, "f1", "m1", &"字".repeat(2001)).is_err());
+        assert!(update_memory_entry(&conn, "f1", "m1", "已经睡醒了").is_err(), "与另一条重名拒绝");
+        assert!(!update_memory_entry(&conn, "f2", "m1", "串话").unwrap());
+        assert!(!update_memory_entry(&conn, "f1", "nope", "x").unwrap());
+
+        // 任意层删：layer1/layer2 软删后列表/统计同步减少；重复删 false
+        assert!(delete_memory_entry(&conn, "f1", "m1").unwrap());
+        assert!(delete_memory_entry(&conn, "f1", "m2").unwrap());
+        assert!(!delete_memory_entry(&conn, "f1", "m1").unwrap());
+        assert!(!delete_memory_entry(&conn, "f2", &anchor.id).unwrap(), "错朋友不得删");
+        let stats = memory_stats(&conn, "f1").unwrap();
+        assert_eq!((stats.anchor_count, stats.active_count, stats.ephemeral_count), (1, 0, 0));
     }
 
     #[test]

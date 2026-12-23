@@ -10,11 +10,12 @@ import { hideBrokenImg } from "../lib/img-fallback";
 import { clampNumStr, formatTokens } from "../lib/num";
 import { presetById } from "../data/providerPresets";
 import {
-  MEMORY_SUMMARY_TOKEN_BUDGET,
+  MEMORY_SUMMARY_TOKEN_BUDGET_DEFAULT,
   MEMORY_TOKEN_BUDGET_DEFAULT,
   SETTING_KEYS,
   api,
   parseMemoryTokenBudget,
+  parseSummaryTokenBudget,
   socialApi,
   type FriendView,
   type ModelBinding,
@@ -54,6 +55,26 @@ const REST_REPLY_OPTIONS: Array<[RestReplyMode, string, string]> = [
 ];
 
 type LoadState = "loading" | "ready" | "error";
+
+/** 记忆条目来源文案：可解析原文显示角色+日期+片段（最多 2 条）；
+ * 原文已滚出本地缓冲只报条数；手动锚点（category=anchor 且无来源）明示手动。 */
+function memorySourceLabel(e: MemoryEntryView): string | null {
+  const srcIds = e.srcIds ?? [];
+  const sources = e.sources ?? [];
+  if (sources.length > 0) {
+    const shown = sources.slice(0, 2).map((s) => {
+      const who = s.role === "user" ? "我" : "对方";
+      const d = s.ts > 0 ? new Date(s.ts) : null;
+      const when = d ? ` ${d.getMonth() + 1}月${d.getDate()}日` : "";
+      return `${who}${when}「${s.snippet}」`;
+    });
+    const rest = srcIds.length - shown.length;
+    return `来源：${shown.join("；")}${rest > 0 ? `；等 ${srcIds.length} 条来源` : ""}`;
+  }
+  if (srcIds.length > 0) return `来源：${srcIds.length} 条对话原文（已滚出本地缓冲）`;
+  if (e.category === "anchor") return "来源：手动添加";
+  return null;
+}
 
 const PERSONA_FIELD_LABELS: Record<keyof PersonaInput["fields"], string> = {
   personality: "性格",
@@ -125,10 +146,14 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
   const [selfPatDraft, setSelfPatDraft] = useState("");
   // 批次C：记忆抽屉分层明细（memory_stats / memory_entries 真数据）
   const [memStats, setMemStats] = useState<MemoryLayerStatsView | null>(null);
-  // 记忆三层注入预算（settings memory.token_budget，默认 600、200–2000）：
-  // 抽屉/记忆行文案读设置值，不写死；注入合计含摘要，上限另 +200。
+  // 记忆三层注入预算（settings memory.token_budget，默认 600、200–2000）+
+  // 摘要上限（settings memory.summary_token_budget，默认 200、0–1000）：
+  // 抽屉/记忆行文案与注入合计分母读设置值，不写死。
   const [memoryBudget, setMemoryBudget] = useState(MEMORY_TOKEN_BUDGET_DEFAULT);
+  const [summaryBudget, setSummaryBudget] = useState(MEMORY_SUMMARY_TOKEN_BUDGET_DEFAULT);
   const [memEntries, setMemEntries] = useState<MemoryEntryView[] | null>(null);
+  const [editingEntryId, setEditingEntryId] = useState<string | null>(null);
+  const [editEntryDraft, setEditEntryDraft] = useState("");
   const [anchorDraft, setAnchorDraft] = useState("");
   const [memBusy, setMemBusy] = useState(false);
   const [memClearConfirm, setMemClearConfirm] = useState(false);
@@ -232,6 +257,9 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
       if (typeof api.settingGet === "function") {
         api.settingGet(SETTING_KEYS.memoryTokenBudget)
           .then((v) => setMemoryBudget(parseMemoryTokenBudget(v)))
+          .catch(() => undefined);
+        api.settingGet(SETTING_KEYS.summaryTokenBudget)
+          .then((v) => setSummaryBudget(parseSummaryTokenBudget(v)))
           .catch(() => undefined);
       }
       socialApi
@@ -358,12 +386,16 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
   const openMemory = () => {
     setMemoryOpen(true);
     setMemClearConfirm(false);
+    setEditingEntryId(null);
     if (typeof m9Api.memoryStats === "function") {
       m9Api.memoryStats(friendId).then(setMemStats).catch(() => undefined);
     }
     if (typeof api.settingGet === "function") {
       api.settingGet(SETTING_KEYS.memoryTokenBudget)
         .then((v) => setMemoryBudget(parseMemoryTokenBudget(v)))
+        .catch(() => undefined);
+      api.settingGet(SETTING_KEYS.summaryTokenBudget)
+        .then((v) => setSummaryBudget(parseSummaryTokenBudget(v)))
         .catch(() => undefined);
     }
     setMemLoadError(false);
@@ -432,6 +464,12 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
         moments: exportScope.moments,
       };
       const res = await m9Api.friendPackExport(friendId, sections, packPw || null, packFormat === "card" ? "json" : packFormat);
+      if (!res.b64) {
+        // 大包流式落盘、b64 为空：不分享/下载空文件，只报已存路径
+        setToast(`数据包较大，已保存：${res.savedPath}`);
+        setExportOpen(false);
+        return;
+      }
       const bin = Uint8Array.from(atob(res.b64), (c) => c.charCodeAt(0));
       const mime = packFormat === "xuyu" ? "application/octet-stream" : "application/json";
       const file = new File([bin], res.fileName, { type: mime });
@@ -690,7 +728,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                   记忆
                   <small>
                     {memStats
-                      ? `核心锚点 ${memStats.anchorCount} 条 · 本轮注入 ${memStats.lastInjectTokens} / ${memoryBudget + MEMORY_SUMMARY_TOKEN_BUDGET} Token`
+                      ? `核心锚点 ${memStats.anchorCount} 条 · 本轮注入 ${memStats.lastInjectTokens} / ${memoryBudget + summaryBudget} Token`
                       : `${stats?.memoryCount ?? 0} 条`}
                   </small>
                 </span>
@@ -1084,7 +1122,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
           </p>
           <p className="hint-line" data-testid="p06-memory-cap">
             每轮注入上限 {memoryBudget} Token（只算记忆三层：核心锚点 / 活跃上下文 / 临时状态，可在设置里调整）。
-            人设、世界书、已启用提示词包、最近对话与摘要不占这 {memoryBudget}，另行计入上下文；摘要另有 {MEMORY_SUMMARY_TOKEN_BUDGET} Token 上限。
+            人设、世界书、已启用提示词包、最近对话与摘要不占这 {memoryBudget}，另行计入上下文；摘要另有 {summaryBudget} Token 上限（可在设置里调整）。
             超限时先裁临时状态、再裁活跃命中的低权重条，核心锚点最后裁；单条记忆最长 120 字。
           </p>
           {memStats ? (
@@ -1095,7 +1133,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
               <div className="memory-kv"><span>对话摘要</span><b>{memStats.summaryCount} 条</b></div>
               <div className="memory-kv" data-testid="p06-memory-inject">
                 <span>本轮记忆注入合计（含摘要）</span>
-                <b>{memStats.lastInjectTokens} / {memoryBudget + MEMORY_SUMMARY_TOKEN_BUDGET} Token</b>
+                <b>{memStats.lastInjectTokens} / {memoryBudget + summaryBudget} Token</b>
               </div>
             </div>
           ) : (
@@ -1134,36 +1172,112 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                   {rows.length === 0 ? (
                     <p className="hint-line">这一层暂无条目。</p>
                   ) : (
-                    rows.map((e) => (
-                      <div className="memory-entry" key={e.id}>
-                        <span className="memory-entry__text">{e.content}</span>
-                        <span className="memory-entry__w">
-                          权重{e.importance >= 0.75 ? "高" : e.importance >= 0.4 ? "中" : "低"} · {e.importance.toFixed(2)}
-                        </span>
-                        {layer === 0 ? (
-                          <button
-                            type="button"
-                            className="ghost-button ghost-button--sm"
-                            data-testid={`p06-anchor-delete-${e.id}`}
-                            disabled={memBusy}
-                            onClick={async () => {
-                              setMemBusy(true);
-                              try {
-                                await m9Api.memoryAnchorDelete(friendId, e.id);
-                                await refreshMemory();
-                                setToast("已删除这条锚点，不再注入");
-                              } catch {
-                                setToast("删除没成功，再试一次");
-                              } finally {
-                                setMemBusy(false);
-                              }
-                            }}
-                          >
-                            删除
-                          </button>
-                        ) : null}
+                    rows.map((e) => {
+                      const sourceLabel = memorySourceLabel(e);
+                      const editing = editingEntryId === e.id;
+                      return (
+                      <div className="memory-entry" key={e.id} data-testid={`p06-memory-entry-${e.id}`}>
+                        <div className="memory-entry__main">
+                          {editing ? (
+                            <>
+                              <textarea
+                                className="text-input memory-entry__edit-input"
+                                value={editEntryDraft}
+                                maxLength={2000}
+                                rows={3}
+                                aria-label="编辑记忆内容"
+                                data-testid={`p06-memory-edit-input-${e.id}`}
+                                onChange={(ev) => setEditEntryDraft(ev.target.value)}
+                              />
+                              <div className="memory-entry__edit-actions">
+                                <button
+                                  type="button"
+                                  className="ghost-button ghost-button--sm"
+                                  data-testid={`p06-memory-edit-cancel-${e.id}`}
+                                  disabled={memBusy}
+                                  onClick={() => setEditingEntryId(null)}
+                                >
+                                  取消
+                                </button>
+                                <button
+                                  type="button"
+                                  className="ghost-button ghost-button--sm"
+                                  data-testid={`p06-memory-edit-save-${e.id}`}
+                                  disabled={memBusy || !editEntryDraft.trim()}
+                                  onClick={async () => {
+                                    setMemBusy(true);
+                                    try {
+                                      const ok = await m9Api.memoryEntryUpdate(friendId, e.id, editEntryDraft.trim());
+                                      if (!ok) throw new Error("条目不存在");
+                                      setEditingEntryId(null);
+                                      await refreshMemory();
+                                      setToast("记忆已修改，下一轮按新内容注入");
+                                    } catch (err) {
+                                      setToast(`修改没成功：${String(err)}`);
+                                    } finally {
+                                      setMemBusy(false);
+                                    }
+                                  }}
+                                >
+                                  保存
+                                </button>
+                              </div>
+                            </>
+                          ) : (
+                            <>
+                              <span className="memory-entry__text">{e.content}</span>
+                              {sourceLabel ? (
+                                <span className="memory-entry__src" data-testid={`p06-memory-src-${e.id}`}>{sourceLabel}</span>
+                              ) : null}
+                            </>
+                          )}
+                        </div>
+                        <div className="memory-entry__side">
+                          <span className="memory-entry__w">
+                            权重{e.importance >= 0.75 ? "高" : e.importance >= 0.4 ? "中" : "低"} · {e.importance.toFixed(2)}
+                          </span>
+                          {!editing ? (
+                            <span className="memory-entry__actions">
+                              <button
+                                type="button"
+                                className="ghost-button ghost-button--sm"
+                                data-testid={`p06-memory-edit-${e.id}`}
+                                disabled={memBusy}
+                                onClick={() => {
+                                  setEditingEntryId(e.id);
+                                  setEditEntryDraft(e.content);
+                                }}
+                              >
+                                编辑
+                              </button>
+                              <button
+                                type="button"
+                                className="ghost-button ghost-button--sm"
+                                data-testid={`p06-memory-delete-${e.id}`}
+                                disabled={memBusy}
+                                onClick={async () => {
+                                  setMemBusy(true);
+                                  try {
+                                    const ok = await m9Api.memoryEntryDelete(friendId, e.id);
+                                    if (!ok) throw new Error("条目不存在");
+                                    if (editingEntryId === e.id) setEditingEntryId(null);
+                                    await refreshMemory();
+                                    setToast("已删除这条记忆，不再注入");
+                                  } catch {
+                                    setToast("删除没成功，再试一次");
+                                  } finally {
+                                    setMemBusy(false);
+                                  }
+                                }}
+                              >
+                                删除
+                              </button>
+                            </span>
+                          ) : null}
+                        </div>
                       </div>
-                    ))
+                      );
+                    })
                   )}
                 </div>
               );

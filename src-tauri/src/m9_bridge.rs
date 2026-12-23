@@ -4,7 +4,7 @@
 use base64::Engine as _;
 use rusqlite::params;
 use serde::Serialize;
-use tauri::State;
+use tauri::{AppHandle, Emitter, State};
 use xuyu_engine::db::chat_ops::ensure_conversation;
 use xuyu_engine::db::m9_ops;
 use xuyu_engine::db::ops::set_setting;
@@ -85,6 +85,36 @@ pub fn memory_entries(
     layer: Option<i64>,
 ) -> Result<Vec<m9_ops::MemoryEntryView>, String> {
     with_db(&state, |conn| m9_ops::list_memory_entries(conn, &friend_id, layer))
+}
+
+/// 记忆条目改（任意层）：直写库后失效引擎缓存，否则缓存会话仍注入旧内容、
+/// 下轮整会话保存还会把旧内容当新条目写回。
+#[tauri::command]
+pub fn memory_entry_update(
+    state: State<'_, AppState>,
+    friend_id: String,
+    id: String,
+    content: String,
+) -> Result<bool, String> {
+    let updated = with_db(&state, |conn| {
+        m9_ops::update_memory_entry(conn, &friend_id, &id, &content)
+    })?;
+    state.engine.memory.invalidate_session(&friend_id);
+    Ok(updated)
+}
+
+/// 记忆条目删（任意层）：同上失效缓存，防已删条目继续注入。
+#[tauri::command]
+pub fn memory_entry_delete(
+    state: State<'_, AppState>,
+    friend_id: String,
+    id: String,
+) -> Result<bool, String> {
+    let deleted = with_db(&state, |conn| {
+        m9_ops::delete_memory_entry(conn, &friend_id, &id)
+    })?;
+    state.engine.memory.invalidate_session(&friend_id);
+    Ok(deleted)
 }
 
 // ---------------------------------------------------------------------------
@@ -387,6 +417,7 @@ pub struct FriendPackExportResult {
 
 #[tauri::command]
 pub fn friend_pack_export(
+    app: AppHandle,
     state: State<'_, AppState>,
     friend_id: String,
     sections: xuyu_engine::backup::FriendPackSections,
@@ -395,9 +426,28 @@ pub fn friend_pack_export(
 ) -> Result<FriendPackExportResult, String> {
     let password = password.filter(|p| !p.trim().is_empty());
     let json_only = format.as_deref() == Some("json");
-    let (bytes, file_name) = {
+    let dir = state.data_dir.join("exports");
+    if std::fs::symlink_metadata(&dir)
+        .map(|m| m.file_type().is_symlink())
+        .unwrap_or(false)
+    {
+        return Err("导出目录是符号链接，已拒绝".to_string());
+    }
+    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
+    // 流式直写 tmp（文件名导出后才定），sync 后 rename 到正式名；失败删 tmp。
+    let tmp = dir.join(format!(".friend-pack-{}.tmp", xuyu_engine::time::now_ms()));
+    let _ = std::fs::remove_file(&tmp);
+    let mut on_progress = |p: &xuyu_engine::backup::BackupProgress| {
+        let _ = app.emit("backup://export-progress", p);
+    };
+    let write_result = (|| -> Result<(String, u64), String> {
+        let mut f = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .open(&tmp)
+            .map_err(|e| e.to_string())?;
         let db = crate::state::lock_recover(&state.db);
-        xuyu_engine::backup::export_friend_pack(
+        let result = xuyu_engine::backup::export_friend_pack_to_writer(
             db.conn(),
             &state.data_dir,
             &friend_id,
@@ -405,18 +455,32 @@ pub fn friend_pack_export(
             env!("CARGO_PKG_VERSION"),
             password.as_deref(),
             json_only,
+            &mut f,
+            Some(&mut on_progress),
         )
-        .map_err(|e| e.to_string())?
+        .map_err(|e| e.to_string())?;
+        drop(db);
+        f.sync_all().map_err(|e| e.to_string())?;
+        Ok(result)
+    })();
+    let (file_name, size_bytes) = match write_result {
+        Ok(v) => v,
+        Err(e) => {
+            let _ = std::fs::remove_file(&tmp);
+            return Err(e);
+        }
     };
-    let dir = state.data_dir.join("exports");
-    std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let path = dir.join(&file_name);
-    std::fs::write(&path, &bytes).map_err(|e| e.to_string())?;
+    std::fs::rename(&tmp, &path).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        e.to_string()
+    })?;
     Ok(FriendPackExportResult {
-        b64: base64::engine::general_purpose::STANDARD.encode(&bytes),
+        // b64 仅 ≤64MB 兼容前端分享，大包为空只给 saved_path（见 backup_bridge 说明）。
+        b64: crate::backup_bridge::read_b64_bounded(&path, size_bytes),
         file_name,
         saved_path: path.to_string_lossy().to_string(),
-        size_bytes: bytes.len(),
+        size_bytes: size_bytes as usize,
         encrypted: password.is_some() && !json_only,
     })
 }

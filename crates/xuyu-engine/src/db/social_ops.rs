@@ -309,13 +309,182 @@ pub struct SearchHits {
     pub messages: Vec<SearchHit>,
     /// M9⑨：全局搜索覆盖动态（内容命中；备注已在 friends 命中内）。
     pub moments: Vec<SearchHit>,
+    /// 短查询（1–2 字）LIKE 有界扫描被预算截断：更旧的消息/动态可能还有
+    /// 命中未扫到。前端应提示「短词仅搜索了最近记录，输入更长关键词可搜全部」，
+    /// 不得把结果当作完整结果展示。≥3 字 FTS 候选超封顶时亦置位。
+    #[serde(default)]
+    pub truncated: bool,
 }
 
 fn snippet_of(text: &str, max: usize) -> String {
     text.chars().take(max).collect()
 }
 
-/// 朋友名/备注/签名 + 聊天记录全文搜索（FTS trigram + 短查询兜底，全部本地）。
+/// 短查询 LIKE 有界扫描预算：1–2 字 trigram 索引不可用，`%词%` 只能逐行扫
+/// content。旧实现无上限：稀有短词（或 ≥3 字 FTS 无命中回退 LIKE）要扫完整张
+/// messages 表并逐行取 content，大库/长消息下实测 37s。现改为沿
+/// (created_at,rowid) 索引序从新到旧分块扫，命中凑满 limit、扫完或预算耗尽
+/// 即停；预算耗尽且未扫完时以 SearchHits.truncated 明示，不假装完整。
+const SHORT_SCAN_BUDGET_MS: u64 = 100;
+const SHORT_SCAN_CHUNK: i64 = 500;
+const SHORT_SCAN_MAX_ROWS: i64 = 50_000;
+/// FTS 候选封顶（见 search_all ≥3 字分支）：保搜索 <200ms。
+const FTS_CANDIDATE_CAP: i64 = 1_000;
+
+type MsgHit = (String, String, i64, String, String, Option<String>);
+type MomentHit = (
+    String,
+    String,
+    Option<String>,
+    String,
+    i64,
+    Option<String>,
+    Option<String>,
+);
+
+/// 分块 LIKE 扫 messages（新→旧）。返回 (命中, 是否被预算截断)。
+/// 附件 data URL 正文不是可搜文本，排除在扫描外（旧实现会拿 base64 做 LIKE，
+/// 既慢又产生垃圾命中；snippet 本就显示为 [图片]/[附件]）。
+fn scan_messages_like(
+    conn: &Connection,
+    pattern: &str,
+    limit: i64,
+    deadline: std::time::Instant,
+    chunk: i64,
+    max_rows: i64,
+) -> Result<(Vec<MsgHit>, bool)> {
+    let mut hits: Vec<MsgHit> = Vec::new();
+    let mut cursor = (i64::MAX, i64::MAX);
+    let mut scanned: i64 = 0;
+    loop {
+        // w = 本块实际扫过的行（LIMIT 先行，界定取 content 的行数）；
+        // meta 随每行带回本块行数与末尾游标，无命中时 LEFT JOIN 仍有一行 meta。
+        let mut stmt = conn.prepare(
+            "WITH w AS MATERIALIZED (
+               SELECT rowid AS rid, id, content, created_at, friend_id FROM messages
+               WHERE deleted_at IS NULL AND role != 'system'
+                 AND substr(content, 1, 5) <> 'data:'
+                 AND (created_at, rowid) < (?1, ?2)
+               ORDER BY created_at DESC, rowid DESC LIMIT ?3)
+             SELECT meta.cnt, meta.last_created, meta.last_rid,
+                    w.id, w.content, w.created_at, w.friend_id, fr.name, fr.avatar_path
+             FROM (SELECT COUNT(*) AS cnt,
+                     (SELECT created_at FROM w ORDER BY created_at ASC, rid ASC LIMIT 1) AS last_created,
+                     (SELECT rid FROM w ORDER BY created_at ASC, rid ASC LIMIT 1) AS last_rid
+                   FROM w) meta
+             LEFT JOIN w ON w.content LIKE ?4 ESCAPE char(92)
+             LEFT JOIN friends fr ON fr.id = w.friend_id AND fr.deleted_at IS NULL
+             ORDER BY w.created_at DESC, w.rid DESC",
+        )?;
+        let rows = stmt.query_map(params![cursor.0, cursor.1, chunk, pattern], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, Option<i64>>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<i64>>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<String>>(7)?,
+                row.get::<_, Option<String>>(8)?,
+            ))
+        })?;
+        let mut cnt = 0i64;
+        let mut last = (0i64, 0i64);
+        for row in rows {
+            let (c, lc, lr, id, content, created_at, fid, name, avatar) = row?;
+            cnt = c;
+            last = (lc.unwrap_or(0), lr.unwrap_or(0));
+            // 已删朋友的消息不命中（与旧 JOIN 语义一致），在 Rust 侧过滤以保 meta 行。
+            if let (Some(id), Some(content), Some(created_at), Some(fid), Some(name)) =
+                (id, content, created_at, fid, name)
+            {
+                if (hits.len() as i64) < limit {
+                    hits.push((id, content, created_at, fid, name, avatar));
+                }
+            }
+        }
+        scanned += cnt;
+        if (hits.len() as i64) >= limit || cnt < chunk {
+            return Ok((hits, false));
+        }
+        if scanned >= max_rows || std::time::Instant::now() >= deadline {
+            return Ok((hits, true));
+        }
+        cursor = last;
+    }
+}
+
+/// 分块 LIKE 扫 moments（动态无 FTS 表，任意长度都走有界扫描）。
+fn scan_moments_like(
+    conn: &Connection,
+    pattern: &str,
+    limit: i64,
+    deadline: std::time::Instant,
+    chunk: i64,
+    max_rows: i64,
+) -> Result<(Vec<MomentHit>, bool)> {
+    let mut hits: Vec<MomentHit> = Vec::new();
+    let mut cursor = (i64::MAX, i64::MAX);
+    let mut scanned: i64 = 0;
+    loop {
+        let mut stmt = conn.prepare(
+            "WITH w AS MATERIALIZED (
+               SELECT rowid AS rid, id, author_type, friend_id, content, created_at FROM moments
+               WHERE deleted_at IS NULL AND (created_at, rowid) < (?1, ?2)
+               ORDER BY created_at DESC, rowid DESC LIMIT ?3)
+             SELECT meta.cnt, meta.last_created, meta.last_rid,
+                    w.id, w.author_type, w.friend_id, w.content, w.created_at, f.name, f.avatar_path
+             FROM (SELECT COUNT(*) AS cnt,
+                     (SELECT created_at FROM w ORDER BY created_at ASC, rid ASC LIMIT 1) AS last_created,
+                     (SELECT rid FROM w ORDER BY created_at ASC, rid ASC LIMIT 1) AS last_rid
+                   FROM w) meta
+             LEFT JOIN w ON w.content LIKE ?4 ESCAPE char(92)
+             LEFT JOIN friends f ON f.id = w.friend_id AND f.deleted_at IS NULL
+             ORDER BY w.created_at DESC, w.rid DESC",
+        )?;
+        let rows = stmt.query_map(params![cursor.0, cursor.1, chunk, pattern], |row| {
+            Ok((
+                row.get::<_, i64>(0)?,
+                row.get::<_, Option<i64>>(1)?,
+                row.get::<_, Option<i64>>(2)?,
+                row.get::<_, Option<String>>(3)?,
+                row.get::<_, Option<String>>(4)?,
+                row.get::<_, Option<String>>(5)?,
+                row.get::<_, Option<String>>(6)?,
+                row.get::<_, Option<i64>>(7)?,
+                row.get::<_, Option<String>>(8)?,
+                row.get::<_, Option<String>>(9)?,
+            ))
+        })?;
+        let mut cnt = 0i64;
+        let mut last = (0i64, 0i64);
+        for row in rows {
+            let (c, lc, lr, id, author_type, fid, content, created_at, fname, avatar) = row?;
+            cnt = c;
+            last = (lc.unwrap_or(0), lr.unwrap_or(0));
+            if let (Some(id), Some(author_type), Some(content), Some(created_at)) =
+                (id, author_type, content, created_at)
+            {
+                if (hits.len() as i64) < limit {
+                    hits.push((id, author_type, fid, content, created_at, fname, avatar));
+                }
+            }
+        }
+        scanned += cnt;
+        if (hits.len() as i64) >= limit || cnt < chunk {
+            return Ok((hits, false));
+        }
+        if scanned >= max_rows || std::time::Instant::now() >= deadline {
+            return Ok((hits, true));
+        }
+        cursor = last;
+    }
+}
+
+/// 朋友名/备注/签名 + 聊天记录全文搜索（全部本地，零 Token）。
+/// 消息：≥3 字只走 FTS trigram（不再回退 LIKE 全表扫——标点短语 FTS 无命中
+/// 时返回空，不以 37s 全扫换命中）；1–2 字走有界分块 LIKE，截断见 truncated。
 pub fn search_all(conn: &Connection, query: &str, limit: u32) -> Result<SearchHits> {
     // 查询词截断 ~200 字：超长词会触发 SQLite "LIKE pattern too complex"
     // 报错整页无结果；截断后按前 200 字正常搜索（与 search_messages 封顶同口径）。
@@ -328,6 +497,8 @@ pub fn search_all(conn: &Connection, query: &str, limit: u32) -> Result<SearchHi
     let limit = limit.clamp(1, 50) as i64;
     let escaped = q.replace('\\', "\\\\").replace('%', "\\%").replace('_', "\\_");
     let pattern = format!("%{escaped}%");
+    let deadline =
+        std::time::Instant::now() + std::time::Duration::from_millis(SHORT_SCAN_BUDGET_MS);
 
     // 朋友：名字/备注/签名 LIKE 兜底（FTS trigram 对 1-2 字查询退化）。
     {
@@ -356,61 +527,69 @@ pub fn search_all(conn: &Connection, query: &str, limit: u32) -> Result<SearchHi
             });
         }
     }
-
-    // 聊天记录：FTS 先行，短查询/标点用 LIKE 兜底。
-    type MsgHit = (String, String, i64, String, String, Option<String>);
+    // 聊天记录：≥3 字 FTS；1–2 字有界分块 LIKE。
     let mut message_ids: Vec<MsgHit> = Vec::new();
     if q.chars().count() >= 3 {
+        // FTS 候选封顶：常用词可命中数十万条，旧写法全量 JOIN+排序再 LIMIT，
+        // 20 万条全命中实测 2–5s。FTS 按 rowid 倒序取最新 FTS_CANDIDATE_CAP+1
+        // 个候选（倒序扫 doclist，毫秒级）再 JOIN 排序；超封顶以 truncated 明示
+        // （更旧命中未纳入，rowid 与 created_at 严重背离时排序亦以候选集为准）。
         let fts_query = format!("\"{}\"", q.replace('"', ""));
-        let found: Vec<MsgHit> = {
+        let (found, capped): (Vec<MsgHit>, bool) = {
             let mut stmt = conn.prepare(
-                "SELECT m.id, m.content, m.created_at, m.friend_id, fr.name, fr.avatar_path
-                 FROM messages_fts f JOIN messages m ON m.rowid = f.rowid
-                 JOIN friends fr ON fr.id = m.friend_id AND fr.deleted_at IS NULL
-                 WHERE messages_fts MATCH ?1 AND m.deleted_at IS NULL AND m.role != 'system'
-                 ORDER BY m.created_at DESC LIMIT ?2",
+                "WITH f AS MATERIALIZED (
+                   SELECT rowid AS rid FROM messages_fts
+                   WHERE messages_fts MATCH ?1 ORDER BY rowid DESC LIMIT ?2)
+                 SELECT (SELECT COUNT(*) FROM f), m.id, m.content, m.created_at,
+                        m.friend_id, fr.name, fr.avatar_path
+                 FROM (SELECT 1 AS one) meta
+                 LEFT JOIN f ON 1 = 1
+                 LEFT JOIN messages m ON m.rowid = f.rid
+                   AND m.deleted_at IS NULL AND m.role != 'system'
+                 LEFT JOIN friends fr ON fr.id = m.friend_id AND fr.deleted_at IS NULL
+                 ORDER BY m.created_at DESC",
             )?;
-            let mapped = stmt.query_map(params![fts_query, limit], |row| {
+            let mapped = stmt.query_map(params![fts_query, FTS_CANDIDATE_CAP + 1], |row| {
                 Ok((
-                    row.get::<_, String>(0)?,
-                    row.get::<_, String>(1)?,
-                    row.get::<_, i64>(2)?,
-                    row.get::<_, String>(3)?,
-                    row.get::<_, String>(4)?,
+                    row.get::<_, i64>(0)?,
+                    row.get::<_, Option<String>>(1)?,
+                    row.get::<_, Option<String>>(2)?,
+                    row.get::<_, Option<i64>>(3)?,
+                    row.get::<_, Option<String>>(4)?,
                     row.get::<_, Option<String>>(5)?,
+                    row.get::<_, Option<String>>(6)?,
                 ))
             });
             let mut v = Vec::new();
+            let mut capped = false;
             if let Ok(rows) = mapped {
                 for row in rows.flatten() {
-                    v.push(row);
+                    let (cnt, id, content, created_at, fid, name, avatar) = row;
+                    capped = cnt > FTS_CANDIDATE_CAP;
+                    if let (Some(id), Some(content), Some(created_at), Some(fid), Some(name)) =
+                        (id, content, created_at, fid, name)
+                    {
+                        if (v.len() as i64) < limit {
+                            v.push((id, content, created_at, fid, name, avatar));
+                        }
+                    }
                 }
             }
-            v
+            (v, capped)
         };
+        hits.truncated |= capped;
         message_ids.extend(found);
-    }
-    if message_ids.is_empty() {
-        let mut stmt = conn.prepare(
-            "SELECT m.id, m.content, m.created_at, m.friend_id, fr.name, fr.avatar_path
-             FROM messages m JOIN friends fr ON fr.id = m.friend_id AND fr.deleted_at IS NULL
-             WHERE m.deleted_at IS NULL AND m.role != 'system'
-               AND m.content LIKE ?1 ESCAPE char(92)
-             ORDER BY m.created_at DESC LIMIT ?2",
+    } else {
+        let (found, truncated) = scan_messages_like(
+            conn,
+            &pattern,
+            limit,
+            deadline,
+            SHORT_SCAN_CHUNK,
+            SHORT_SCAN_MAX_ROWS,
         )?;
-        let rows = stmt.query_map(params![pattern, limit], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, i64>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, String>(4)?,
-                row.get::<_, Option<String>>(5)?,
-            ))
-        })?;
-        for row in rows {
-            message_ids.push(row?);
-        }
+        hits.truncated |= truncated;
+        message_ids.extend(found);
     }
 
     for (id, content, created_at, fid, name, avatar) in message_ids {
@@ -424,28 +603,28 @@ pub fn search_all(conn: &Connection, query: &str, limit: u32) -> Result<SearchHi
         });
     }
 
-    // M9⑨：动态内容搜索（全部本地 LIKE；动态无 friend_id 归属时 friend_name=「我的动态」）。
-    {
-        let mut stmt = conn.prepare(
-            "SELECT m.id, m.author_type, m.friend_id, m.content, m.created_at, f.name, f.avatar_path
-             FROM moments m
-             LEFT JOIN friends f ON f.id = m.friend_id AND f.deleted_at IS NULL
-             WHERE m.deleted_at IS NULL AND m.content LIKE ?1 ESCAPE char(92)
-             ORDER BY m.created_at DESC LIMIT ?2",
+    // M9⑨：动态内容搜索（有界分块 LIKE；动态无 friend_id 归属时 friend_name=「我的动态」）。
+    // 消息扫描已耗尽预算时不再扫动态（保 <200ms），有动态即明示截断。
+    if std::time::Instant::now() >= deadline {
+        let any_moment: bool = conn
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM moments WHERE deleted_at IS NULL)",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap_or(false);
+        hits.truncated |= any_moment;
+    } else {
+        let (moment_rows, truncated) = scan_moments_like(
+            conn,
+            &pattern,
+            limit,
+            deadline,
+            SHORT_SCAN_CHUNK,
+            SHORT_SCAN_MAX_ROWS,
         )?;
-        let rows = stmt.query_map(params![pattern, limit], |row| {
-            Ok((
-                row.get::<_, String>(0)?,
-                row.get::<_, String>(1)?,
-                row.get::<_, Option<String>>(2)?,
-                row.get::<_, String>(3)?,
-                row.get::<_, i64>(4)?,
-                row.get::<_, Option<String>>(5)?,
-                row.get::<_, Option<String>>(6)?,
-            ))
-        })?;
-        for row in rows {
-            let (id, author_type, friend_id_col, content, created_at, fname, avatar) = row?;
+        hits.truncated |= truncated;
+        for (id, author_type, friend_id_col, content, created_at, fname, avatar) in moment_rows {
             let (friend_id, friend_name, avatar) = if author_type == "friend" {
                 (
                     friend_id_col.unwrap_or_default(),
@@ -466,6 +645,185 @@ pub fn search_all(conn: &Connection, query: &str, limit: u32) -> Result<SearchHi
         }
     }
     Ok(hits)
+}
+
+#[cfg(test)]
+mod short_search_tests {
+    use super::*;
+    use std::time::{Duration, Instant};
+
+    fn setup(n: i64) -> Connection {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE friends (id TEXT PRIMARY KEY, name TEXT, remark TEXT, signature TEXT,
+               avatar_path TEXT, deleted_at INTEGER);
+             CREATE TABLE messages (id TEXT PRIMARY KEY, friend_id TEXT, role TEXT, content TEXT,
+               created_at INTEGER, deleted_at INTEGER);
+             CREATE INDEX idx_messages_time_deleted ON messages (deleted_at, created_at DESC);
+             CREATE TABLE moments (id TEXT PRIMARY KEY, author_type TEXT, friend_id TEXT,
+               content TEXT, created_at INTEGER, deleted_at INTEGER);
+             CREATE INDEX idx_moments_time ON moments (deleted_at, created_at DESC);
+             CREATE VIRTUAL TABLE messages_fts USING fts5(content, tokenize='trigram');
+             INSERT INTO friends VALUES ('f1','林小满',NULL,NULL,NULL,NULL);",
+        )
+        .unwrap();
+        // 最旧 3 条含稀有短词「麒麟」，其余为日常内容；created_at 递增。
+        for i in 0..n {
+            let content = if i < 3 { "麒麟出现" } else { "今天天气不错去公园散步" };
+            conn.execute(
+                "INSERT INTO messages VALUES (?1,'f1','user',?2,?3,NULL)",
+                params![format!("m{i}"), content, 1_700_000_000_000i64 + i * 1000],
+            )
+            .unwrap();
+        }
+        conn
+    }
+
+    #[test]
+    fn short_scan_budget_expired_truncates_honestly() {
+        let conn = setup(2_500);
+        // 预算已耗尽：只扫第一块（最新 1000 条），稀有词在最旧处 → 无命中但明示截断。
+        let (hits, truncated) = scan_messages_like(
+            &conn,
+            "%麒麟%",
+            20,
+            Instant::now() - Duration::from_millis(1),
+            1_000,
+            SHORT_SCAN_MAX_ROWS,
+        )
+        .unwrap();
+        assert!(hits.is_empty());
+        assert!(truncated, "未扫完必须标注 truncated，不得假装无结果");
+    }
+
+    #[test]
+    fn short_scan_exhaustive_finds_oldest_and_not_truncated() {
+        let conn = setup(2_500);
+        let (hits, truncated) = scan_messages_like(
+            &conn,
+            "%麒麟%",
+            20,
+            Instant::now() + Duration::from_secs(60),
+            1_000,
+            SHORT_SCAN_MAX_ROWS,
+        )
+        .unwrap();
+        assert_eq!(hits.len(), 3);
+        assert_eq!(hits[0].0, "m2", "新→旧排序");
+        assert!(!truncated);
+    }
+
+    #[test]
+    fn short_scan_common_term_fills_limit_first_chunk() {
+        let conn = setup(2_500);
+        let (hits, truncated) = scan_messages_like(
+            &conn,
+            "%天气%",
+            20,
+            Instant::now() - Duration::from_millis(1),
+            1_000,
+            SHORT_SCAN_MAX_ROWS,
+        )
+        .unwrap();
+        assert_eq!(hits.len(), 20);
+        assert!(!truncated, "凑满 limit 不是扫描截断");
+    }
+
+    #[test]
+    fn short_scan_excludes_data_url_and_deleted_friend() {
+        let conn = setup(10);
+        conn.execute(
+            "INSERT INTO messages VALUES ('mx','f1','user','data:image/png;base64,麒麟',9999999999999,NULL)",
+            [],
+        )
+        .unwrap();
+        conn.execute("INSERT INTO friends VALUES ('f2','陈默',NULL,NULL,NULL,1)", [])
+            .unwrap();
+        conn.execute(
+            "INSERT INTO messages VALUES ('my','f2','user','麒麟',9999999999998,NULL)",
+            [],
+        )
+        .unwrap();
+        let (hits, truncated) = scan_messages_like(
+            &conn,
+            "%麒麟%",
+            20,
+            Instant::now() + Duration::from_secs(60),
+            1_000,
+            SHORT_SCAN_MAX_ROWS,
+        )
+        .unwrap();
+        assert_eq!(hits.len(), 3, "data URL 与已删朋友消息不命中");
+        assert!(!truncated);
+    }
+
+    #[test]
+    fn search_all_short_query_and_long_query_fts_only() {
+        let conn = setup(10);
+        let hits = search_all(&conn, "麒麟", 20).unwrap();
+        assert_eq!(hits.messages.len(), 3);
+        assert!(!hits.truncated);
+        // ≥3 字只走 FTS：FTS 无此内容时返回空，不回退 LIKE 全扫。
+        let hits = search_all(&conn, "麒麟出现", 20).unwrap();
+        assert!(hits.messages.is_empty());
+        assert!(!hits.truncated);
+    }
+
+    #[test]
+    fn fts_common_term_candidate_capped_and_flagged() {
+        // 1500 条全命中常用词：候选封顶 1000，取最新 20 并明示 truncated。
+        let conn = setup(0);
+        for i in 0..1_500i64 {
+            conn.execute(
+                "INSERT INTO messages VALUES (?1,'f1','user','公园散步天气好',?2,NULL)",
+                params![format!("m{i}"), 1_700_000_000_000i64 + i * 1000],
+            )
+            .unwrap();
+            conn.execute(
+                "INSERT INTO messages_fts(rowid, content) VALUES (?1,'公园散步天气好')",
+                params![i + 1],
+            )
+            .unwrap();
+        }
+        let hits = search_all(&conn, "公园散步", 20).unwrap();
+        assert_eq!(hits.messages.len(), 20);
+        assert_eq!(hits.messages[0].message_id.as_deref(), Some("m1499"));
+        assert!(hits.truncated, "候选超封顶必须明示");
+    }
+
+    #[test]
+    fn moments_scan_truncates_honestly() {
+        let conn = setup(0);
+        for i in 0..2_500i64 {
+            let content = if i < 2 { "麒麟动态" } else { "日常动态" };
+            conn.execute(
+                "INSERT INTO moments VALUES (?1,'me',NULL,?2,?3,NULL)",
+                params![format!("mo{i}"), content, 1_700_000_000_000i64 + i * 1000],
+            )
+            .unwrap();
+        }
+        let (hits, truncated) = scan_moments_like(
+            &conn,
+            "%麒麟%",
+            20,
+            Instant::now() - Duration::from_millis(1),
+            1_000,
+            SHORT_SCAN_MAX_ROWS,
+        )
+        .unwrap();
+        assert!(hits.is_empty() && truncated);
+        let (hits, truncated) = scan_moments_like(
+            &conn,
+            "%麒麟%",
+            20,
+            Instant::now() + Duration::from_secs(60),
+            1_000,
+            SHORT_SCAN_MAX_ROWS,
+        )
+        .unwrap();
+        assert_eq!(hits.len(), 2);
+        assert!(!truncated);
+    }
 }
 
 /// 搜索命中消息属于哪位朋友（进 P05 定位用）。
@@ -610,16 +968,31 @@ pub fn list_moments(
     let friend_id = author.filter(|a| *a != "me");
     // 作者 JOIN 一次取齐 + me.profile 只读一次（旧实现逐行查，N+1）。
     let me = me_author(conn);
+    // 压测 B3 同类：可选过滤/游标动态拼 SQL，参数化 OR 挡索引范围扫。
+    let mut conds = String::new();
+    let mut args: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+    if let Some(kind) = author_kind {
+        args.push(Box::new(kind.to_string()));
+        conds.push_str(&format!(" AND m.author_type = ?{}", args.len()));
+    }
+    if let Some(fid) = friend_id {
+        args.push(Box::new(fid.to_string()));
+        conds.push_str(&format!(" AND m.friend_id = ?{}", args.len()));
+    }
+    if let Some(ms) = before_ms {
+        args.push(Box::new(ms));
+        conds.push_str(&format!(" AND m.created_at < ?{}", args.len()));
+    }
+    args.push(Box::new(limit));
     let mut stmt = conn.prepare(&format!(
         "SELECT {MOMENT_JOIN_COLS} FROM moments m
          LEFT JOIN friends f ON f.id = m.friend_id AND f.deleted_at IS NULL
-         WHERE m.deleted_at IS NULL
-           AND (?1 IS NULL OR m.author_type = ?1)
-           AND (?2 IS NULL OR m.friend_id = ?2)
-           AND (?3 IS NULL OR m.created_at < ?3)
-         ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?4"
+         WHERE m.deleted_at IS NULL{conds}
+         ORDER BY m.created_at DESC, m.rowid DESC LIMIT ?{}",
+        args.len()
     ))?;
-    let rows = stmt.query_map(params![author_kind, friend_id, before_ms, limit], read_moment_join_row)?;
+    let params_ref: Vec<&dyn rusqlite::ToSql> = args.iter().map(|b| b.as_ref()).collect();
+    let rows = stmt.query_map(params_ref.as_slice(), read_moment_join_row)?;
     let mut out = Vec::new();
     for row in rows {
         out.push(moment_row_from_join(row?, &me));
@@ -654,10 +1027,20 @@ pub fn delete_moment(conn: &Connection, id: &str) -> Result<bool> {
 pub fn count_moments(conn: &Connection, author: Option<&str>) -> Result<i64> {
     let author_kind = author.map(|a| if a == "me" { "me" } else { "friend" });
     let friend_id = author.filter(|a| *a != "me");
+    let mut conds = String::new();
+    let mut args: Vec<Box<dyn rusqlite::ToSql>> = Vec::new();
+    if let Some(kind) = author_kind {
+        args.push(Box::new(kind.to_string()));
+        conds.push_str(&format!(" AND author_type = ?{}", args.len()));
+    }
+    if let Some(fid) = friend_id {
+        args.push(Box::new(fid.to_string()));
+        conds.push_str(&format!(" AND friend_id = ?{}", args.len()));
+    }
+    let params_ref: Vec<&dyn rusqlite::ToSql> = args.iter().map(|b| b.as_ref()).collect();
     let n: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM moments WHERE deleted_at IS NULL
-           AND (?1 IS NULL OR author_type = ?1) AND (?2 IS NULL OR friend_id = ?2)",
-        params![author_kind, friend_id],
+        &format!("SELECT COUNT(*) FROM moments WHERE deleted_at IS NULL{conds}"),
+        params_ref.as_slice(),
         |row| row.get(0),
     )?;
     Ok(n)
@@ -732,14 +1115,118 @@ pub struct GlobalStats {
     pub unreturned_usage_turns: i64,
 }
 
+// ---------------------------------------------------------------------------
+// 全局统计缓存（1.0.21）：global_stats 的全表 SUM/COUNT 在百万行库上首算仍要
+// 扫索引，进程内缓存一份；失效靠写指纹而非逐个写入口打点——
+//   * total_changes：本连接任何 INSERT/UPDATE/DELETE（含触发器、回滚不回退）
+//     都递增，宁可多失效不可漏；
+//   * data_version：其他连接提交的写会令本连接该值递增（文件库）；
+//   * schema_version：DDL（迁移等）递增。
+// 任一变化即重算。键含库文件路径+连接地址+month_start：不同库/跨月不串。
+// 新连接打开时由 Database::configure 调 invalidate_global_stats_cache 清空，
+// 防恢复备份/重开后地址与指纹与旧条目巧合相同。TTL 仅作未知写路径的兜底。
+// ---------------------------------------------------------------------------
+
+#[derive(PartialEq, Eq, Hash)]
+struct GlobalStatsCacheKey {
+    db_path: String,
+    conn_addr: usize,
+    month_start_ms: i64,
+}
+
+struct CachedGlobalStats {
+    fingerprint: (u64, i64, i64),
+    stored_at: std::time::Instant,
+    stats: GlobalStats,
+}
+
+fn global_stats_cache(
+) -> &'static std::sync::Mutex<std::collections::HashMap<GlobalStatsCacheKey, CachedGlobalStats>> {
+    static CACHE: std::sync::OnceLock<
+        std::sync::Mutex<std::collections::HashMap<GlobalStatsCacheKey, CachedGlobalStats>>,
+    > = std::sync::OnceLock::new();
+    CACHE.get_or_init(|| std::sync::Mutex::new(std::collections::HashMap::new()))
+}
+
+/// 清空全局统计缓存（打开新数据库连接时调用，见上）。
+pub fn invalidate_global_stats_cache() {
+    let mut cache = global_stats_cache()
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
+    cache.clear();
+}
+
+fn global_stats_fingerprint(conn: &Connection) -> Result<(String, (u64, i64, i64))> {
+    let db_path: Option<String> = conn.query_row(
+        "SELECT file FROM pragma_database_list WHERE name = 'main'",
+        [],
+        |row| row.get(0),
+    )?;
+    let data_version: i64 = conn.query_row("PRAGMA data_version", [], |row| row.get(0))?;
+    let schema_version: i64 = conn.query_row("PRAGMA schema_version", [], |row| row.get(0))?;
+    Ok((
+        db_path.unwrap_or_default(),
+        (conn.total_changes(), data_version, schema_version),
+    ))
+}
+
 pub fn global_stats(conn: &Connection, month_start_ms: i64) -> Result<GlobalStats> {
+    // 指纹取数失败不挡统计：退回直算（不缓存）。
+    let Ok((db_path, fingerprint)) = global_stats_fingerprint(conn) else {
+        return compute_global_stats(conn, month_start_ms);
+    };
+    let key = GlobalStatsCacheKey {
+        db_path,
+        conn_addr: conn as *const Connection as usize,
+        month_start_ms,
+    };
+    {
+        let cache = global_stats_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if let Some(hit) = cache.get(&key) {
+            if hit.fingerprint == fingerprint
+                && hit.stored_at.elapsed() < std::time::Duration::from_secs(300)
+            {
+                return Ok(hit.stats.clone());
+            }
+        }
+    }
+    // 指纹在计算前取：计算期间若有其他连接写入，存入的是旧指纹，
+    // 下次调用必然未命中重算，不会把过期结果当新鲜的。
+    let stats = compute_global_stats(conn, month_start_ms)?;
+    {
+        let mut cache = global_stats_cache()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if cache.len() >= 8 {
+            cache.clear();
+        }
+        cache.insert(
+            key,
+            CachedGlobalStats {
+                fingerprint,
+                stored_at: std::time::Instant::now(),
+                stats: stats.clone(),
+            },
+        );
+    }
+    Ok(stats)
+}
+
+fn compute_global_stats(conn: &Connection, month_start_ms: i64) -> Result<GlobalStats> {
     let friend_count: i64 = conn.query_row(
         "SELECT COUNT(*) FROM friends WHERE deleted_at IS NULL",
         [],
         |row| row.get(0),
     )?;
+    // 未删非 system = 未删总数 - 未删 system 数（0008 ③）：两段都走覆盖索引，
+    // 免旧写法逐行回表判 role。INDEXED BY 写死因规划器无统计时不选覆盖索引。
     let message_count: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM messages WHERE deleted_at IS NULL AND role != 'system'",
+        "SELECT (SELECT COUNT(*) FROM messages INDEXED BY idx_messages_time_deleted
+                  WHERE deleted_at IS NULL)
+              - (SELECT COUNT(*) FROM messages INDEXED BY idx_messages_system_alive
+                  WHERE deleted_at IS NULL AND role = 'system')",
         [],
         |row| row.get(0),
     )?;
@@ -748,8 +1235,11 @@ pub fn global_stats(conn: &Connection, month_start_ms: i64) -> Result<GlobalStat
         [],
         |row| row.get(0),
     )?;
+    // INDEXED BY 0008 ②部分覆盖索引：规划器无统计时误选时间索引逐行回表
+    // （百万行实测 1.1s vs 0.03s）。迁移到 v8 后该索引必存在。
     let total_tokens: i64 = conn.query_row(
-        "SELECT COALESCE(SUM(total_tokens), 0) FROM messages
+        "SELECT COALESCE(SUM(total_tokens), 0)
+         FROM messages INDEXED BY idx_messages_api_usage_time
          WHERE deleted_at IS NULL AND usage_source = 'api'",
         [],
         |row| row.get(0),
@@ -757,35 +1247,40 @@ pub fn global_stats(conn: &Connection, month_start_ms: i64) -> Result<GlobalStat
     // 审计④（M3）：轮数与未返回用量按 reply_group 组末行去重——分条回复一行一条，
     // 逐行计数会把一轮误报成 N 次；usage 挂在组末行，故只看组末。
     // 轮数统计全部组末 assistant 行（含服务商未返回用量的轮），Token 求和只计真实 usage 行。
-    let (month_input, month_output, month_total) = conn.query_row(
-        "SELECT COALESCE(SUM(input_tokens), 0), COALESCE(SUM(output_tokens), 0),
-                COALESCE(SUM(total_tokens), 0)
+    //
+    // 1.0.21 去相关：旧写法三条查询各带
+    //   rowid = (SELECT MAX(rowid) ... COALESCE(reply_group_id,id)=COALESCE(m...))
+    // 表达式相等走不了索引，每行全表扫，百万行 >100s。改为一条合并查询 +
+    // 反连接判组末：m 是组末 <=> 不存在同组未删且 rowid 更大的行。组键相等
+    // COALESCE(m2.reply_group_id, m2.id) = COALESCE(m.reply_group_id, m.id)
+    // 等价拆成两条可走索引的反连接（0001 的 idx_messages_reply_group
+    // 与主键 id）：
+    //   ① m2.reply_group_id = COALESCE(m.reply_group_id, m.id)
+    //   ② m2.reply_group_id IS NULL AND m2.id = m.reply_group_id
+    // （m.reply_group_id 为 NULL 时②的 m2.id = NULL 永假，只剩①；
+    //   非 NULL 时①覆盖同组行、②覆盖以该组 id 为自身 id 的无组行，与旧口径逐行等价。）
+    // 外层只扫本月行（idx_messages_time_deleted）；既非 assistant 又非 api 的行
+    // 对五项聚合贡献恒为 0，先滤掉省反连接探查（user 行占一半）。
+    // 余下每行两次索引探查。
+    let (month_input, month_output, month_total, month_turns, unreturned) = conn.query_row(
+        "SELECT COALESCE(SUM(CASE WHEN m.usage_source = 'api' THEN m.input_tokens END), 0),
+                COALESCE(SUM(CASE WHEN m.usage_source = 'api' THEN m.output_tokens END), 0),
+                COALESCE(SUM(CASE WHEN m.usage_source = 'api' THEN m.total_tokens END), 0),
+                COALESCE(SUM(CASE WHEN m.role = 'assistant' THEN 1 ELSE 0 END), 0),
+                COALESCE(SUM(CASE WHEN m.role = 'assistant' AND m.status = 'done'
+                                   AND m.usage_source IS NULL THEN 1 ELSE 0 END), 0)
          FROM messages m
-         WHERE m.deleted_at IS NULL AND m.usage_source = 'api' AND m.created_at >= ?1
-           AND m.rowid = (SELECT MAX(m2.rowid) FROM messages m2
-                          WHERE m2.deleted_at IS NULL
-                            AND COALESCE(m2.reply_group_id, m2.id) = COALESCE(m.reply_group_id, m.id))",
+         WHERE m.deleted_at IS NULL AND m.created_at >= ?1
+           AND (m.role = 'assistant' OR m.usage_source = 'api')
+           AND NOT EXISTS (SELECT 1 FROM messages m2
+                           WHERE m2.reply_group_id = COALESCE(m.reply_group_id, m.id)
+                             AND m2.deleted_at IS NULL AND m2.rowid > m.rowid)
+           AND NOT EXISTS (SELECT 1 FROM messages m2
+                           WHERE m2.id = m.reply_group_id
+                             AND m2.reply_group_id IS NULL
+                             AND m2.deleted_at IS NULL AND m2.rowid > m.rowid)",
         params![month_start_ms],
-        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
-    )?;
-    let month_turns: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM messages m
-         WHERE m.deleted_at IS NULL AND m.role = 'assistant' AND m.created_at >= ?1
-           AND m.rowid = (SELECT MAX(m2.rowid) FROM messages m2
-                          WHERE m2.deleted_at IS NULL
-                            AND COALESCE(m2.reply_group_id, m2.id) = COALESCE(m.reply_group_id, m.id))",
-        params![month_start_ms],
-        |row| row.get(0),
-    )?;
-    let unreturned: i64 = conn.query_row(
-        "SELECT COUNT(*) FROM messages m
-         WHERE m.deleted_at IS NULL AND m.role = 'assistant' AND m.status = 'done'
-           AND m.usage_source IS NULL AND m.created_at >= ?1
-           AND m.rowid = (SELECT MAX(m2.rowid) FROM messages m2
-                          WHERE m2.deleted_at IS NULL
-                            AND COALESCE(m2.reply_group_id, m2.id) = COALESCE(m.reply_group_id, m.id))",
-        params![month_start_ms],
-        |row| row.get(0),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?, row.get(4)?)),
     )?;
     Ok(GlobalStats {
         friend_count,

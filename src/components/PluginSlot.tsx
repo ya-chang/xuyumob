@@ -8,7 +8,9 @@
 //   顶栏纯图标钮、附件面板网格格、消息/设置菜单行、我的页入口行。
 // - mine.entries 点按进已安装插件详情（启用范围可切换）；底栏/顶栏点按打开插件页面容器。
 // 安全界限：纯数据条目（文字/图标/白名单动作），无脚本、不联网、永不接触 API Key；
-// 未签名/被篡改（verified=false）隔离：UI 条目不注入；条目渲染异常→自动停用回滚。
+// 插件治理受限模式：official 全部挂点；verified（签名有效非官方）禁高风险挂点
+// （底栏/顶栏/消息菜单/设置/市场）；unverified（未签名/被篡改）全部不注入。
+// 条目渲染异常→自动停用回滚。
 // 启用范围：用户切换存 settings 表（key plugin.scope.<id>，随备份），覆盖 manifest.scope，
 // 立即影响各 slot 出现位置并广播刷新；旧 localStorage 覆盖首次读取时迁移进 settings。
 // 提示词包的自动注入仍按包内范围，不在此伪造。
@@ -21,6 +23,7 @@ import type { IconName } from "./Icon";
 import { Sheet } from "./Sheet";
 import { api, pluginApi, type FriendListItem, type InstalledPluginInfo, type PluginUiEntry } from "../lib/api";
 import { displayName } from "../lib/display";
+import { pluginTrust, slotAllowed, trustDetailText, TRUST_BADGE } from "../lib/plugin-trust";
 import { navigate } from "../lib/router";
 import type { PluginSlotId } from "../lib/theme";
 
@@ -291,10 +294,13 @@ function PluginDetailSheet({
         <li>分类：{KIND_LABEL[plugin.kind] ?? plugin.kind}</li>
         <li>权限：{plugin.permissions?.length ? plugin.permissions.join("、") : "仅本地数据"}</li>
         <li>出现位置：{slots.length ? slots.map((x) => SLOT_LABEL[x] ?? "其他入口").join(" · ") : "无（仅插件中心内）"}</li>
-        <li>入口出现条件：已安装且启用时</li>
+        <li>入口出现条件：已安装且启用时{plugin.blockedSlots?.length ? `（受限模式拦截：${plugin.blockedSlots.map((x) => SLOT_LABEL[x] ?? "其他入口").join("、")}）` : ""}</li>
         <li>网络访问：无 · 声明式包禁止联网</li>
         <li>数据边界：仅声明权限内 · 永不读 API Key</li>
-        <li>来源与签名：{plugin.verified ? "市场审核 · sha256 校验" : "本地导入 · 未签名，隔离运行（入口不注入）"}</li>
+        <li data-testid="plugin-detail-trust">
+          来源与签名：<span className={`plugin-trust-badge plugin-trust-badge--${pluginTrust(plugin)}`}>{TRUST_BADGE[pluginTrust(plugin)]}</span>{" "}
+          {trustDetailText(pluginTrust(plugin))}
+        </li>
       </ul>
 
       <div className="field" style={{ marginTop: 16 }}>
@@ -447,7 +453,7 @@ function PluginPageSheet({
           <li>入口：{entry.label}</li>
           <li>分类：{KIND_LABEL[plugin.kind] ?? plugin.kind}</li>
           <li>权限：{plugin.permissions?.length ? plugin.permissions.join("、") : "仅本地数据"}</li>
-          <li>来源与签名：{plugin.verified ? "市场审核 · sha256 校验" : "本地导入 · 未签名"}</li>
+          <li>来源与签名：<span className={`plugin-trust-badge plugin-trust-badge--${pluginTrust(plugin)}`}>{TRUST_BADGE[pluginTrust(plugin)]}</span> {trustDetailText(pluginTrust(plugin))}</li>
         </ul>
       </div>
       <div className="leave-actions">
@@ -514,8 +520,9 @@ export function PluginSlot({
           if (!alive) return;
           const out: SlotItem[] = [];
           for (const p of list) {
-            // 隔离运行：未签名 / 被篡改的包不注入 UI 扩展位（资产类功能不受影响）
-            if (!p.enabled || !p.verified) continue;
+            // 受限模式：unverified 全部不注入；verified 禁高风险挂点；
+            // official 全部放行（资产类功能不受挂点拦截影响）
+            if (!p.enabled || !slotAllowed(pluginTrust(p), id)) continue;
             if (!pluginScopeAllows(id, effectivePluginScope(p), friendId)) continue;
             if (id === "tabbar.slot" && !tabbarShown(p.id)) continue;
             const ui = p.manifest?.ui ?? [];
@@ -637,6 +644,7 @@ export function PluginSlot({
             style={{ width: "100%" }}>
             <span style={{ flex: 1, minWidth: 0, textAlign: "left" }}>
               {plugin.name}
+              <span className={`plugin-trust-badge plugin-trust-badge--${pluginTrust(plugin)}`}>{TRUST_BADGE[pluginTrust(plugin)]}</span>
               {plugin.description ? <small style={{ display: "block" }}>{plugin.description}</small> : null}
             </span>
             <span>v{plugin.version}</span>
