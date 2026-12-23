@@ -15,9 +15,6 @@ html,
 body,
 #root {
   height: 100%;
-  /* 1.0.12：文档层不滚动——键盘弹起时 WebView 聚焦平移不得把顶栏顶进状态栏；
-     滚动只发生在各页内部容器（page-scroll/chat-scroll/sheet） */
-  overflow: hidden;
 }
 
 html {
@@ -58,11 +55,6 @@ button {
   font: inherit;
   color: inherit;
   cursor: pointer;
-  /* 1.0.12：清 UA 默认边框/底色——无边框类按钮（如插件入口 list-row）真机出现粗黑框的根因 */
-  border: none;
-  background: transparent;
-  -webkit-appearance: none;
-  appearance: none;
   /* 清 UA padding：防 picker 类按钮图片内缩露容器底色（各按钮类自带 padding） */
   padding: 0;
 }
@@ -79,9 +71,7 @@ img {
   display: flex;
   flex-direction: column;
   height: 100%;
-  /* 1.0.12：高度单一事实来源 --app-height（visualViewport 实测，键盘动画中同步），
-     不再 100dvh 与 adjustResize 双重收缩造成重影/顶栏消失 */
-  height: var(--app-height, 100dvh);
+  height: 100dvh;
   width: 100%;
   max-width: min(560px, 100vw);
   margin-inline: auto;
@@ -150,7 +140,7 @@ img {
   min-height: 0;
 }
 
-/* —— 顶栏（定版 Demo .topbar：52px 纯白平铺、无底边、无毛玻璃、标题 17/500）—— */
+/* —— 顶栏（定版 Demo .topbar：52px 毛玻璃、hairline 底边、标题 17/500）—— */
 .topbar {
   height: calc(var(--top-h) + var(--safe-top));
   padding: var(--safe-top) var(--page-x) 0;
@@ -159,8 +149,11 @@ img {
   gap: var(--sp-2);
   position: relative;
   z-index: 6;
-  background: var(--bg);
-  border-bottom: none;
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: blur(var(--glass-blur));
+  border-bottom: 1px solid var(--glass-hairline);
+  box-shadow: none;
   flex-shrink: 0;
 }
 
@@ -185,7 +178,7 @@ img {
   justify-content: center;
   border: none;
   background: transparent;
-  border-radius: var(--r-pill);
+  border-radius: var(--radius-btn);
   color: var(--ink);
   flex-shrink: 0;
 }
@@ -217,8 +210,11 @@ img {
   padding-bottom: var(--safe-bottom);
   display: flex;
   align-items: stretch;
-  background: var(--surface);
-  border-top: 1px solid var(--line);
+  background: var(--glass-bg);
+  -webkit-backdrop-filter: blur(var(--glass-blur));
+  backdrop-filter: blur(var(--glass-blur));
+  border-top: 1px solid var(--glass-hairline);
+  box-shadow: none;
   flex-shrink: 0;
   z-index: 8;
 }
@@ -302,7 +298,7 @@ img {
   margin-inline: auto;
   max-height: 82dvh;
   background: var(--surface);
-  border-radius: var(--radius-2xl) var(--radius-2xl) 0 0;
+  border-radius: var(--radius-sheet) var(--radius-sheet) 0 0;
   padding: var(--space-2) var(--space-5) calc(var(--space-5) + var(--safe-bottom));
   overflow-y: auto;
   overscroll-behavior: contain;
@@ -347,7 +343,7 @@ img {
 .btn {
   min-height: var(--touch-min);
   padding: var(--space-3) var(--space-4);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-btn);
   border: none;
   font-size: var(--font-md);
   font-weight: 600;
@@ -381,7 +377,7 @@ img {
   min-height: var(--touch-min);
   min-width: var(--touch-min);
   padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-btn);
   font-size: var(--font-sm);
 }
 
@@ -390,7 +386,7 @@ img {
 .btn-primary {
   min-height: var(--touch-min);
   padding: var(--space-3) var(--space-4);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-btn);
   border: none;
   background: var(--accent);
   color: var(--on-accent);
@@ -407,7 +403,7 @@ img {
   border: none;
   background: var(--surface-2);
   color: var(--text);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-btn);
   min-height: var(--touch-min);
   padding: var(--space-3) var(--space-4);
   font-size: var(--font-md);
@@ -422,7 +418,7 @@ img {
   min-height: var(--touch-min);
   min-width: var(--touch-min);
   padding: var(--space-2) var(--space-3);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-btn);
   font-size: var(--font-sm);
 }
 
@@ -430,7 +426,7 @@ img {
   border: none;
   background: var(--danger-soft);
   color: var(--danger);
-  border-radius: var(--radius-md);
+  border-radius: var(--radius-btn);
   min-height: var(--touch-min);
   padding: var(--space-3) var(--space-4);
   font-size: var(--font-md);
@@ -450,7 +446,7 @@ img {
   justify-content: center;
   border: none;
   background: transparent;
-  border-radius: var(--r-pill);
+  border-radius: var(--radius-btn);
   color: var(--ink);
   flex-shrink: 0;
 }
@@ -478,7 +474,7 @@ img {
   margin: var(--sp-2) var(--page-x) var(--sp-3);
   background: var(--surface-2);
   border: none;
-  border-radius: var(--r-pill);
+  border-radius: var(--radius-input);
   padding: 0 var(--sp-3);
   color: var(--ink-3);
 }
@@ -510,7 +506,7 @@ img {
   display: flex;
   gap: 2px;
   background: var(--surface-2);
-  border-radius: var(--radius-sm);
+  border-radius: var(--radius-card);
   padding: 2px;
 }
 
@@ -518,7 +514,7 @@ img {
   flex: 1;
   min-height: var(--touch-min);
   border: none;
-  border-radius: 10px;
+  border-radius: var(--radius-btn);
   background: transparent;
   color: var(--text-2);
   font-size: var(--font-sm);
@@ -533,11 +529,11 @@ img {
   box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
 }
 
-/* —— 胶囊 chips（06 Demo .chip）—— */
+/* —— chips 圆角8（1.0.16）—— */
 .chip {
   min-height: 36px;
   padding: 0 14px;
-  border-radius: var(--r-pill);
+  border-radius: var(--radius-chip);
   border: none;
   background: var(--surface-2);
   color: var(--ink-2);
@@ -554,8 +550,9 @@ img {
 .card {
   margin: 0 var(--page-x) var(--sp-3);
   background: var(--surface-2);
-  border-radius: var(--r-lg);
-  border: none;
+  border: 1px solid var(--glass-hairline);
+  overflow: hidden;
+  border-radius: var(--radius-card);
   padding: var(--sp-4);
 }
 
@@ -629,7 +626,7 @@ img {
 
 /* —— 头像（06 Demo .avatar：30% 方圆、placeholder 首字）—— */
 .avatar {
-  border-radius: 14px;
+  border-radius: var(--radius-avatar);
   object-fit: cover;
   flex-shrink: 0;
   background: var(--surface-2);
@@ -692,7 +689,3 @@ body .segmented__item { overflow-wrap: anywhere; }
 @media (prefers-reduced-motion: reduce) {
   .sheet, .sheet-mask { animation: none; }
 }
-
-/* 1.0.12：触摸 focus 不留描边（粗黑框同类根治）；键盘导航保留克制焦点环 */
-:focus:not(:focus-visible) { outline: none; }
-button:focus:not(:focus-visible) { outline: none; box-shadow: none; }
