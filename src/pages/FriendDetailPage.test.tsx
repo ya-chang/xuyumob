@@ -127,7 +127,11 @@ describe("P06 定版：备注优先 / 状态点 / 作息总开关 / 记忆 / 导
     expect((await screen.findByTestId("p06-memory-cap")).textContent).toContain("600 Token（只算记忆三层");
     // 分层明细 + 注入量 + 权重（批次C）
     expect((await screen.findByTestId("p06-memory-inject")).textContent).toContain("548 / 600 Token");
+    // 三层明细收高级折叠，展开后可见且无本地估算数字
+    expect(screen.queryByTestId("p06-memory-layer-0")).toBeNull();
+    await userEvent.click(screen.getByTestId("p06-fold-memory-layers"));
     expect(screen.getByTestId("p06-memory-layer-0").textContent).toContain("喜欢旧书店");
+    expect(screen.getByTestId("p06-memory-layer-0").textContent).not.toContain("估算");
     expect(screen.getByTestId("p06-memory-layer-1").textContent).toContain("权重中");
     expect(screen.getByTestId("p06-memory-regen-summary")).toBeTruthy();
   });
@@ -140,26 +144,30 @@ describe("P06 定版：备注优先 / 状态点 / 作息总开关 / 记忆 / 导
     await userEvent.click(screen.getByTestId("p06-group-save"));
     await waitFor(() => expect(mocks.friendSetGroup).toHaveBeenCalledWith("f1", "家人"));
 
-    // 导出数据入口在 ⋯ 菜单（定版主行组无导出行）
+    // 导出唯一入口在 ⋯ 菜单（主行组无导出行）
     await userEvent.click(screen.getByTestId("p06-more"));
-    await userEvent.click(await screen.findByTestId("p06-menu-export-data"));
+    await userEvent.click(await screen.findByTestId("p06-menu-export"));
     expect((await screen.findByTestId("p06-export-scope-note")).textContent).toContain("绝不包含 API Key");
     expect(screen.getByTestId("p06-export-scope-chat")).toBeTruthy();
   });
 });
 
 describe("P06 导出数据与导出角色卡区别（定版）", () => {
-  it("菜单两入口分开；角色卡说明不含聊天/记忆/密钥，可改走导出数据", async () => {
+  it("菜单只有一个导出入口；抽屉内切角色卡格式说明不含聊天/记忆/密钥", async () => {
     render(<FriendDetailPage parentTab="contacts" friendId="f1" />);
     await screen.findByTestId("p06-profile");
     await userEvent.click(screen.getByTestId("p06-more"));
-    expect(await screen.findByTestId("p06-menu-export-data")).toBeTruthy();
-    await userEvent.click(screen.getByTestId("p06-menu-export-card"));
+    expect(await screen.findByTestId("p06-menu-export")).toBeTruthy();
+    expect(screen.queryByTestId("p06-menu-export-data")).toBeNull();
+    expect(screen.queryByTestId("p06-menu-export-card")).toBeNull();
+    await userEvent.click(screen.getByTestId("p06-menu-export"));
+    expect(await screen.findByTestId("p06-export-data-sheet")).toBeTruthy();
+    // 世界书独立勾选已删（随人设导出）
+    expect(screen.queryByTestId("p06-export-scope-lorebook")).toBeNull();
+    await userEvent.click(screen.getByTestId("p06-pack-format-card"));
     const note = await screen.findByTestId("p06-export-card-note");
     expect(note.textContent).toContain("不包含聊天记录、记忆、API 密钥");
-    expect(note.textContent).toContain("导出数据");
-    await userEvent.click(screen.getByTestId("p06-export-card-to-data"));
-    expect(await screen.findByTestId("p06-export-data-sheet")).toBeTruthy();
+    expect(screen.queryByTestId("p06-export-scope-chat")).toBeNull();
   });
 
   it("删除朋友前可先导出他的数据", async () => {

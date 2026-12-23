@@ -107,16 +107,18 @@ describe("P07 未保存守卫（F7A 三选一弹窗）", () => {
   });
 });
 
-describe("P07 人设双模式与粗估标注（F3C/F4A）", () => {
-  it("结构化↔自由文本切换数据不丢；Token 估算标注粗略估算", async () => {
+describe("P07 人设双模式（F3C/F4A）", () => {
+  it("结构化↔自由文本切换数据不丢；只报字数不做本地 Token 估算", async () => {
     boot("/friend-edit/new");
     render(<FriendEditPage parentTab="contacts" friendId="new" />);
     await screen.findByTestId("p07-tab-persona");
     await userEvent.click(screen.getByTestId("p07-tab-persona"));
     await userEvent.type(screen.getByTestId("p07-field-personality"), "温柔细腻");
     const note = screen.getByTestId("p07-token-note");
-    expect(note.textContent).toContain("粗略估算");
+    expect(note.textContent).toContain("字");
+    expect(note.textContent).not.toContain("粗略估算");
 
+    await userEvent.click(screen.getByTestId("p07-persona-mode-toggle")); // 自由文本收折叠
     await userEvent.click(screen.getByTestId("p07-persona-text"));
     await userEvent.click(screen.getByTestId("p07-persona-structured"));
     expect((screen.getByTestId("p07-field-personality") as HTMLTextAreaElement).value).toBe("温柔细腻");
@@ -181,7 +183,7 @@ describe("P08 新建/导入页（G1A/G3A/G4A）", () => {
     await userEvent.upload(input, file);
     const preview = await screen.findByTestId("p08-preview");
     expect(preview.textContent).toContain("林小满");
-    expect(screen.getByTestId("p08-preview-tokens").textContent).toContain("粗略估算");
+    expect(screen.getByTestId("p08-preview-tokens").textContent).toContain("不做本地估算");
     expect(screen.getByTestId("p08-preview-worldbook").textContent).toContain("1 条");
 
     await userEvent.click(screen.getByTestId("p08-preview-confirm"));
@@ -208,20 +210,31 @@ describe("未保存守卫的路由原语", () => {
 });
 
 
-describe("P07 标签/关键词输入（M5 修复轮 P1-32：逗号不被吞）", () => {
-  beforeEach(() => {
-    vi.clearAllMocks();
-  });
-
-  it("标签输入逗号保留到失焦解析", async () => {
+describe("P07 简洁：资料字段删编辑、数据透传（1.0.16）", () => {
+  it("性别/年龄/生日/地区/标签无编辑入口，保存时原值透传不丢", async () => {
+    boot("/friend-edit/new");
+    const { emptyFriendDraft } = await import("./FriendEditPage");
+    const d = emptyFriendDraft();
+    d.name = "小雨";
+    d.gender = "女"; d.age = 24; d.birthday = "2002-01-01"; d.region = "苏州"; d.tags = ["猫系", "冷淡"];
+    d.persona.sampling = { temperature: 0.8, topP: 0.7, presencePenalty: 0.1, frequencyPenalty: 0.1, maxReplyTokens: null };
+    setPendingDraft(d);
     render(<FriendEditPage parentTab="contacts" friendId="new" />);
-    const input = (await screen.findByTestId("p07-tags")) as HTMLInputElement;
-    fireEvent.change(input, { target: { value: "猫系, 冷淡," } });
-    expect(input.value).toBe("猫系, 冷淡,");
-    fireEvent.blur(input);
-    await waitFor(() => {
-      expect((screen.getByTestId("p07-tags") as HTMLInputElement).value).toBe("猫系,冷淡");
-    });
+    await screen.findByTestId("p07-name");
+    for (const id of ["p07-gender", "p07-age", "p07-birthday", "p07-region", "p07-tags"]) {
+      expect(screen.queryByTestId(id)).toBeNull();
+    }
+    await userEvent.click(screen.getByTestId("p07-save"));
+    await waitFor(() => expect(mocks.friendSaveFull).toHaveBeenCalled());
+    const saved = mocks.friendSaveFull.mock.calls[0][0];
+    expect(saved.gender).toBe("女");
+    expect(saved.age).toBe(24);
+    expect(saved.birthday).toBe("2002-01-01");
+    expect(saved.region).toBe("苏州");
+    expect(saved.tags).toEqual(["猫系", "冷淡"]);
+    // TopP/双惩罚删 UI 后存量值透传，不静默置空
+    expect(saved.persona.sampling.topP).toBe(0.7);
+    expect(saved.persona.sampling.presencePenalty).toBe(0.1);
   });
 });
 
@@ -253,8 +266,15 @@ describe("P07 定版：网名/备注、作息总开关、采样拉条", () => {
     expect((screen.getByTestId("p07-sampling-temperature") as HTMLInputElement).value).toBe("1.5");
     await userEvent.click(screen.getByTestId("p07-sampling-reset-temperature"));
     expect((screen.getByTestId("p07-sampling-temperature") as HTMLInputElement).value).toBe("0.8");
+    expect(screen.queryByTestId("p07-sampling-topP")).toBeNull();
+    expect(screen.queryByTestId("p07-sampling-presencePenalty")).toBeNull();
+    expect(screen.queryByTestId("p07-sampling-frequencyPenalty")).toBeNull();
     await userEvent.click(screen.getByTestId("p07-params-reset-all"));
     expect((screen.getByTestId("p07-max-reply") as HTMLInputElement).value).toBe("1024");
+    // 提示词包收高级区默认折叠
+    expect(screen.queryByTestId("p07-pack-order")).toBeNull();
+    await userEvent.click(screen.getByTestId("p07-fold-packs"));
+    expect(await screen.findByTestId("p07-pack-order")).toBeTruthy();
   });
 });
 

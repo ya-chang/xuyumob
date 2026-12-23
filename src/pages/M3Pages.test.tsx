@@ -104,8 +104,13 @@ beforeEach(() => {
 });
 
 describe("P10 主题外观（M3 验收2）", () => {
-  it("强调色即时写变量并持久化；恢复默认一键还原", () => {
+  it("强调色在高级区即时写变量并持久化；恢复默认一键还原；无圆角/色块/更多美化", () => {
     render(<AppearancePage parentTab="me" />);
+    expect(screen.queryByTestId("p10-tabs")).toBeNull();
+    expect(screen.queryByTestId("p10-smooth")).toBeNull();
+    expect(screen.queryByTestId("p10-chatbg-swatches")).toBeNull();
+    expect(document.querySelectorAll(".accent-swatch").length).toBe(0);
+    fireEvent.click(screen.getByTestId("p10-fold-advanced"));
     // 选一个非默认强调色
     const swatches = document.querySelectorAll(".accent-swatch");
     expect(swatches.length).toBeGreaterThan(1);
@@ -121,7 +126,7 @@ describe("P10 主题外观（M3 验收2）", () => {
     expect(after.fontScale).toBe(DEFAULT_THEME.fontScale);
   });
 
-  it("深色三档写 data-theme，圆滑/字号写对应变量（不写死圆角）", () => {
+  it("深色三档写 data-theme，字号保留", () => {
     render(<AppearancePage parentTab="me" />);
     const darkBtn = screen.getByTestId("p10-dark-dark");
     fireEvent.click(darkBtn);
@@ -158,6 +163,10 @@ describe("P11 插件中心（M3 验收3）", () => {
       }),
     );
     render(<PluginCenterPage parentTab="me" />);
+    // 1.0.16：市场不自动联网，先显缓存，手动刷新失败才报错
+    await waitFor(() => expect(screen.getByTestId("p11-item-demo-theme")).toBeTruthy());
+    expect(pluginApi.registryFetch).not.toHaveBeenCalled();
+    fireEvent.click(screen.getByText("刷新市场（手动，零 Token）"));
     await waitFor(() => {
       expect(screen.getByTestId("p11-market-error")).toBeTruthy();
       expect(screen.getByTestId("p11-item-demo-theme")).toBeTruthy();
@@ -188,22 +197,24 @@ describe("P14 设置（M3 验收4）", () => {
   it("清空全部数据需二次确认勾选后才可执行", async () => {
     render(<SettingsPage parentTab="me" />);
     fireEvent.click(screen.getByTestId("p14-fold-danger").querySelector("button")!);
-    expect(screen.getByTestId("p14-clear-cache")).toBeTruthy();
+    expect(screen.queryByTestId("p14-clear-cache")).toBeNull();
     fireEvent.click(screen.getByTestId("p14-wipe"));
     const confirm = screen.getByTestId("p14-wipe-confirm") as HTMLButtonElement;
     expect(confirm.disabled).toBe(true);
     fireEvent.click(screen.getByRole("checkbox", { name: /不可恢复/ }));
     expect(confirm.disabled).toBe(false);
-    fireEvent.click(confirm);
-    await waitFor(() => expect(api.dataWipeAll).toHaveBeenCalled());
+    fireEvent.click(confirm); // 普通点击不触发（长按门控）
+    expect(api.dataWipeAll).not.toHaveBeenCalled();
+    fireEvent.pointerDown(confirm);
+    await waitFor(() => expect(api.dataWipeAll).toHaveBeenCalled(), { timeout: 3000 });
   });
 
   it("固定开关与 P05 同源写 settings 表", () => {
     render(<SettingsPage parentTab="me" />);
     fireEvent.click(screen.getByTestId("p14-fold-chat").querySelector("button")!);
     expect(screen.getByTestId("p14-summary-mode")).toBeTruthy();
-    fireEvent.click(screen.getByTestId("p14-fold-language").querySelector("button")!);
-    expect(screen.getByTestId("p14-language")).toBeTruthy();
+    expect(screen.queryByTestId("p14-fold-language")).toBeNull();
+    expect(screen.queryByTestId("p14-language")).toBeNull();
     // M9：气泡 Token 显示已接真（聊天页 init.showTokenUsage 消费）
     const usage = screen.getByTestId("p14-show-usage").querySelector("input") as HTMLInputElement;
     expect(usage.disabled).toBe(false);

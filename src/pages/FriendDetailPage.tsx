@@ -1,4 +1,6 @@
+import { HoldConfirmButton } from "../components/HoldConfirm";
 import { Sheet } from "../components/Sheet";
+import { SegmentedThumb } from "../components/SegmentedThumb";
 import { useToast } from "../hooks/useToast";
 // P06 朋友详情完整版（M2-B：封面头 / 关系数据 / 专属模型 / ···菜单）。
 import { useCallback, useEffect, useMemo, useState } from "react";
@@ -17,7 +19,6 @@ import {
 } from "../lib/api";
 import {
   m9Api,
-  roughTokens,
   type FriendPackEstimateView,
   type FriendPackSectionsInput,
   type MemoryEntryView,
@@ -88,15 +89,15 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
   const [groupDraft, setGroupDraft] = useState("");
   const [groupOptions, setGroupOptions] = useState<string[]>([]);
   const [memoryOpen, setMemoryOpen] = useState(false);
+  const [memoryLayersOpen, setMemoryLayersOpen] = useState(false); // 记忆三层明细默认折叠（高级）
   const [exportOpen, setExportOpen] = useState(false);
-  const [exportScope, setExportScope] = useState({ profile: true, lorebook: true, chat: true, moments: true, stats: true });
+  const [exportScope, setExportScope] = useState({ profile: true, chat: true, moments: true, stats: true });
   const [exporting, setExporting] = useState(false);
   // M9⑩：单朋友包格式（.xuyu 可加密 / JSON 明文）与可选密码、预计大小
-  const [packFormat, setPackFormat] = useState<"xuyu" | "json">("xuyu");
+  const [packFormat, setPackFormat] = useState<"xuyu" | "json" | "card">("xuyu"); // 导出唯一抽屉三格式，角色卡为高级格式
   const [packPw, setPackPw] = useState("");
   const [packPw2, setPackPw2] = useState("");
   const [packEstimate, setPackEstimate] = useState<FriendPackEstimateView | null>(null);
-  const [cardOpen, setCardOpen] = useState(false);
   const [exportingCard, setExportingCard] = useState(false);
   const [groupSaving, setGroupSaving] = useState(false);
   const [bindingSaving, setBindingSaving] = useState(false);
@@ -120,7 +121,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
   useEffect(() => {
     if (!exportOpen || !friendId) return;
     const sections: FriendPackSectionsInput = {
-      persona: exportScope.profile || exportScope.lorebook,
+      persona: exportScope.profile, // 世界书随人设一并导出（原独立勾选无独立效果，已删）
       chat: exportScope.chat,
       memories: exportScope.stats,
       moments: exportScope.moments,
@@ -389,12 +390,12 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
     setExporting(true);
     try {
       const sections: FriendPackSectionsInput = {
-        persona: exportScope.profile || exportScope.lorebook,
+        persona: exportScope.profile, // 世界书随人设一并导出（原独立勾选无独立效果，已删）
         chat: exportScope.chat,
         memories: exportScope.stats,
         moments: exportScope.moments,
       };
-      const res = await m9Api.friendPackExport(friendId, sections, packPw || null, packFormat);
+      const res = await m9Api.friendPackExport(friendId, sections, packPw || null, packFormat === "card" ? "json" : packFormat);
       const bin = Uint8Array.from(atob(res.b64), (c) => c.charCodeAt(0));
       const mime = packFormat === "xuyu" ? "application/octet-stream" : "application/json";
       const file = new File([bin], res.fileName, { type: mime });
@@ -453,7 +454,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
       } else {
         setToast("当前环境不支持分享/下载/复制");
       }
-      setCardOpen(false);
+      setExportOpen(false);
     } catch (e) {
       setToast(`导出角色卡失败：${String(e)}`);
     } finally {
@@ -470,8 +471,8 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
   const patSuffix = view?.full.schedule?.patSuffix ?? "";
 
   return (
-    <section className="secondary-page" data-testid="secondary-P06" data-page-id="P06">
-      <div className="page-scroll" data-testid="secondary-scroll-P06">
+    <section className="secondary-page page-push" data-testid="secondary-P06" data-page-id="P06">
+      <div className="page-scroll grouped-bg" data-testid="secondary-scroll-P06">
         {/* 透明顶栏叠封面（定版 P06）：无标题、白图标、随滚常驻于封面之上 */}
         <header className="detail-topbar" data-testid="secondary-header-P06">
           <button
@@ -597,7 +598,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
             <div className="detail-actions detail-actions--switches">
               <button
                 type="button"
-                className="switch-row switch-row--link"
+                className="switch-row switch-row--link pressable"
                 data-testid={binding ? "p06-bound" : "p06-unbound"}
                 onClick={() => void openBinding()}
               >
@@ -614,7 +615,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
               </button>
               <button
                 type="button"
-                className="switch-row switch-row--link"
+                className="switch-row switch-row--link pressable"
                 data-testid="p06-pat-row"
                 onClick={() => {
                   setPatDraft(patSuffix);
@@ -629,7 +630,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                 <span className="row-value">{patSuffix || "无后缀"}</span>
                 <Icon name="chevron-right" size={18} className="entry-row__chevron" />
               </button>
-              <button type="button" className="switch-row switch-row--link" data-testid="p06-group-row" onClick={openGroup}>
+              <button type="button" className="switch-row switch-row--link pressable" data-testid="p06-group-row" onClick={openGroup}>
                 <span>
                   分组
                   <small>点按切换或新建分组，通讯录立即同步</small>
@@ -639,7 +640,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
               </button>
               <button
                 type="button"
-                className="switch-row switch-row--link"
+                className="switch-row switch-row--link pressable"
                 data-testid="p06-moments"
                 onClick={() => navigate(`/moment-list/${friendId}`)}
               >
@@ -648,7 +649,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
               </button>
               <button
                 type="button"
-                className="switch-row switch-row--link"
+                className="switch-row switch-row--link pressable"
                 data-testid="p06-memory-row"
                 onClick={openMemory}
               >
@@ -662,7 +663,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                 </span>
                 <Icon name="chevron-right" size={18} className="entry-row__chevron" />
               </button>
-              <label className="switch-row" data-testid="p06-schedule-row">
+              <label className="switch-row toggle" data-testid="p06-schedule-row">
                 <span>
                   作息
                   <small>
@@ -686,7 +687,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
               {scheduleOn ? (
                 <button
                   type="button"
-                  className="switch-row switch-row--link"
+                  className="switch-row switch-row--link pressable"
                   data-testid="p06-rest-reply-row"
                   onClick={() => navigate(`/friend-edit/${friendId}`)}
                 >
@@ -701,7 +702,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                   <Icon name="chevron-right" size={18} className="entry-row__chevron" />
                 </button>
               ) : null}
-              <label className="switch-row" data-testid="p06-pin-row">
+              <label className="switch-row toggle" data-testid="p06-pin-row">
                 <span>置顶会话</span>
                 <input
                   type="checkbox"
@@ -717,7 +718,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                   }}
                 />
               </label>
-              <label className="switch-row" data-testid="p06-mute-row">
+              <label className="switch-row toggle" data-testid="p06-mute-row">
                 <span>消息免打扰</span>
                 <input
                   type="checkbox"
@@ -735,7 +736,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
               </label>
               <button
                 type="button"
-                className="switch-row switch-row--link"
+                className="switch-row switch-row--link pressable"
                 data-testid="p06-clear-row"
                 onClick={() => setConfirmAction("clear")}
               >
@@ -828,27 +829,15 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
             </button>
             <button
               type="button"
-              className="ghost-button"
-              data-testid="p06-menu-export-data"
+              className="ghost-button pressable"
+              data-testid="p06-menu-export"
               onClick={() => {
                 setMenuOpen(false);
                 setExportOpen(true);
               }}
             >
-              导出数据
-              <small className="menu-item__hint">只导出这位朋友：人设 / 聊天 / 记忆 / 动态可选</small>
-            </button>
-            <button
-              type="button"
-              className="ghost-button"
-              data-testid="p06-menu-export-card"
-              onClick={() => {
-                setMenuOpen(false);
-                setCardOpen(true);
-              }}
-            >
-              导出角色卡
-              <small className="menu-item__hint">高级 · V2 格式，只含人设，适合分享</small>
+              导出
+              <small className="menu-item__hint">唯一导出处：数据包 / JSON / 角色卡 V2（高级）</small>
             </button>
             <button
               type="button"
@@ -915,12 +904,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
               <button type="button" className="ghost-button" disabled={confirmBusy} onClick={() => setConfirmAction(null)}>
                 取消
               </button>
-              <button
-                type="button"
-                className="danger-button"
-                data-testid="p06-confirm-yes"
-                disabled={confirmBusy}
-                onClick={async () => {
+              <HoldConfirmButton className="danger-button hold-confirm" disabled={confirmBusy} testId="p06-confirm-yes" onConfirm={async () => {
                   if (confirmBusy) return;
                   const action = confirmAction;
                   setConfirmBusy(true);
@@ -939,10 +923,9 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                   } finally {
                     setConfirmBusy(false);
                   }
-                }}
-              >
+                }}>
                 {confirmBusy ? "处理中…" : confirmAction === "clear" ? "确认清空" : "确认删除"}
-              </button>
+              </HoldConfirmButton>
             </div>
         </Sheet>
       ) : null}
@@ -1085,6 +1068,18 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
           ) : (
             <p className="hint-line" data-testid="p06-memory-count">已有 {stats?.memoryCount ?? 0} 条记忆，聊天时按三层衰减自动注入。</p>
           )}
+          <div className="accordion" data-testid="p06-accordion-memory-layers">
+            <button
+              type="button"
+              className="fold-header pressable"
+              aria-expanded={memoryLayersOpen}
+              data-testid="p06-fold-memory-layers"
+              onClick={() => setMemoryLayersOpen((v) => !v)}
+            >
+              记忆三层明细与手动管理（高级）<Icon name="chevron-right" size={16} className="fold-header__chevron" />
+            </button>
+            {memoryLayersOpen ? (
+              <>
           {memLoadError ? (
             <p className="form-error" role="alert">记忆明细读取失败，下方为空不代表没有记忆，关掉重开再试。</p>
           ) : memEntries === null ? (
@@ -1098,12 +1093,10 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
             ([0, 1, 2] as const).map((layer) => {
               const rows = memEntries.filter((e) => e.layer === layer);
               const layerName = ["核心锚点", "活跃上下文", "临时状态"][layer];
-              const est = rows.reduce((sum, e) => sum + roughTokens(e.content), 0);
               return (
                 <div className="memory-layer" key={layer} data-testid={`p06-memory-layer-${layer}`}>
                   <div className="memory-layer__head">
                     <span>{layerName} · {rows.length} 条</span>
-                    <span className="memory-layer__est">条目估算约 {est} Token</span>
                   </div>
                   {rows.length === 0 ? (
                     <p className="hint-line">这一层暂无条目。</p>
@@ -1204,12 +1197,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
               <button type="button" className="ghost-button" onClick={() => setMemClearConfirm(false)}>
                 取消
               </button>
-              <button
-                type="button"
-                className="danger-button"
-                data-testid="p06-memory-clear-anchors-confirm"
-                disabled={memBusy}
-                onClick={async () => {
+              <HoldConfirmButton className="danger-button hold-confirm" disabled={memBusy} testId="p06-memory-clear-anchors-confirm" onConfirm={async () => {
                   setMemBusy(true);
                   try {
                     const r = await m9Api.memoryClearLayers(friendId);
@@ -1221,10 +1209,9 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                   } finally {
                     setMemBusy(false);
                   }
-                }}
-              >
+                }}>
                 确认清空记忆
-              </button>
+              </HoldConfirmButton>
             </div>
           ) : (
             <button
@@ -1238,8 +1225,11 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
               <small className="menu-item__hint">核心锚点、活跃上下文、临时状态与摘要一并清空，人设不受影响</small>
             </button>
           )}
+              </>
+            ) : null}
+          </div>
           <div className="form-actions">
-            <button type="button" className="ghost-button" onClick={() => setMemoryOpen(false)}>
+            <button type="button" className="ghost-button pressable" onClick={() => setMemoryOpen(false)}>
               关闭
             </button>
           </div>
@@ -1247,31 +1237,26 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
       ) : null}
 
       {exportOpen ? (
-        <Sheet onClose={() => setExportOpen(false)} testId="p06-export-data-sheet" tall closeOnMask={false} closeDisabled={exporting} title={<>导出数据</>}>
+        <Sheet onClose={() => setExportOpen(false)} testId="p06-export-data-sheet" tall closeOnMask={false} closeDisabled={exporting || exportingCard} title={<>导出</>}>
           <p className="hint-line" data-testid="p06-export-scope-note">
-            只导出这位朋友的数据，生成单朋友数据包在本机分享/保存（.xuyu 可选密码加密 / JSON 明文）。
-            绝不包含 API Key，也不包含其他朋友的数据。这与「导出角色卡」不同：
-            角色卡只带人设与世界书，这里可连聊天、记忆、动态一起带走；
-            换机后在「备份 · 导入」里用「恢复单朋友数据包」找回。
+            唯一导出处。数据包 / JSON 只导出这位朋友，可连聊天、记忆、动态一起带走，绝不包含 API Key，也不包含其他朋友的数据；
+            角色卡 V2（高级）只带人设、开场白与世界书，适合分享。换机后在「备份 · 导入」里用「恢复单朋友数据包」找回。
           </p>
-          {(
-            [
-              ["profile", "人设与设置"],
-              ["lorebook", "世界书"],
-              ["chat", "聊天记录"],
-              ["stats", "记忆"],
-              ["moments", "他的动态"],
-            ] as const
-          ).map(([key, label]) => (
-            <label className="switch-row" key={key} data-testid={`p06-export-scope-${key}`}>
+          {packFormat !== "card"
+            ? ([
+                ["profile", "人设与设置（含世界书）"],
+                ["chat", "聊天记录"],
+                ["stats", "记忆"],
+                ["moments", "他的动态"],
+              ] as const
+              ).map(([key, label]) => (
+            <label className="switch-row toggle" key={key} data-testid={`p06-export-scope-${key}`}>
               <span>
                 {label}
                 <small>
                   {key === "profile"
-                    ? "性格、背景、说话方式、作息、网名、备注与分组"
-                    : key === "lorebook"
-                      ? "触发式注入的设定条目"
-                      : key === "chat"
+                    ? "性格、背景、说话方式、世界书、作息、网名、备注与分组"
+                    : key === "chat"
                         ? "与他的全部对话"
                         : key === "stats"
                           ? "核心锚点与活跃上下文"
@@ -1283,11 +1268,13 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                 checked={exportScope[key]}
                 onChange={(e) => setExportScope((sc) => ({ ...sc, [key]: e.target.checked }))}
               />
-            </label>
-          ))}
-          {/* M9⑩：格式（.xuyu / JSON）+ 可选密码 + 预计大小（后端估算） */}
+                </label>
+              ))
+            : null}
+          {/* 格式（数据包 / JSON / 角色卡 V2）+ 可选密码 + 预计大小（后端估算） */}
           <div className="segmented" data-testid="p06-pack-format">
-            {(["xuyu", "json"] as const).map((f) => (
+<SegmentedThumb />
+            {(["xuyu", "json", "card"] as const).map((f) => (
               <button
                 key={f}
                 type="button"
@@ -1295,14 +1282,16 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                 data-testid={`p06-pack-format-${f}`}
                 onClick={() => setPackFormat(f)}
               >
-                {f === "xuyu" ? "絮语数据包" : "通用 JSON"}
+                {f === "xuyu" ? "絮语数据包" : f === "json" ? "通用 JSON" : "角色卡 V2（高级）"}
               </button>
             ))}
           </div>
-          <p className="hint-line">
+          <p className="hint-line" data-testid={packFormat === "card" ? "p06-export-card-note" : undefined}>
             {packFormat === "xuyu"
               ? "数据包（.xuyu）可再导入絮语恢复这位朋友，可选密码加密。"
-              : "JSON 是通用文本，方便自己查看或迁移到别处。"}
+              : packFormat === "json"
+                ? "JSON 是通用文本，方便自己查看或迁移到别处。"
+                : "格式：角色卡 V2（高级）。包含人设、开场白、世界书；不包含聊天记录、记忆、API 密钥。想连聊天和记忆一起带走，选数据包。"}
           </p>
           {packFormat === "xuyu" ? (
             <>
@@ -1320,7 +1309,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
               ) : null}
             </>
           ) : null}
-          {packEstimate ? (
+          {packFormat !== "card" && packEstimate ? (
             <p className="hint-line" data-testid="p06-pack-estimate">
               预计大小：{Math.max(1, Math.round(packEstimate.sizeBytes / 1024))} KB
               {Object.entries(packEstimate.counts)
@@ -1335,47 +1324,12 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
             </button>
             <button
               type="button"
-              className="primary-button"
+              className={`primary-button${exporting || exportingCard ? " btn-loading" : ""}`}
               data-testid="p06-export-data-confirm"
-              disabled={exporting || !Object.values(exportScope).some(Boolean)}
-              onClick={() => void doExportData()}
+              disabled={exporting || exportingCard || (packFormat !== "card" && !Object.values(exportScope).some(Boolean))}
+              onClick={() => void (packFormat === "card" ? doExportCard() : doExportData())}
             >
-              {exporting ? "导出中…" : "导出文件"}
-            </button>
-          </div>
-        </Sheet>
-      ) : null}
-
-      {cardOpen ? (
-        <Sheet onClose={() => setCardOpen(false)} testId="p06-export-card-sheet" closeOnMask={false} closeDisabled={exportingCard} title={<>导出角色卡</>}>
-          <p className="hint-line" data-testid="p06-export-card-note">
-            格式：角色卡 V2（高级）。包含人设、开场白、世界书；
-            不包含聊天记录、记忆、API 密钥。角色卡适合把人设分享给别人；
-            想连聊天记录和记忆一起带走（换机、留底），用「导出数据」。
-          </p>
-          <div className="leave-actions">
-            <button
-              type="button"
-              className="primary-button"
-              data-testid="p06-export-card-confirm"
-              disabled={exportingCard}
-              onClick={() => void doExportCard()}
-            >
-              {exportingCard ? "导出中…" : "导出角色卡文件"}
-            </button>
-            <button
-              type="button"
-              className="ghost-button"
-              data-testid="p06-export-card-to-data"
-              onClick={() => {
-                setCardOpen(false);
-                setExportOpen(true);
-              }}
-            >
-              改为导出数据（可选范围）
-            </button>
-            <button type="button" className="ghost-button" disabled={exportingCard} onClick={() => setCardOpen(false)}>
-              取消
+              {exporting || exportingCard ? "导出中…" : packFormat === "card" ? "导出角色卡文件" : "导出文件"}
             </button>
           </div>
         </Sheet>
@@ -1442,15 +1396,15 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                   <SelectSheet
                     title="选择服务商"
                     ariaLabel="服务商"
-                    triggerClassName="field__input"
-                    value={pick.providerId}
+                    triggerClassName="field__input pressable"
                     testId="p06-binding-provider"
+                    value={pick.providerId}
                     options={providers.map((p) => ({ value: p.id, label: p.name }))}
                     onChange={(providerId) => {
                       const p = providers.find((x) => x.id === providerId);
                       // 审计⑪：切换服务商清旧模型与旧窗口，避免残留串到新服务商。
-                      setPick((s) => ({
-                        ...s,
+                      setPick((st) => ({
+                        ...st,
                         providerId,
                         model: p?.model ?? "",
                         contextWindow: "",
