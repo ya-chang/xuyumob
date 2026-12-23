@@ -1,4 +1,6 @@
+import { HoldConfirmButton } from "../components/HoldConfirm";
 import { Sheet } from "../components/Sheet";
+import { SegmentedThumb } from "../components/SegmentedThumb";
 import { useToast } from "../hooks/useToast";
 // P13 数据备份（M4，O1B O2A O3A O4B O5A O6A O7B）：
 // 数据概览卡 / 分项勾选导出（默认全勾）/ 导入先预览 → 冲突合并·覆盖 / 校验失败不动数据 /
@@ -60,8 +62,6 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
   const [conflict, setConflict] = useState(false);
   const [report, setReport] = useState<BackupImportReport | null>(null);
   const [autoEnabled, setAutoEnabled] = useState(false);
-  const [autoCopies, setAutoCopies] = useState("5");
-  const [autoInterval, setAutoInterval] = useState("1");
   const [autoOnExit, setAutoOnExit] = useState(false);
   const [snapBusy, setSnapBusy] = useState(false);
   const [snapshots, setSnapshots] = useState<SnapshotItem[]>([]);
@@ -87,33 +87,23 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
     void (async () => {
       const g = async (k: string, d: string) => (await api.settingGet(k).catch(() => null)) ?? d;
       setAutoEnabled((await g("backup.auto_enabled", "0")) === "1");
-      // 定版默认：本机留最近 5 份、每天一次。未设置过时落库，App 启动 consumer 同口径读到
-      const copiesRaw = await api.settingGet("backup.auto_copies").catch(() => null);
-      const intervalRaw = await api.settingGet("backup.auto_interval_days").catch(() => null);
-      if (copiesRaw == null) void api.settingSet("backup.auto_copies", "5").catch(() => undefined);
-      if (intervalRaw == null) void api.settingSet("backup.auto_interval_days", "1").catch(() => undefined);
-      setAutoCopies(copiesRaw ?? "5");
-      setAutoInterval(intervalRaw ?? "1");
+      // 1.0.16：份数/频率固定 3 份/7 天，不再落库设置。
       setAutoOnExit((await g("backup.auto_on_exit", "0")) === "1");
     })();
   }, []);
 
   const setAuto = (key: string, value: string) => {
-    const prev = { autoEnabled, autoCopies, autoInterval };
+    const prev = { autoEnabled };
     void api.settingSet(key, value).catch(() => {
       setAutoEnabled(prev.autoEnabled);
-      setAutoCopies(prev.autoCopies);
-      setAutoInterval(prev.autoInterval);
       setToast("自动备份设置保存失败，已还原");
     });
     if (key === "backup.auto_enabled") setAutoEnabled(value === "1");
-    if (key === "backup.auto_copies") setAutoCopies(value);
-    if (key === "backup.auto_interval_days") setAutoInterval(value);
     const willEnable = key === "backup.auto_enabled" ? value === "1" : autoEnabled;
     if (willEnable) {
       // 设置即触发一次时机判定（本地，不上传）
       void backupApi
-        .autoRun(Number(key === "backup.auto_copies" ? value : autoCopies) || 3, Number(key === "backup.auto_interval_days" ? value : autoInterval) || 7)
+        .autoRun(3, 7)
         .then((p) => {
           if (p) {
             setToast("已自动备份一份（本地保留）");
@@ -288,7 +278,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
   return (
     <section className="secondary-page" data-testid="secondary-P13" data-page-id="P13">
       <PageHeader title="数据备份" onBack={() => goBack(parentTab ?? "me")} testId="secondary-header-P13" />
-      <div className="page-scroll" data-testid="secondary-scroll-P13">
+      <div className="page-scroll grouped-bg" data-testid="secondary-scroll-P13">
         {/* 数据概览卡 */}
         <div className="notice-card" data-testid="p13-overview">
           <Icon name="database" size={16} />
@@ -307,6 +297,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
 
         {/* UI 重做轮 M6U-B：一屏分段（导出/导入/自动/互通），快照与回滚归导入段 */}
         <div className="segmented" data-testid="p13-tabs">
+<SegmentedThumb />
           {(
             [
               ["export", "导出"],
@@ -493,42 +484,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
                   }} />
               </label>
             </div>
-            <div className="form-field">
-              <span className="form-label">保留份数</span>
-              <div className="segmented" data-testid="p13-auto-copies">
-                {["1", "3", "5"].map((v) => (
-                  <button
-                    key={v}
-                    type="button"
-                    className={`segmented__item ${autoCopies === v ? "is-active" : ""}`}
-                    aria-pressed={autoCopies === v}
-                    onClick={() => setAuto("backup.auto_copies", v)}
-                  >
-                    {v} 份
-                  </button>
-                ))}
-              </div>
-            </div>
-            <div className="form-field">
-              <span className="form-label">备份频率</span>
-              <div className="segmented" data-testid="p13-auto-interval">
-                {[
-                  ["1", "每天"],
-                  ["7", "每周"],
-                  ["30", "每月"],
-                ].map(([v, label]) => (
-                  <button
-                    key={v}
-                    type="button"
-                    className={`segmented__item ${autoInterval === v ? "is-active" : ""}`}
-                    aria-pressed={autoInterval === v}
-                    onClick={() => setAuto("backup.auto_interval_days", v)}
-                  >
-                    {label}
-                  </button>
-                ))}
-              </div>
-            </div>
+            <p className="hint-line">自动备份固定保留最近 3 份、间隔 7 天（简洁核心，不再单独设置）。</p>
             <div className="form-actions">
               <button type="button" className="ghost-button" data-testid="p13-snapshot-now" disabled={snapBusy}
                 onClick={async () => {
@@ -702,15 +658,9 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
               >
                 合并：同名保留备份内容、新增追加（服务商 Key 保留本地）
               </button>
-              <button
-                type="button"
-                className="danger-button"
-                data-testid="p13-import-overwrite"
-                disabled={busy === "import"}
-                onClick={() => void doImport("overwrite")}
-              >
+              <HoldConfirmButton className="danger-button pressable hold-confirm" disabled={busy === "import"} testId="p13-import-overwrite" onConfirm={() => void doImport("overwrite")}>
                 覆盖：清空当前数据后完整恢复备份
-              </button>
+              </HoldConfirmButton>
             </div>
             <div className="form-actions">
               <button type="button" className="ghost-button" disabled={busy === "import"} onClick={() => setConflict(false)}>
@@ -735,12 +685,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
             <button type="button" className="ghost-button" disabled={rollbackBusy} onClick={() => setRollbackTarget(null)}>
               取消
             </button>
-            <button
-              type="button"
-              className="danger-button"
-              data-testid="p13-rollback-confirm"
-              disabled={rollbackBusy}
-              onClick={() => {
+            <HoldConfirmButton className="danger-button pressable hold-confirm" disabled={rollbackBusy} testId="p13-rollback-confirm" onConfirm={() => {
                 if (rollbackBusy) return;
                 const target = rollbackTarget;
                 setRollbackBusy(true);
@@ -754,10 +699,9 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
                   })
                   .catch((e) => setToast(String(e)))
                   .finally(() => setRollbackBusy(false));
-              }}
-            >
+              }}>
               {rollbackBusy ? "回滚中…" : "确认回滚"}
-            </button>
+            </HoldConfirmButton>
           </div>
         </Sheet>
       ) : null}

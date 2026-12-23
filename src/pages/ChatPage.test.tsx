@@ -1,4 +1,4 @@
-import { cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { ChatPage, contextLevel, MAX_MESSAGE_CHARS } from "./ChatPage";
 import { navigate } from "../lib/router";
@@ -133,7 +133,7 @@ function baseInit(overrides: Record<string, unknown> = {}) {
 
 describe("ChatPage", () => {
   beforeEach(() => {
-    localStorage.clear(); // 作息/拍一拍后缀等前端状态 per friend，测试间隔离
+    localStorage.clear(); // 作息等前端状态 per friend，测试间隔离
     chatApiMock.init.mockResolvedValue(baseInit());
     chatApiMock.messages.mockResolvedValue([]);
     chatApiMock.send.mockResolvedValue(undefined);
@@ -149,7 +149,7 @@ describe("ChatPage", () => {
   });
 
   it("上下文条：常驻（M8 Demo 规格栏），首轮显示「发送后显示」（审计⑦：真实 usage 口径）", async () => {
-    // M8：上下文条常驻输入框上方（06 Demo），不再依赖 P14 开关
+    chatApiMock.init.mockResolvedValue(baseInit({ promptPackTokens: 999 }));
     render(<ChatPage parentTab="messages" friendId="f1" />);
     await waitFor(() => expect(screen.getByTestId("chat-input")).toBeTruthy());
     const bar = screen.getByTestId("chat-context-bar");
@@ -157,6 +157,8 @@ describe("ChatPage", () => {
     expect(bar.textContent).toContain("发送后显示");
     expect(bar.textContent).not.toContain("粗略估算");
     expect(bar.textContent).not.toContain("上一轮"); // 1.0.14：本轮口径，不再标注上一轮
+    expect(bar.textContent).not.toContain("提示词包约"); // 1.0.16：本地估算 Token 数字删
+    expect(bar.querySelector(".num-roll") || bar.textContent).toBeTruthy();
   });
 
   it("发送走 chat_send，停止按钮在生成中出现", async () => {
@@ -211,12 +213,21 @@ describe("ChatPage", () => {
     await waitFor(() => expect(chatApiMock.retry).toHaveBeenCalledWith("f1", "g-fail"));
   });
 
-  it("立即压缩调用 chat_compress", async () => {
+  it("立即压缩唯一入口在占用明细，调用 chat_compress（1.0.16 简洁）", async () => {
     render(<ChatPage parentTab="messages" friendId="f1" />);
     await waitFor(() => expect(screen.getByTestId("chat-more")).toBeTruthy());
-    fireEvent.click(screen.getByTestId("chat-more")); // 三点直达聊天设置，无中间层
-    await waitFor(() => expect(screen.getByTestId("chat-compress-now")).toBeTruthy());
-    fireEvent.click(screen.getByTestId("chat-compress-now"));
+    fireEvent.click(screen.getByTestId("chat-more")); // 聊天设置内已无压缩入口
+    await screen.findByTestId("chat-schedule-toggle");
+    expect(screen.queryByTestId("chat-compress-now")).toBeNull();
+    expect(document.body.textContent).not.toContain("本会话累计"); // Token 展示收上下文条一面
+    fireEvent.click(screen.getByText("关闭"));
+    fireEvent.click(screen.getByTestId("chat-attach")); // 附件面板亦无压缩/位置/名片
+    await screen.findByTestId("attach-panel");
+    expect(screen.queryByTestId("attach-compress")).toBeNull();
+    expect(screen.queryByTestId("attach-location")).toBeNull();
+    expect(screen.queryByTestId("attach-friend-card")).toBeNull();
+    fireEvent.click(screen.getByTestId("chat-context-bar"));
+    fireEvent.click(await screen.findByTestId("chat-ctx-compress"));
     await waitFor(() => expect(chatApiMock.compress).toHaveBeenCalledWith("f1"));
   });
 });
@@ -289,7 +300,7 @@ describe("M3 审计④⑥ 回归", () => {
   });
 });
 
-describe("定版：顶栏状态点 / 拍一拍 / 引用 / 作息开关 / 插件宿主", () => {
+describe("定版：顶栏状态点 / 头像直达 / 引用 / 作息开关 / 插件宿主", () => {
   beforeEach(() => {
     localStorage.clear();
     chatApiMock.init.mockResolvedValue(baseInit());
@@ -341,16 +352,37 @@ describe("定版：顶栏状态点 / 拍一拍 / 引用 / 作息开关 / 插件�
     expect(navigate).toHaveBeenCalledWith("/friend/f1");
   });
 
-  it("双击气泡旁头像拍一拍（显示名+后缀），单击头像 280ms 后进详情", async () => {
+  it("头像单击直达详情，无拍一拍（1.0.16 简洁）", async () => {
     chatApiMock.messages.mockResolvedValue([row({ id: "a1", content: "在吗" })]);
     render(<ChatPage parentTab="messages" friendId="f1" />);
     const avatar = await screen.findByTestId("msg-avatar-a1");
-    fireEvent.click(avatar);
-    fireEvent.click(avatar); // 双击：取消跳转，触发拍一拍
-    await waitFor(() => expect(screen.getByText("你拍了拍小雨的肩膀")).toBeTruthy());
-    expect(navigate).not.toHaveBeenCalled();
-    fireEvent.click(avatar); // 单击：280ms 守卫后进详情
-    await waitFor(() => expect(navigate).toHaveBeenCalledWith("/friend/f1"), { timeout: 1500 });
+    expect(avatar.getAttribute("aria-label")).not.toContain("拍一拍");
+    fireEvent.click(avatar); // 无 280ms 双击守卫，立即跳转
+    expect(navigate).toHaveBeenCalledWith("/friend/f1");
+    expect(screen.queryByText(/你拍了拍/)).toBeNull();
+  });
+
+  it("长按 450ms 开菜单并清选区，空消息预览兜底（1.0.16 长按修复）", async () => {
+    chatApiMock.messages.mockResolvedValue([row({ id: "a1", content: "   " })]);
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    const msg = await screen.findByTestId("msg-a1");
+    expect(msg.className).toContain("msg-row--no-select");
+    const removeAllRanges = vi.fn();
+    const selSpy = vi.spyOn(window, "getSelection").mockReturnValue({ removeAllRanges } as unknown as Selection);
+    vi.useFakeTimers();
+    try {
+      fireEvent.pointerDown(msg, { clientX: 10, clientY: 10 });
+      expect(removeAllRanges).toHaveBeenCalled(); // onPointerDown 即清
+      act(() => { vi.advanceTimersByTime(449); });
+      expect(screen.queryByTestId("msg-action-quote")).toBeNull();
+      act(() => { vi.advanceTimersByTime(1); }); // 450ms 触发
+      expect(screen.getByTestId("msg-action-quote")).toBeTruthy();
+      expect(document.querySelector(".chat-menu-preview")?.textContent).toBe("（空消息）");
+      expect(removeAllRanges.mock.calls.length).toBeGreaterThanOrEqual(2); // 触发时再清
+    } finally {
+      vi.useRealTimers();
+      selSpy.mockRestore();
+    }
   });
 
   it("气泡内引用块显示引用名与原文可点；原消息缺失变墓碑不可点", async () => {
@@ -433,9 +465,11 @@ describe("定版：顶栏状态点 / 拍一拍 / 引用 / 作息开关 / 插件�
     fireEvent.click(screen.getByTestId("chat-more"));
     await screen.findByTestId("chat-schedule-toggle");
     expect(container.querySelector('[data-plugin-slot="chat.settings"]')).toBeTruthy();
-    // 拍一拍后缀可在聊天设置改（前端状态）
-    fireEvent.change(screen.getByTestId("chat-pat-suffix"), { target: { value: "的头" } });
-    expect(localStorage.getItem("xuyu.chat.patSuffix.f1")).toBe("的头");
+    // 1.0.16：拍一拍后缀入口已删；提示词包在高级区默认折叠
+    expect(screen.queryByTestId("chat-pat-suffix")).toBeNull();
+    expect(screen.queryByTestId("chat-setting-packs")).toBeNull();
+    fireEvent.click(screen.getByTestId("chat-settings-advanced-toggle"));
+    expect(await screen.findByTestId("chat-setting-packs")).toBeTruthy();
   });
 });
 
@@ -478,6 +512,8 @@ describe("定版收口：上限/阈值/面板/抽屉/语音/自己头像", () =>
     fireEvent.click(screen.getByTestId("chat-emoji"));
     expect(await screen.findByTestId("emoji-tab-default")).toBeTruthy();
     expect(screen.getByTestId("emoji-tab-packs")).toBeTruthy();
+    expect(screen.queryByTestId("chat-prompt-chips")).toBeNull(); // 芯片收折叠
+    fireEvent.click(screen.getByTestId("chat-prompt-chips-toggle"));
     expect(screen.getByTestId("chat-prompt-chips").textContent).toContain("临时提示词 · 仅本次");
     fireEvent.click(screen.getByTestId("emoji-tab-packs"));
     // 内置表情包（60 个 GIF）常驻表情包区，插件包为空时仅底部提示
@@ -498,16 +534,17 @@ describe("定版收口：上限/阈值/面板/抽屉/语音/自己头像", () =>
     vi.unstubAllGlobals();
   });
 
-  it("附件九宫格：内置项可用，语音录制无能力诚实提示，无提示词包增项", async () => {
+  it("附件面板：图片/拍照/文件/语音可用，位置/名片/压缩入口已删", async () => {
     render(<ChatPage parentTab="messages" friendId="f1" />);
     await screen.findByTestId("chat-input");
     fireEvent.click(screen.getByTestId("chat-attach"));
     expect(await screen.findByTestId("attach-panel")).toBeTruthy();
-    // M9⑪：图片/拍照/文件/位置已接真，入口可用（各带隐藏选择器/位置弹层）
     expect(screen.getByTestId("attach-image")).toBeEnabled();
     expect(screen.getByTestId("attach-camera")).toBeEnabled();
     expect(screen.getByTestId("attach-file")).toBeEnabled();
-    expect(screen.getByTestId("attach-location")).toBeEnabled();
+    expect(screen.queryByTestId("attach-location")).toBeNull();
+    expect(screen.queryByTestId("attach-friend-card")).toBeNull();
+    expect(screen.queryByTestId("attach-compress")).toBeNull();
     expect(screen.queryByTestId("attach-packs")).toBeNull();
     fireEvent.click(screen.getByTestId("attach-voice"));
     await waitFor(() => expect(screen.getByTestId("chat-toast").textContent).toContain("不支持录音"));
@@ -526,16 +563,23 @@ describe("定版收口：上限/阈值/面板/抽屉/语音/自己头像", () =>
     fireEvent.click(screen.getByText("关闭"));
     fireEvent.click(screen.getByTestId("chat-context-bar"));
     const ctx = await screen.findByTestId("usage-detail");
-    await waitFor(() => expect(ctx.textContent).toContain("人设与世界设定（估算）：300 Token"));
-    expect(ctx.textContent).toContain("记忆注入（估算，上限 600");
+    expect(ctx.textContent).toContain("本轮输入"); // 默认只显真实总量
+    expect(screen.queryByTestId("usage-layers")).toBeNull(); // 五层默认折叠
+    expect(document.body.textContent).not.toContain("本对话累计");
+    fireEvent.click(screen.getByTestId("usage-advanced-toggle"));
+    const layers = await screen.findByTestId("usage-layers");
+    await waitFor(() => expect(layers.textContent).toContain("人设与世界设定（估算）：300 Token"));
+    expect(layers.textContent).toContain("记忆注入（估算，上限 600");
   });
 
-  it("聊天设置含记忆/提示词包/查找/重新生成/清空；记忆抽屉诚实标注后端缺口", async () => {
+  it("聊天设置含记忆/查找/重新生成/清空，提示词包收高级；记忆抽屉诚实标注后端缺口", async () => {
     render(<ChatPage parentTab="messages" friendId="f1" />);
     await screen.findByTestId("chat-input");
     fireEvent.click(screen.getByTestId("chat-more"));
     expect(await screen.findByTestId("chat-setting-memory")).toBeTruthy();
-    expect(screen.getByTestId("chat-setting-packs")).toBeTruthy();
+    expect(screen.queryByTestId("chat-setting-packs")).toBeNull(); // 高级默认折叠
+    fireEvent.click(screen.getByTestId("chat-settings-advanced-toggle"));
+    expect(await screen.findByTestId("chat-setting-packs")).toBeTruthy();
     expect(screen.getByTestId("chat-setting-search")).toBeTruthy();
     expect(screen.getByTestId("chat-regenerate")).toBeTruthy();
     expect(screen.getByTestId("chat-clear-open")).toBeTruthy();
@@ -567,19 +611,17 @@ describe("定版收口：上限/阈值/面板/抽屉/语音/自己头像", () =>
     // 清空
     fireEvent.click(screen.getByTestId("chat-more"));
     fireEvent.click(await screen.findByTestId("chat-clear-open"));
-    fireEvent.click(await screen.findByTestId("chat-clear-confirm"));
-    await waitFor(() => expect(socialApiMock.conversationClear).toHaveBeenCalledWith("f1"));
+    fireEvent.pointerDown(await screen.findByTestId("chat-clear-confirm")); // 长按门控
+    await waitFor(() => expect(socialApiMock.conversationClear).toHaveBeenCalledWith("f1"), { timeout: 3000 });
   });
 
-  it("自己头像双击拍一拍自己，单击进我的", async () => {
+  it("自己头像单击进我的，无拍一拍自己", async () => {
     chatApiMock.messages.mockResolvedValue([row({ id: "u1", role: "user", content: "在吗" })]);
     render(<ChatPage parentTab="messages" friendId="f1" />);
     const avatar = await screen.findByTestId("msg-avatar-u1");
     fireEvent.click(avatar);
-    fireEvent.click(avatar);
-    await waitFor(() => expect(screen.getByText("你拍了拍自己")).toBeTruthy());
-    fireEvent.click(avatar);
-    await waitFor(() => expect(navigate).toHaveBeenCalledWith("/me"), { timeout: 1500 });
+    expect(navigate).toHaveBeenCalledWith("/me");
+    expect(screen.queryByText(/你拍了拍/)).toBeNull();
   });
 
   it("空态有下一步指引", async () => {
@@ -588,7 +630,7 @@ describe("定版收口：上限/阈值/面板/抽屉/语音/自己头像", () =>
   });
 });
 
-describe("批次A定版：名片真发/重发仅自己/日分隔/附件去小字/芯片开关", () => {
+describe("批次A定版：存量名片渲染/重发仅自己/日分隔/附件去小字/芯片开关", () => {
   const row = (over: Record<string, unknown>) => ({
     id: "m1", friendId: "f1", conversationId: "c1", role: "assistant", content: "你好",
     contentType: "text", status: "done", replyGroupId: null, usageInput: null,
@@ -605,18 +647,33 @@ describe("批次A定版：名片真发/重发仅自己/日分隔/附件去小字
   });
   afterEach(() => { cleanup(); vi.clearAllMocks(); });
 
-  it("朋友名片真发为消息（不跳详情），附件面板无小字", async () => {
+  it("朋友名片入口已删，存量名片气泡仍渲染，附件面板无小字", async () => {
+    chatApiMock.messages.mockResolvedValue([
+      row({ id: "c1", role: "user", content: "[朋友名片] 小雨", rowId: 1 }),
+    ]);
     render(<ChatPage parentTab="messages" friendId="f1" />);
-    await screen.findByTestId("chat-input");
+    expect(await screen.findByTestId("friend-card-c1")).toBeTruthy(); // 存量渲染保留
     fireEvent.click(screen.getByTestId("chat-attach"));
     const panel = await screen.findByTestId("attach-panel");
     expect(panel.querySelectorAll("small")).toHaveLength(0);
-    fireEvent.click(screen.getByTestId("attach-friend-card"));
-    await waitFor(() =>
-      expect(chatApiMock.send).toHaveBeenCalledWith("f1", "[朋友名片] 小雨", undefined, null, null),
-    );
-    expect(navigate).not.toHaveBeenCalledWith("/friend/f1");
-    expect(await screen.findByTestId(/friend-card-local-/)).toBeTruthy();
+    expect(screen.queryByTestId("attach-friend-card")).toBeNull();
+    expect(chatApiMock.send).not.toHaveBeenCalled();
+  });
+
+  it("新建提示词包默认仅当前朋友，内容只显字数不显估算 Token", async () => {
+    render(<ChatPage parentTab="messages" friendId="f1" />);
+    await screen.findByTestId("chat-input");
+    fireEvent.click(screen.getByTestId("chat-more"));
+    fireEvent.click(await screen.findByTestId("chat-settings-advanced-toggle"));
+    fireEvent.click(await screen.findByTestId("chat-setting-packs"));
+    fireEvent.click(await screen.findByTestId("db-pack-new"));
+    expect((await screen.findByTestId("db-pack-scope")).textContent).toContain("仅本朋友");
+    fireEvent.change(screen.getByTestId("db-pack-content"), { target: { value: "字".repeat(1900) } });
+    const count = screen.getByTestId("db-pack-char-count");
+    expect(count.textContent).toContain("1900 / 2000 字");
+    expect(count.textContent).toContain("偏长");
+    expect(count.textContent).not.toContain("Token");
+    expect(screen.queryByTestId("packs-go-plugins")).toBeNull();
   });
 
   it("重新发送仅自己消息：自己可重发，对方菜单无此项", async () => {
@@ -660,6 +717,7 @@ describe("批次A定版：名片真发/重发仅自己/日分隔/附件去小字
     render(<ChatPage parentTab="messages" friendId="f1" />);
     await screen.findByTestId("chat-input");
     fireEvent.click(screen.getByTestId("chat-emoji"));
+    fireEvent.click(await screen.findByTestId("chat-prompt-chips-toggle"));
     const chip = await screen.findByTestId("prompt-chip-0");
     expect(chip.getAttribute("aria-pressed")).toBe("false");
     fireEvent.click(chip);
