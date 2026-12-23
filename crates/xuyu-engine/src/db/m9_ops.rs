@@ -15,14 +15,21 @@ fn uuid_v4() -> String {
 /// 我的显示名：读 settings me.profile（与动态条目/封面头同一数据源），
 /// 没设资料时回退「我」。此前评论作者写死「我」，改了昵称评论区不跟。
 fn me_display_name(conn: &Connection) -> String {
+    me_profile(conn).0
+}
+
+/// 我的昵称+头像（me.profile 同一数据源）：点赞名单/评论作者共用。
+fn me_profile(conn: &Connection) -> (String, Option<String>) {
     if let Ok(Some(raw)) = crate::db::ops::get_setting(conn, "me.profile") {
         if let Ok(v) = serde_json::from_str::<serde_json::Value>(&raw) {
-            if let Some(name) = v.get("name").and_then(|n| n.as_str()).filter(|n| !n.trim().is_empty()) {
-                return name.to_string();
-            }
+            let name = v.get("name").and_then(|n| n.as_str())
+                .filter(|n| !n.trim().is_empty()).unwrap_or("我").to_string();
+            let avatar = v.get("avatar").and_then(|a| a.as_str())
+                .filter(|a| !a.is_empty()).map(|a| a.to_string());
+            return (name, avatar);
         }
     }
-    "我".to_string()
+    ("我".to_string(), None)
 }
 
 /// 粗略 token 估算（与 memory_store::est_tokens / 前端 roughTokens 同口径）。
@@ -492,6 +499,23 @@ pub struct MomentComment {
     pub author_name: String,
     pub content: String,
     pub created_at: i64,
+    /// 1.0.14 回复对象（迁移 0007）：None=普通评论；name 读侧实时解析
+    /// （备注优先），朋友已删回退发表时快照。
+    #[serde(default)]
+    pub reply_to_kind: Option<String>,
+    #[serde(default)]
+    pub reply_to_friend_id: Option<String>,
+    #[serde(default)]
+    pub reply_to_name: Option<String>,
+}
+
+/// 发表回复时传入的回复对象（前端点哪条评论回复哪条，标识+昵称快照）。
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct CommentReplyTo {
+    pub kind: String,
+    pub friend_id: Option<String>,
+    pub name: String,
 }
 
 /// 评论列表（升序，最多 1000 条）。作者名 JOIN 一次取齐：
@@ -500,9 +524,11 @@ pub fn list_comments(conn: &Connection, moment_id: &str) -> Result<Vec<MomentCom
     let me_name = me_display_name(conn);
     let mut stmt = conn.prepare(
         "SELECT c.id, c.moment_id, c.author_kind, c.author_friend_id, c.content, c.created_at,
-                f.name, f.remark
+                f.name, f.remark,
+                c.reply_to_kind, c.reply_to_friend_id, c.reply_to_name, rf.name, rf.remark
          FROM moment_comments c
          LEFT JOIN friends f ON f.id = c.author_friend_id AND f.deleted_at IS NULL
+         LEFT JOIN friends rf ON rf.id = c.reply_to_friend_id AND rf.deleted_at IS NULL
          WHERE c.moment_id = ?1 AND c.deleted_at IS NULL
          ORDER BY c.created_at ASC LIMIT 1000",
     )?;
@@ -516,12 +542,17 @@ pub fn list_comments(conn: &Connection, moment_id: &str) -> Result<Vec<MomentCom
             row.get::<_, i64>(5)?,
             row.get::<_, Option<String>>(6)?,
             row.get::<_, Option<String>>(7)?,
+            row.get::<_, Option<String>>(8)?,
+            row.get::<_, Option<String>>(9)?,
+            row.get::<_, Option<String>>(10)?,
+            row.get::<_, Option<String>>(11)?,
+            row.get::<_, Option<String>>(12)?,
         ))
     })?;
     let mut out = Vec::new();
     for row in rows {
-        let (id, moment_id, author_kind, author_friend_id, content, created_at, fname, remark) =
-            row?;
+        let (id, moment_id, author_kind, author_friend_id, content, created_at, fname, remark,
+             reply_to_kind, reply_to_friend_id, reply_snapshot, rfname, rfremark) = row?;
         let author_name = if author_kind == "friend" {
             match fname {
                 // 备注优先，与动态条目/消息/通讯录一致；空备注回退网名。
@@ -531,6 +562,16 @@ pub fn list_comments(conn: &Connection, moment_id: &str) -> Result<Vec<MomentCom
         } else {
             me_name.clone()
         };
+        let reply_to_name = match reply_to_kind.as_deref() {
+            Some("me") => Some(me_name.clone()),
+            Some("friend") => Some(match rfname {
+                Some(name) => rfremark.filter(|r| !r.trim().is_empty()).unwrap_or(name),
+                // 朋友已删：回退发表时快照，不显示假名。
+                None => reply_snapshot.filter(|n| !n.trim().is_empty())
+                    .unwrap_or_else(|| "朋友".to_string()),
+            }),
+            _ => None,
+        };
         out.push(MomentComment {
             id,
             moment_id,
@@ -539,13 +580,21 @@ pub fn list_comments(conn: &Connection, moment_id: &str) -> Result<Vec<MomentCom
             author_name,
             content,
             created_at,
+            reply_to_kind,
+            reply_to_friend_id,
+            reply_to_name,
         });
     }
     Ok(out)
 }
 
 /// 发表评论（限「我」；200 字上限，超出报错不截断——禁止假成功）。
-pub fn add_comment(conn: &Connection, moment_id: &str, content: &str) -> Result<MomentComment> {
+pub fn add_comment(
+    conn: &Connection,
+    moment_id: &str,
+    content: &str,
+    reply_to: Option<&CommentReplyTo>,
+) -> Result<MomentComment> {
     let content = content.trim();
     if content.is_empty() {
         return Err(crate::error::EngineError::InvalidInput(
@@ -569,11 +618,31 @@ pub fn add_comment(conn: &Connection, moment_id: &str, content: &str) -> Result<
             "动态不存在".into(),
         ));
     }
+    // 回复对象校验：kind 只认 me/friend，friend 必须带 id；非法直接拒绝不假装落库。
+    let (reply_kind, reply_friend_id, reply_name) = match reply_to {
+        Some(r) if r.kind == "me" => (Some("me"), None, Some(me_display_name(conn))),
+        Some(r) if r.kind == "friend" => {
+            let fid = r.friend_id.as_deref().filter(|s| !s.is_empty()).ok_or_else(|| {
+                crate::error::EngineError::InvalidInput("回复对象缺少朋友标识".into())
+            })?;
+            let name: String = r.name.trim().chars().take(50).collect();
+            (Some("friend"), Some(fid.to_string()),
+             Some(if name.is_empty() { "朋友".to_string() } else { name }))
+        }
+        Some(_) => {
+            return Err(crate::error::EngineError::InvalidInput(
+                "回复对象类型非法".into(),
+            ))
+        }
+        None => (None, None, None),
+    };
     let now = now_ms();
     let id = uuid_v4();
     conn.execute(
-        "INSERT INTO moment_comments (id, moment_id, author_kind, content, created_at) VALUES (?1, ?2, 'me', ?3, ?4)",
-        params![id, moment_id, content, now],
+        "INSERT INTO moment_comments (id, moment_id, author_kind, content, created_at,
+                                      reply_to_kind, reply_to_friend_id, reply_to_name)
+         VALUES (?1, ?2, 'me', ?3, ?4, ?5, ?6, ?7)",
+        params![id, moment_id, content, now, reply_kind, reply_friend_id, reply_name],
     )?;
     Ok(MomentComment {
         id,
@@ -583,6 +652,9 @@ pub fn add_comment(conn: &Connection, moment_id: &str, content: &str) -> Result<
         author_name: me_display_name(conn),
         content: content.to_string(),
         created_at: now,
+        reply_to_kind: reply_kind.map(|s| s.to_string()),
+        reply_to_friend_id: reply_friend_id,
+        reply_to_name: reply_name,
     })
 }
 
@@ -630,7 +702,18 @@ pub fn toggle_like(conn: &Connection, moment_id: &str) -> Result<bool> {
     }
 }
 
-/// 动态互动汇总（评论数/点赞数/我是否点赞）。
+/// 点赞人（1.0.14 微信式互动区人名行）：名字备注优先，头像为引用
+/// （朋友 avatar_path / 我的 me.profile avatar，前端 Avatar 组件同口径渲染）。
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(rename_all = "camelCase")]
+pub struct MomentLiker {
+    pub kind: String,
+    pub friend_id: Option<String>,
+    pub name: String,
+    pub avatar: Option<String>,
+}
+
+/// 动态互动汇总（评论数/点赞数/点赞人名单/我是否点赞）。
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 #[serde(rename_all = "camelCase")]
 pub struct MomentSocial {
@@ -638,6 +721,9 @@ pub struct MomentSocial {
     pub like_count: i64,
     pub liked_by_me: bool,
     pub visibility: String,
+    /// 点赞人名单（按点赞时间升序）；like_count 恒等于其长度。
+    #[serde(default)]
+    pub likers: Vec<MomentLiker>,
 }
 
 pub fn moment_social(conn: &Connection, moment_id: &str) -> Result<MomentSocial> {
@@ -646,30 +732,54 @@ pub fn moment_social(conn: &Connection, moment_id: &str) -> Result<MomentSocial>
         .query_row(
             "SELECT m.visibility,
                     (SELECT COUNT(*) FROM moment_comments c
-                      WHERE c.moment_id = m.id AND c.deleted_at IS NULL),
-                    (SELECT COUNT(*) FROM moment_likes l WHERE l.moment_id = m.id),
-                    (SELECT COUNT(*) FROM moment_likes l
-                      WHERE l.moment_id = m.id AND l.liker_kind = 'me')
+                      WHERE c.moment_id = m.id AND c.deleted_at IS NULL)
              FROM moments m WHERE m.id = ?1 AND m.deleted_at IS NULL",
             params![moment_id],
-            |r| {
-                Ok((
-                    r.get::<_, String>(0)?,
-                    r.get::<_, i64>(1)?,
-                    r.get::<_, i64>(2)?,
-                    r.get::<_, i64>(3)?,
-                ))
-            },
+            |r| Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)?)),
         )
         .optional()?;
-    let (visibility, comment_count, like_count, liked) = row.ok_or_else(|| {
+    let (visibility, comment_count) = row.ok_or_else(|| {
         crate::error::EngineError::InvalidInput("动态不存在".into())
     })?;
+    let (me_name, me_avatar) = me_profile(conn);
+    let mut stmt = conn.prepare(
+        "SELECT l.liker_kind, l.liker_friend_id, f.name, f.remark, f.avatar_path
+         FROM moment_likes l
+         LEFT JOIN friends f ON f.id = l.liker_friend_id AND f.deleted_at IS NULL
+         WHERE l.moment_id = ?1
+         ORDER BY l.created_at ASC, l.rowid ASC",
+    )?;
+    let rows = stmt.query_map(params![moment_id], |row| {
+        Ok((
+            row.get::<_, String>(0)?,
+            row.get::<_, Option<String>>(1)?,
+            row.get::<_, Option<String>>(2)?,
+            row.get::<_, Option<String>>(3)?,
+            row.get::<_, Option<String>>(4)?,
+        ))
+    })?;
+    let mut likers = Vec::new();
+    for row in rows {
+        let (kind, friend_id, fname, remark, favatar) = row?;
+        let (name, avatar) = if kind == "friend" {
+            match fname {
+                Some(name) => (
+                    remark.filter(|r| !r.trim().is_empty()).unwrap_or(name),
+                    favatar.filter(|a| !a.is_empty()),
+                ),
+                None => ("朋友".to_string(), None),
+            }
+        } else {
+            (me_name.clone(), me_avatar.clone())
+        };
+        likers.push(MomentLiker { kind, friend_id, name, avatar });
+    }
     Ok(MomentSocial {
         comment_count,
-        like_count,
-        liked_by_me: liked > 0,
+        like_count: likers.len() as i64,
+        liked_by_me: likers.iter().any(|l| l.kind == "me"),
         visibility,
+        likers,
     })
 }
 
@@ -1164,14 +1274,27 @@ mod tests {
         let social = moment_social(&conn, "m1").unwrap();
         assert_eq!(social.visibility, "private");
         // 评论：200 字上限
-        let c = add_comment(&conn, "m1", "好看").unwrap();
+        let c = add_comment(&conn, "m1", "好看", None).unwrap();
         assert_eq!(c.author_name, "我");
-        assert!(add_comment(&conn, "m1", &"字".repeat(201)).is_err(), "超 200 字必须拒绝");
+        assert!(add_comment(&conn, "m1", &"字".repeat(201), None).is_err(), "超 200 字必须拒绝");
         assert_eq!(list_comments(&conn, "m1").unwrap().len(), 1);
         assert!(delete_comment(&conn, &c.id).unwrap());
-        // 点赞切换
+        // 1.0.14 回复对象落库+读回（reply_to 三列）
+        let reply = CommentReplyTo { kind: "me".into(), friend_id: None, name: "我".into() };
+        let rc = add_comment(&conn, "m1", "同感", Some(&reply)).unwrap();
+        assert_eq!(rc.reply_to_kind.as_deref(), Some("me"));
+        let listed = list_comments(&conn, "m1").unwrap();
+        assert_eq!(listed[0].reply_to_name.as_deref(), Some("我"));
+        let bad = CommentReplyTo { kind: "friend".into(), friend_id: None, name: "x".into() };
+        assert!(add_comment(&conn, "m1", "x", Some(&bad)).is_err(), "回复朋友缺 id 必须拒绝");
+        // 点赞切换 + 1.0.14 likers 名单
         assert!(toggle_like(&conn, "m1").unwrap());
-        assert!(moment_social(&conn, "m1").unwrap().liked_by_me);
+        let liked = moment_social(&conn, "m1").unwrap();
+        assert!(liked.liked_by_me);
+        assert_eq!(liked.like_count, 1);
+        assert_eq!(liked.likers.len(), 1);
+        assert_eq!(liked.likers[0].kind, "me");
+        assert_eq!(liked.likers[0].name, "我");
         assert!(!toggle_like(&conn, "m1").unwrap());
         assert!(!moment_social(&conn, "m1").unwrap().liked_by_me);
     }

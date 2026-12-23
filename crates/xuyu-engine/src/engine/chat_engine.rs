@@ -1294,7 +1294,6 @@ mod tests {
     }
 
     #[test]
-    #[test]
     fn emotion_injected_exactly_once() {
         // 旧三重注入：人设约束情绪摘要 + 共情参考段 + 用户当前情绪段。
         // 现单段注入：情绪段标题与心情值在 prompt 中各只出现一次。
