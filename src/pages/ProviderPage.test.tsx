@@ -1,4 +1,4 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { ProviderPage } from "./ProviderPage";
@@ -163,8 +163,8 @@ describe("P12 模型服务页", () => {
     await userEvent.click(screen.getByTestId("p12-delete"));
     const affected = await screen.findByTestId("p12-delete-affected");
     expect(affected.textContent).toContain("小雨");
-    await userEvent.click(screen.getByTestId("p12-delete-confirm"));
-    await waitFor(() => expect(mocks.providerDelete).toHaveBeenCalledWith("p1"));
+    fireEvent.pointerDown(screen.getByTestId("p12-delete-confirm")); // 长按门控 1.2s
+    await waitFor(() => expect(mocks.providerDelete).toHaveBeenCalledWith("p1"), { timeout: 3000 });
   });
 
   it("Ollama 私网 http 需显式勾选；预算与摘要设置可保存", async () => {

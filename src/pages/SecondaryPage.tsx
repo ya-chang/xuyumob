@@ -112,7 +112,7 @@ function SkeletonBody({ pageId }: { pageId: string }): ReactElement {
 function SecondaryFallback({ route }: SecondaryPageProps): ReactElement {
   return (
     <section
-      className="secondary-page"
+      className="secondary-page page-push"
       data-testid={`secondary-${route.pageId}`}
       data-page-id={route.pageId}
       aria-label={route.title}
@@ -122,7 +122,7 @@ function SecondaryFallback({ route }: SecondaryPageProps): ReactElement {
         onBack={() => goBack(route.parentTab)}
         testId={`secondary-header-${route.pageId}`}
       />
-      <div className="page-scroll" data-testid={`secondary-scroll-${route.pageId}`}>
+      <div className="page-scroll grouped-bg" data-testid={`secondary-scroll-${route.pageId}`}>
         <div role="status" aria-label="加载中" data-testid="secondary-loading">
           <SkeletonBody pageId={route.pageId} />
         </div>
@@ -188,7 +188,7 @@ export function SecondaryPage({ route }: SecondaryPageProps) {
   }
   return (
     <section
-      className="secondary-page"
+      className="secondary-page page-push"
       data-testid={`secondary-${route.pageId}`}
       data-page-id={route.pageId}
       aria-label={route.title}
@@ -198,14 +198,14 @@ export function SecondaryPage({ route }: SecondaryPageProps) {
         onBack={() => goBack(route.parentTab)}
         testId={`secondary-header-${route.pageId}`}
       />
-      <div className="page-scroll" data-testid={`secondary-scroll-${route.pageId}`}>
+      <div className="page-scroll grouped-bg" data-testid={`secondary-scroll-${route.pageId}`}>
         <div className="placeholder-card">
           <h2 className="placeholder-card__title">{route.title}</h2>
           <p className="placeholder-card__desc">{PLACEHOLDER_DESC[route.pageId] ?? "此页面尚未开放。"}</p>
         </div>
         <button
           type="button"
-          className="ghost-button"
+          className="ghost-button pressable"
           onClick={() => goBack(route.parentTab)}
           data-testid="secondary-back-inline"
         >

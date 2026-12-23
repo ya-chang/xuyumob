@@ -1,4 +1,6 @@
+import { HoldConfirmButton } from "../components/HoldConfirm";
 import { Sheet } from "../components/Sheet";
+import { SegmentedThumb } from "../components/SegmentedThumb";
 import { useToast } from "../hooks/useToast";
 // P12 模型服务页（S2 2L：N1A N2A N3A N4A N5B N6A N7A）。
 // 打开页面零请求零 Token：只读本地 DB（服务商/设置），测试连接是用户主动动作。
@@ -420,7 +422,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
           </button>
         }
       />
-      <div className="page-scroll" data-testid="secondary-scroll-P12">
+      <div className="page-scroll grouped-bg" data-testid="secondary-scroll-P12">
         {unbound.length > 0 ? (
           <div className="notice-card notice-card--warn" data-testid="p12-unbound-hint">
             <Icon name="user" size={16} />
@@ -516,7 +518,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
         ) : null}
 
         {state === "ready" ? (
-          <FoldSection title="Token 预算" testId="p12-budget-fold" defaultOpen>
+          <FoldSection title="Token 预算提醒线" testId="p12-budget-fold" defaultOpen>
           <section className="budget-card" data-testid="p12-budget">
             <p className="hint-line">每月上限默认 2,000K，达到 80% 时提醒（只提醒、不停聊）。计数只来自接口返回的真实用量，不做本地估算。</p>
             {budgetStatus ? (
@@ -765,6 +767,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
             <label className="field">
               <span className="field__label">上下文窗口（服务商标注才自动填，未知请手动填写）</span>
               <div className="segmented" data-testid="p12-window-presets">
+<SegmentedThumb />
                 {([[32768, "32K"], [131072, "128K"], [262144, "256K"], [1000000, "1M"]] as const).map(([v, label]) => (
                   <button key={v} type="button" className={`segmented__item ${draft.contextWindow === String(v) ? "is-active" : ""}`}
                     aria-pressed={draft.contextWindow === String(v)} data-testid={`p12-window-${label}`}
@@ -848,15 +851,9 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
               <button type="button" className="ghost-button" disabled={deleteBusy} onClick={() => { setDeleting(null); setDeleteTargets(null); }}>
                 取消
               </button>
-              <button
-                type="button"
-                className="danger-button"
-                disabled={deleteQueryFailed || deleteTargets == null || deleteBusy}
-                onClick={() => void confirmDelete()}
-                data-testid="p12-delete-confirm"
-              >
+              <HoldConfirmButton className="danger-button pressable hold-confirm" disabled={deleteQueryFailed || deleteTargets == null || deleteBusy} testId="p12-delete-confirm" onConfirm={() => void confirmDelete()}>
                 确认删除
-              </button>
+              </HoldConfirmButton>
             </div>
         </Sheet>
       ) : null}
