@@ -675,14 +675,22 @@
   flex-shrink: 0;
   position: relative;
   z-index: 6;
-  padding-top: var(--safe-top);
-  background: var(--bg);
+  /* 1.0.24 审计：安全区走 margin（原 padding-top），玻璃包 float 一开
+     即悬浮胶囊（demo margin 6/14、圆角 29）；默认 float=0 等高零变化。
+     social.css 覆盖层同步此口径，勿只改一处。 */
+  margin: calc(var(--safe-top) + var(--glass-float-gap)) var(--glass-float-x) 0;
+  border-radius: var(--glass-float-radius);
+  background-color: var(--glass-topbar);
+  background-image: var(--glass-sheen);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  box-shadow: var(--glass-rim), inset 0 0 0 1px var(--glass-edge), var(--glass-bar-shadow);
   border-bottom: none;
 }
 
 .page-header__row {
-  height: var(--top-h);
-  padding: 0 var(--page-x);
+  height: var(--glass-top-h);
+  padding: 0 var(--glass-bar-pad-x);
   display: flex;
   align-items: center;
   gap: var(--sp-2);
@@ -714,7 +722,8 @@
 
 .page-header__extra {
   padding: 0;
-  background: var(--bg);
+  /* 在 header 玻璃面内：透明避免半透双叠（默认同 --bg，零变化） */
+  background: transparent;
 }
 
 /* Tab 首次数据骨架（1.0.14）：与二级页骨架同灰块微光，边距对齐页面 --page-x。 */
@@ -1208,18 +1217,29 @@ textarea.text-input {
 
 /* —— 底栏：56、上 hairline、active=ink、徽标红 16 ——
    1.0.22 玻璃面：底色走 --glass（默认不透明 surface=现纯白，视觉不变），
-   主题包改半透后 backdrop blur+saturate(110%) 显形；无支持时 tokens 回退不透明。 */
+   主题包改半透+设 blur/saturate 后 backdrop 才显形（默认 0px/100% 恒等）；无支持时 tokens 回退不透明。 */
 .app-shell > .tabbar {
-  height: calc(var(--tab-h) + var(--safe-bottom));
-  padding-bottom: var(--safe-bottom);
-  background: var(--glass);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(110%);
-  backdrop-filter: blur(var(--glass-blur)) saturate(110%);
+  /* 1.0.24 审计悬浮底栏：默认 float=0 时 margin 0、高 tab-h+safe、
+     padding-bottom=safe，与原平铺等高；玻璃包 float-x14/gap24/radius32
+     后安全区改走 margin（max(gap,safe) 且 gap=0 时恒 0 的写法见下），
+     padding-bottom 归零，胶囊高 --glass-tab-h（demo 64）。 */
+  margin: 0 var(--glass-float-x)
+    calc(max(var(--glass-float-bottom), min(var(--safe-bottom), calc(var(--glass-float-bottom) * 2))));
+  height: calc(var(--glass-tab-h) + var(--safe-bottom)
+    - min(var(--safe-bottom), calc(var(--glass-float-bottom) * 2)));
+  padding-bottom: calc(var(--safe-bottom)
+    - min(var(--safe-bottom), calc(var(--glass-float-bottom) * 2)));
+  border-radius: var(--glass-float-radius-bottom);
+  background-color: var(--glass);
+  background-image: var(--glass-sheen);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  box-shadow: var(--glass-rim), inset 0 0 0 1px var(--glass-edge), var(--glass-bar-shadow);
   border-top: 1px solid var(--glass-border);
 }
 .app-shell > .tabbar .tab-item {
-  height: var(--tab-h);
-  min-height: var(--tab-h);
+  height: var(--glass-tab-h);
+  min-height: var(--glass-tab-h);
   gap: 2px;
   color: var(--ink-3);
   font-size: var(--fs-cap);
@@ -1263,22 +1283,25 @@ textarea.text-input {
    1.0.22 玻璃面：底色走 --glass-search（默认 surface-2=现值），
    内描边走 --glass-search-border（默认透明，inset 不占布局）；同底栏 blur 口径。 */
 .app-shell .tab-panel .search-box {
-  height: 40px;
-  min-height: 40px;
-  margin: var(--sp-2) var(--page-x) var(--sp-3);
+  height: var(--glass-search-h);
+  min-height: var(--glass-search-h);
+  /* 悬浮时左右与顶/底栏对齐 14（page-x20 - float-x 钳 6），默认 page-x */
+  margin: var(--sp-2) calc(var(--page-x) - min(var(--glass-float-x), 6px)) var(--sp-3);
   padding: 0 var(--sp-3);
   gap: var(--sp-2);
-  background: var(--glass-search);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(110%);
-  backdrop-filter: blur(var(--glass-blur)) saturate(110%);
-  box-shadow: inset 0 0 0 1px var(--glass-search-border);
+  background-color: var(--glass-search);
+  background-image: var(--glass-sheen);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  box-shadow: var(--glass-rim), inset 0 0 0 1px var(--glass-edge),
+    inset 0 0 0 1px var(--glass-search-border), var(--glass-card-shadow);
   border: none;
   border-radius: var(--r-pill);
   color: var(--ink-3);
 }
 .app-shell .tab-panel .search-box__input {
-  height: 40px;
-  min-height: 40px !important;
+  height: var(--glass-search-h);
+  min-height: var(--glass-search-h) !important;
   font-size: var(--fs-body);
   color: var(--ink);
 }

@@ -81,20 +81,62 @@
 
   /* —— 别名层（旧名 → Demo 新值，勿删） —— */
   --surface-3: var(--line);
-  /* —— 1.0.22 主题玻璃（主题包 variables.json 可覆盖，见 plugin.rs 白名单）——
-     默认值=现视觉：--glass 不透明 surface（底栏/输入胶囊现底色）、
-     --glass-search=surface-2（搜索现底色）、--bubble-other 现值不动；
-     只有主题包把它们改成半透明时，shell/chat 的 backdrop blur 才显形，
-     默认零视觉变化。--glass-cover 保留旧 --glass 半透值给动态封面渐变。 */
+  /* —— 主题玻璃消费点（主题包 variables.json 可覆盖，见 plugin.rs 白名单）——
+     纠正口径（1.0.24）：液态玻璃只做插件包复刻，本体不改视觉——本体只保留
+     变量消费能力，全部默认中性=现视觉零变化，玻璃值（半透/blur/saturate/
+     高光/悬浮）只进插件包（如 liquid-glass v1.2.0 的白 .62/blur20/160%）。
+     --glass 不透明 surface（底栏/输入胶囊现底色）、--glass-strong 同 surface
+     （无消费点的预留变量，旧默认白 .93 半透已调回不透明）、
+     --glass-blur 0px + --glass-saturate 100%（旧默认 18px/110% 会让透明底的
+     输入外层/＋钮在无插件时也模糊身后内容，已调回恒等变换）、
+     --glass-search=surface-2（搜索现底色）、--bubble-other 现值不动。
+     --glass-cover 例外：动态封面渐变（shell .moments-cover::after）的本体
+     既有视觉，非玻璃插件效果，保持 .86 不动以免改本体。 */
   --glass: var(--surface);
-  --glass-strong: rgba(255, 255, 255, 0.93);
+  --glass-strong: var(--surface);
   --glass-border: var(--line);
-  --glass-blur: 18px;
+  --glass-blur: 0px;
   --glass-search: var(--surface-2);
   --glass-search-border: transparent;
   --glass-shadow: 0 2px 14px rgba(28, 30, 33, 0.05); /* 输入胶囊现柔影 */
   --glass-cover: rgba(255, 255, 255, 0.86);
   --bubble-blur: 0px; /* AI 气泡模糊：默认 0（不逐气泡开 backdrop），玻璃包设如 12px */
+  /* —— 1.0.24 真液态玻璃扩展（主题包可覆盖，--glass- 前缀白名单已覆盖，
+     --bg-ambient 走 plugin.rs 精确名单）：默认值=现视觉零变化。
+     saturate 默认 100% 恒等（玻璃包设 160%）；rim/edge 默认透明（inset 高光/
+     内描边环不显形）；topbar 默认 --bg（现顶栏底色，深色自动跟随）；
+     ambient 默认 none（无环境渐变）。主题包改半透+高 saturate+rim/edge+
+     ambient 后，顶栏/底栏/输入/搜索/AI 气泡才显真玻璃折射。 */
+  --glass-saturate: 100%;
+  --glass-rim: inset 0 1px 0 transparent;
+  --glass-edge: transparent;
+  --glass-topbar: var(--bg);
+  --bg-ambient: none;
+  /* —— 1.0.24 审计补：真玻璃 demo（blur20/saturate160%/白.62/.55/.50）
+     的悬浮胶囊与内层结构。默认值逐项=现视觉（不悬浮、无 sheen、
+     输入内层=--glass、＋透明、抽屉=surface），主题包改值才显形：
+     float-x/gap/radius 顶栏·底栏·输入外胶囊同口径悬浮；
+     sheen 为玻璃面顶部高光渐变层（background-image）；
+     bar/card-shadow 为悬浮栏/搜索·气泡的外影（rim 只管 inset 高光）；
+     composer/input/plus 为输入外胶囊 .62 / 内层 .42 / ＋钮 .42 三层；
+     top/tab-h 为悬浮栏高（demo 58/64，现 52/56）。 */
+  --glass-float-x: 0px;
+  --glass-float-gap: 0px; /* 顶间隙 demo 6 */
+  --glass-float-bottom: 0px; /* 底间隙 demo 24 */
+  --glass-float-radius: 0px; /* 顶栏 demo 29 */
+  --glass-float-radius-bottom: 0px; /* 底栏/输入 demo 32 */
+  --glass-sheen: none;
+  --glass-bar-shadow: 0 0 0 transparent;
+  --glass-card-shadow: 0 0 0 transparent;
+  --glass-composer: transparent;
+  --glass-input: var(--glass);
+  --glass-plus: transparent;
+  --glass-sheet: var(--surface);
+  --glass-top-h: var(--top-h);
+  --glass-tab-h: var(--tab-h);
+  --glass-bar-pad-x: var(--page-x);
+  --glass-search-h: 40px; /* demo 38 */
+  --glass-input-border: var(--line-2); /* demo 内层边白 .78 */
   --mask: rgba(12, 13, 15, 0.45);
 
   --text: var(--ink);
@@ -145,6 +187,8 @@
   --radius-bubble-out: 18px;
   --bubble-radius: 18px;
   --bubble-radius-me: 18px;
+  --bubble-corner: 6px; /* 靠头像侧上角（玻璃包设 12 与 demo 四角同圆） */
+  --bubble-corner-me: 6px;
   --bubble-border-width: 0px;
   --bubble-border-color: transparent;
   --bubble-tail-size: 0px;
@@ -260,8 +304,7 @@
   --warn: #e8a93d; /* 深底 8.62:1 */
   --danger: #e07a76; /* 深底 6.12:1 */
 
-  /* --glass 默认 var(--surface) 随深色 surface 自动跟随，此处不覆盖 */
-  --glass-strong: rgba(29, 31, 34, 0.93);
+  /* --glass/--glass-strong 默认 var(--surface) 随深色 surface 自动跟随，此处不覆盖 */
   --glass-cover: rgba(29, 31, 34, 0.86);
   --mask: rgba(0, 0, 0, 0.55);
   --ok-soft: rgba(46, 158, 91, 0.16);
@@ -295,7 +338,6 @@
   --ok: #4cc38a; /* 深底 8.04:1 */
   --warn: #e8a93d; /* 深底 8.62:1 */
   --danger: #e07a76; /* 深底 6.12:1 */
-    --glass-strong: rgba(29, 31, 34, 0.93);
     --glass-cover: rgba(29, 31, 34, 0.86);
     --mask: rgba(0, 0, 0, 0.55);
     --ok-soft: rgba(46, 158, 91, 0.16);
@@ -331,6 +373,27 @@
     --glass: var(--surface) !important;
     --glass-search: var(--surface-2) !important;
     --bubble-other: var(--surface-2) !important;
+    /* 1.0.24：顶栏回不透明、ambient/rim/edge 一并撤（无黑边、无半透糊字） */
+    --glass-topbar: var(--bg) !important;
+    --bg-ambient: none !important;
+    --glass-rim: inset 0 1px 0 transparent !important;
+    --glass-edge: transparent !important;
+    /* 审计补：sheen/外影/内层一并撤，悬浮胶囊回不透明平底（旧假玻璃
+       口径：白底+hairline、无模糊无高光），形状保留不跳版式 */
+    --glass-sheen: none !important;
+    --glass-bar-shadow: 0 0 0 transparent !important;
+    --glass-card-shadow: 0 0 0 transparent !important;
+    --glass-composer: var(--surface) !important;
+    --glass-input: var(--surface-2) !important;
+    --glass-plus: var(--surface-2) !important;
+    --glass-sheet: var(--surface) !important;
+    --glass-border: var(--line) !important;
+    --glass-search-border: transparent !important;
+    --glass-input-border: var(--line-2) !important;
+    --glass-strong: var(--surface) !important;
+    --glass-blur: 0px !important;
+    --glass-saturate: 100% !important;
+    --bubble-blur: 0px !important;
   }
 }
 @media (prefers-reduced-transparency: reduce) {
@@ -338,6 +401,26 @@
     --glass: var(--surface) !important;
     --glass-search: var(--surface-2) !important;
     --bubble-other: var(--surface-2) !important;
+    --glass-topbar: var(--bg) !important;
+    --bg-ambient: none !important;
+    --glass-rim: inset 0 1px 0 transparent !important;
+    --glass-edge: transparent !important;
+    /* 审计补：sheen/外影/内层一并撤，悬浮胶囊回不透明平底（旧假玻璃
+       口径：白底+hairline、无模糊无高光），形状保留不跳版式 */
+    --glass-sheen: none !important;
+    --glass-bar-shadow: 0 0 0 transparent !important;
+    --glass-card-shadow: 0 0 0 transparent !important;
+    --glass-composer: var(--surface) !important;
+    --glass-input: var(--surface-2) !important;
+    --glass-plus: var(--surface-2) !important;
+    --glass-sheet: var(--surface) !important;
+    --glass-border: var(--line) !important;
+    --glass-search-border: transparent !important;
+    --glass-input-border: var(--line-2) !important;
+    --glass-strong: var(--surface) !important;
+    --glass-blur: 0px !important;
+    --glass-saturate: 100% !important;
+    --bubble-blur: 0px !important;
   }
 }
 

@@ -2854,17 +2854,22 @@ img.avatar { display: block; }
   font-size: var(--fs-sub);
   white-space: nowrap;
 }
-.chat-page .chat-ctxbar { padding: 6px var(--page-x) 0; }
+.chat-page .chat-ctxbar { padding: 6px calc(var(--page-x) - min(var(--glass-float-x), 6px)) 0; }
 .chat-page .chat-inputbar {
-  padding: 2px var(--sp-3) calc(6px + max(var(--safe-bottom), var(--bottom-padding, 0px)));
+  /* 与 chat.css 同公式（本层后加载，勿只改一处）：默认 2/6+safe，悬浮 10/10 */
+  padding: calc(2px + min(var(--glass-float-bottom), 8px)) var(--sp-3)
+    calc(6px + max(var(--safe-bottom), var(--bottom-padding, 0px))
+      - min(max(var(--safe-bottom), var(--bottom-padding, 0px)), calc(var(--glass-float-bottom) * 2))
+      + min(var(--glass-float-bottom), 4px));
 }
 /* 输入胶囊高 44（1.0.18 模块A）：单行总高 44 = 边框 2 + 上下 padding 3+3
    + textarea 36；多行 textarea 长高（max-height 内滚），图标贴底。
    注意：ChatPage 自适应高 JS 钳制 min 46 需同步改 36，否则内联高撑回 54。 */
 .chat-page .chat-pill {
-  min-height: 44px;
-  padding: 3px 4px 3px 14px;
-  border-radius: 22px;
+  min-height: calc(44px - min(var(--glass-float-x), 2px));
+  padding: calc(3px - min(var(--glass-float-x), 1px)) 4px
+    calc(3px - min(var(--glass-float-x), 1px)) 14px;
+  border-radius: calc(22px - min(var(--glass-float-x), 1px));
 }
 .chat-page .chat-input {
   min-height: 36px;
@@ -2877,13 +2882,17 @@ img.avatar { display: block; }
   min-height: 36px;
 }
 .chat-page .send-button {
-  width: 32px;
-  height: 32px;
-  min-width: 32px;
-  min-height: 32px;
+  width: calc(32px + min(var(--glass-float-x), 4px));
+  height: calc(32px + min(var(--glass-float-x), 4px));
+  min-width: calc(32px + min(var(--glass-float-x), 4px));
+  min-height: calc(32px + min(var(--glass-float-x), 4px));
   margin-bottom: 2px;
 }
-.chat-page .chat-plus-btn { width: 36px; height: 44px; min-height: 44px; }
+.chat-page .chat-plus-btn {
+  width: calc(36px + min(var(--glass-float-x), 2px));
+  height: calc(44px - min(var(--glass-float-x), 6px));
+  min-height: calc(44px - min(var(--glass-float-x), 6px));
+}
 /* 胶囊图标缩小（覆盖 tsx size 属性的 svg 宽高） */
 .chat-page .chat-plus-btn svg { width: 20px; height: 20px; }
 .chat-page .chat-pill-btn svg { width: 18px; height: 18px; }
@@ -3068,28 +3077,39 @@ img.avatar { display: block; }
       安全区上只在此叠一次（壳已去掉上下 padding） —— */
 .page-scroll > .page-header {
   position: sticky;
-  top: 0;
+  /* 1.0.24 审计：安全区+悬浮间隙走 sticky top/margin，玻璃包 float 一开
+     即悬浮胶囊（demo margin 6/14、圆角 29）；默认 gap=0 与原
+     padding-top 版式等位。shell.css 同名口径同步，勿只改一处。 */
+  top: calc(var(--safe-top) + var(--glass-float-gap));
   z-index: 6;
-  background: var(--bg);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
+  margin: calc(var(--safe-top) + var(--glass-float-gap)) var(--glass-float-x) 0;
+  border-radius: var(--glass-float-radius);
+  background-color: var(--glass-topbar);
+  background-image: var(--glass-sheen);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  box-shadow: var(--glass-rim), inset 0 0 0 1px var(--glass-edge), var(--glass-bar-shadow);
   border-bottom: none;
-  padding-top: var(--safe-top);
+  padding-top: 0;
 }
-/* 二级页滚动区有 page-x 内边距：顶栏负边距拉满整宽 */
+/* 二级页滚动区有 page-x 内边距：默认负边距拉满整宽，悬浮时留 float-x */
 .secondary-page .page-scroll > .page-header {
-  margin: 0 calc(-1 * var(--page-x));
+  margin: calc(var(--safe-top) + var(--glass-float-gap))
+    calc(var(--glass-float-x) - var(--page-x)) 0;
 }
 .page-header {
-  background: var(--bg);
-  -webkit-backdrop-filter: none;
-  backdrop-filter: none;
+  border-radius: var(--glass-float-radius);
+  background-color: var(--glass-topbar);
+  background-image: var(--glass-sheen);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  box-shadow: var(--glass-rim), inset 0 0 0 1px var(--glass-edge), var(--glass-bar-shadow);
   border-bottom: none;
 }
 .page-header__row {
   position: relative;
-  height: var(--top-h);
-  padding: 0 var(--page-x);
+  height: var(--glass-top-h);
+  padding: 0 var(--glass-bar-pad-x);
 }
 .page-header__title {
   font-size: var(--fs-title);
@@ -3109,11 +3129,11 @@ img.avatar { display: block; }
 }
 /* 通讯录分组标题 sticky 让位顶栏（含安全区），不被顶栏盖住 */
 .contacts-scroll .contact-group__title {
-  top: calc(var(--top-h) + var(--safe-top) + 48px);
+  top: calc(var(--glass-top-h) + var(--safe-top) + var(--glass-float-gap) + 48px);
   z-index: 3;
 }
 .alpha-anchor {
-  scroll-margin-top: calc(var(--top-h) + var(--safe-top) + 96px);
+  scroll-margin-top: calc(var(--glass-top-h) + var(--safe-top) + var(--glass-float-gap) + 96px);
   height: 0;
 }
 /* 字母索引：悬浮右缘、密度对齐 demo（20px 钮），不顶出空白 */
@@ -3528,8 +3548,9 @@ img, video { max-width: 100%; }
 /* 安全区只叠一次（续）：聊天顶栏/引导页顶部各叠一次；
    抽屉外壳与 body 原各叠一次 safe-bottom → 只留 body 一处 */
 .chat-page .chat-topbar {
-  height: calc(var(--top-h) + var(--safe-top));
-  padding-top: var(--safe-top);
+  /* 审计：安全区走 chat.css margin，此处勿再叠 padding-top/height */
+  height: var(--glass-top-h);
+  padding-top: 0;
 }
 .onboarding {
   padding-top: calc(var(--sp-5) + var(--safe-top));
@@ -3685,7 +3706,9 @@ img, video { max-width: 100%; }
 }
 /* 引导：顶栏形态（demo topbar 返回+标题），正文不再重复大标题；步骤卡标题含序号，藏数字圆 */
 [data-testid="page-onboarding"] { padding-top: 0; }
-[data-testid="page-onboarding"] .page-header { margin: 0 calc(-1 * var(--page-x)); }
+[data-testid="page-onboarding"] .page-header {
+  margin: calc(var(--safe-top) + var(--glass-float-gap)) calc(var(--glass-float-x) - var(--page-x)) 0;
+}
 [data-testid="page-onboarding"] .onboarding__step-num { display: none; }
 [data-testid="page-onboarding"] .onboarding__body--steps { padding-top: var(--sp-4); }
 /* 动态发布：位置行 setrow 形（label 左、值右对齐）+ 谁可以看 seg 宽150（demo mc-vis） */
@@ -4376,3 +4399,102 @@ button.toggle.is-on::after, .toggle[role="switch"][aria-checked="true"]::after,
 }
 .chat-skeleton-wrap { flex: 1; display: flex; padding: 0 var(--page-x) var(--sp-4); }
 .chat-skeleton-wrap .iso-skeleton { flex: 1; }
+
+/* —— 1.0.24 插件详情：预览大图置顶 + 作者行（审计对 demo plugin-detail：
+   预览高 325/圆角 12/边 line/外影 + 玻璃徽标；作者卡 accent-soft 底、
+   圆角 12、44 圆头像实色 accent、名 17.5/700） —— */
+.plugin-detail__preview-wrap {
+  position: relative;
+  margin: 0 0 var(--sp-3);
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid var(--line);
+  box-shadow: 0 10px 26px rgba(71, 107, 156, 0.16);
+  background: var(--surface-2);
+}
+.plugin-detail__preview {
+  display: block;
+  width: 100%;
+  height: 325px;
+  max-height: 325px;
+  object-fit: cover;
+  object-position: top;
+  border: none;
+  border-radius: 0;
+  background: var(--surface-2);
+  margin: 0;
+}
+.plugin-detail__preview-badge {
+  position: absolute;
+  left: 12px;
+  bottom: 12px;
+  padding: 5px 11px;
+  border-radius: 13px;
+  font-size: var(--fs-cap);
+  color: var(--ink);
+  background-color: rgba(255, 255, 255, 0.58);
+  background-image: var(--glass-sheen);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  border: 1px solid rgba(255, 255, 255, 0.78);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.95), 0 6px 16px rgba(71, 107, 156, 0.18);
+  pointer-events: none;
+}
+.plugin-author {
+  display: flex;
+  align-items: center;
+  gap: var(--sp-3);
+  padding: 11px 14px;
+  margin: 0 0 var(--sp-3);
+  border-radius: 12px;
+  background: var(--accent-soft);
+  border: 1px solid var(--accent-soft);
+  box-shadow: inset 0 0 0 1px var(--accent-soft);
+}
+.plugin-author__avatar {
+  flex: none;
+  width: 44px;
+  height: 44px;
+  display: grid;
+  place-items: center;
+  border-radius: 50%;
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: 19px;
+  font-weight: var(--fw-semibold);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.45), 0 4px 12px rgba(71, 107, 156, 0.35);
+}
+.plugin-author__text { flex: 1; min-width: 0; }
+.plugin-author__name {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 17.5px;
+  font-weight: var(--fw-bold);
+  color: var(--ink);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.plugin-author__sub { color: var(--ink-2); font-size: var(--fs-cap); margin-top: 2px; }
+/* 官方标识：demo 为认证章，应用内保留文字标（可读性），accent 实色 */
+.plugin-author__official {
+  flex: none;
+  padding: 1px 7px;
+  border-radius: var(--r-pill);
+  background: var(--accent);
+  color: var(--accent-ink);
+  font-size: calc(10px * var(--font-scale, 1));
+  font-weight: var(--fw-semibold);
+  line-height: 1.6;
+}
+/* 市场列表行作者（meta 行内，作者名加重便于扫读） */
+.plugin-row__author { color: var(--ink-2); font-weight: var(--fw-semibold); }
+/* 抽屉玻璃面（forms.css .sheet 在 base 之后，此处 social 最后加载压回；
+   默认 --glass-sheet=surface 零变化，玻璃包白 .88+blur20） */
+.sheet {
+  background-color: var(--glass-sheet);
+  background-image: var(--glass-sheen);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+}

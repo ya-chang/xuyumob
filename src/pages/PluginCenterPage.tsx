@@ -93,6 +93,16 @@ const SLOT_LABEL: Record<string, string> = {
   "market.prompt-packs": "提示词市场",
 };
 
+/** 官方作者标识（仅展示，不提升信任等级）：后端判定 official，或市场条目
+ *  来自官方 registry 且作者为「絮语官方」。本地导入包自称官方不显示，
+ *  防 manifest 作者名冒充；信任/受限逻辑仍只认后端 trust（plugin-trust）。 */
+export function isOfficialAuthor(
+  item: Pick<MarketItem, "author" | "trust">,
+  fromMarket: boolean,
+): boolean {
+  return item.trust === "official" || (fromMarket && item.author?.trim() === "絮语官方");
+}
+
 function fmtSize(bytes: number): string {
   if (!bytes || bytes <= 0) return "—";
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))}KB`;
@@ -607,8 +617,9 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                             </span>
                           ) : null}
                         </span>
-                        <span className="provider-row__meta">
-                          v{p.version} · {p.enabled ? "已启用" : "已停用"}
+                        <span className="provider-row__meta" data-testid={`p11-installed-author-${p.id}`}>
+                          <span className="plugin-row__author">{p.author?.trim() || "未知作者"}</span>
+                          {" "}· v{p.version} · {p.enabled ? "已启用" : "已停用"}
                           {p.kind === "prompt" ? ` · 范围：${effectivePluginScope(p) === "global" ? "全局" : "单朋友"}` : ""}
                         </span>
                       </button>
@@ -719,9 +730,14 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                         <span className="entry-grid__badge">{KIND_LABEL[m.kind]}</span>
                         {installedIds.has(m.id) ? <span className="badge">已安装</span> : null}
                       </span>
-                      <span className="provider-row__meta">
-                        {m.description} · {fmtSize(m.size)} · v{m.version}
+                      <span className="provider-row__meta" data-testid={`p11-item-author-${m.id}`}>
+                        <span className="plugin-row__author">{m.author?.trim() || "未知作者"}</span>
+                        {isOfficialAuthor(m, true) ? (
+                          <span className="plugin-author__official">官方作者</span>
+                        ) : null}
+                        {" "}· v{m.version} · {fmtSize(m.size)}
                       </span>
+                      <span className="provider-row__meta">{m.description}</span>
                     </span>
                     <Icon name="chevron-right" size={18} className="entry-row__chevron" />
                   </button>
@@ -740,19 +756,42 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
 
       {detail ? (
         <Sheet onClose={() => setDetail(null)} testId="p11-detail" closeDisabled={busy === detail.id || toggling != null} title={<>{detail.name}</>}>
-            <p className="field-note">
-              v{detail.version} · {detail.author || "未知作者"} · {KIND_LABEL[detail.kind]} · {fmtSize(detail.size)}
-            </p>
-            <p>{detail.description}</p>
             {detail.previewUrl && detail.previewUrl.startsWith("https://") ? (
-              <img
-                src={detail.previewUrl}
-                alt={`${detail.name} 预览`}
-                data-testid="p11-detail-preview"
-                className="plugin-detail__preview"
-                onError={hideBrokenImg}
-              />
+              <div className="plugin-detail__preview-wrap">
+                <img
+                  src={detail.previewUrl}
+                  alt={`${detail.name} 预览`}
+                  data-testid="p11-detail-preview"
+                  className="plugin-detail__preview"
+                  onError={(e) => {
+                    // 整包隐藏（含玻璃徽标），不留空框
+                    const wrap = e.currentTarget.parentElement;
+                    if (wrap) wrap.style.display = "none";
+                    else hideBrokenImg(e);
+                  }}
+                />
+                <span className="plugin-detail__preview-badge">装上后 · 预览</span>
+              </div>
             ) : null}
+            <div className="plugin-author" data-testid="p11-detail-author">
+              <span className="plugin-author__avatar" aria-hidden="true">
+                {(detail.author?.trim() || "未").slice(0, 1)}
+              </span>
+              <span className="plugin-author__text">
+                <span className="plugin-author__name">
+                  {detail.author?.trim() || "未知作者"}
+                  {isOfficialAuthor(detail, detailKind === "market") ? (
+                    <span className="plugin-author__official" data-testid="p11-detail-official">官方作者</span>
+                  ) : null}
+                </span>
+                <span className="plugin-author__sub">
+                  {isOfficialAuthor(detail, detailKind === "market")
+                    ? `官方发布 · 持续维护 · v${detail.version}`
+                    : `插件作者 · v${detail.version} · ${KIND_LABEL[detail.kind]} · ${fmtSize(detail.size)}`}
+                </span>
+              </span>
+            </div>
+            <p>{detail.description}</p>
             {detail.kind === "prompt" ? (
               <p className="field-note" data-testid="p11-detail-scope">
                 生效范围：{detail.scope === "global" ? "全局（所有朋友共用）" : `仅指定朋友（${detail.scope ?? ""}）`}，

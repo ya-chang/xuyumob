@@ -141,15 +141,36 @@ fn theme_vars_whitelist_rejects_escaping_keys() {
         ("variables.json", vars2.as_bytes()),
     ]);
     assert!(install(&conn, &root, &bad2).is_err());
-    // 合法五段变量可装可读
-    let vars3 = "{\"--color-accent\":\"#2f6fed\",\"--radius-md\":\"12px\"}";
+    // 1.0.24：--bg-ambient 带 url（空白绕过）/ image-set 外链被拒
+    for evil in [
+        "{\"--bg-ambient\":\"url (https://evil/x.png)\"}",
+        "{\"--bg-ambient\":\"image-set(https://evil/x.png 1x)\"}",
+        "{\"--glass-rim\":\"inset 0 1px 0 url(https://evil)\"}",
+    ] {
+        let bad = build_zip(&[
+            ("manifest.json", &manifest_json("theme", "")),
+            ("variables.json", evil.as_bytes()),
+        ]);
+        assert!(install(&conn, &root, &bad).is_err(), "应拒: {evil}");
+    }
+    // 合法五段变量 + 1.0.24 玻璃扩展变量（渐变 ambient 合法）可装可读
+    // 审计：ambient 多光斑渐变（>200 字符）+ 悬浮胶囊变量可装；>400 仍拒
+    let vars3 = "{\"--color-accent\":\"#476b9c\",\"--glass-saturate\":\"160%\",\"--glass-float-x\":\"14px\",\"--glass-rim\":\"inset 0 1px 0 rgba(255,255,255,0.95),inset 0 -1px 0 rgba(255,255,255,0.38)\",\"--glass-edge\":\"rgba(255,255,255,0.78)\",\"--bg-ambient\":\"radial-gradient(320px at 8% 0%,rgba(150,175,205,.42),transparent 68%),radial-gradient(300px at 105% 32%,rgba(170,190,214,.46),transparent 68%),radial-gradient(320px at 0% 62%,rgba(158,182,208,.42),transparent 68%),linear-gradient(180deg,#f2f4f6,#e9edf1 55%,#eef1f4)\"}";
+    let too_long = format!("{{\"--bg-ambient\":\"{}\"}}", "radial-gradient(red,blue),".repeat(20));
+    let bad3 = build_zip(&[
+        ("manifest.json", &manifest_json("theme", "")),
+        ("variables.json", too_long.as_bytes()),
+    ]);
+    assert!(install(&conn, &root, &bad3).is_err(), "超 400 字符应拒");
     let good = build_zip(&[
         ("manifest.json", &manifest_json("theme", "")),
         ("variables.json", vars3.as_bytes()),
     ]);
     install(&conn, &root, &good).unwrap();
     let vars = theme_variables(&root, "demo-theme").unwrap();
-    assert_eq!(vars["--color-accent"], "#2f6fed");
+    assert_eq!(vars["--color-accent"], "#476b9c");
+    assert_eq!(vars["--glass-saturate"], "160%");
+    assert!(vars["--bg-ambient"].as_str().unwrap().contains("radial-gradient"));
 }
 
 #[test]

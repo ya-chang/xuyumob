@@ -76,7 +76,10 @@ img {
   max-width: min(560px, 100vw);
   margin-inline: auto;
   margin-inline: auto;
-  background: var(--bg);
+  /* 1.0.24 环境渐变：ambient 默认 none=现纯色底零变化；主题包设极淡渐变后
+     铺满壳层，供底栏/搜索等玻璃面 backdrop 折射（stage 已透明透出此处）。 */
+  background-color: var(--bg);
+  background-image: var(--bg-ambient);
   padding-left: var(--safe-left);
   padding-right: var(--safe-right);
   overflow-x: hidden;
@@ -91,7 +94,8 @@ img {
   display: flex;
   min-height: 0;
   position: relative;
-  background: var(--bg);
+  /* 1.0.24：透明透出 app-shell 的 --bg + ambient（默认 none，视觉不变） */
+  background: transparent;
 }
 
 .tab-panel {
@@ -125,8 +129,11 @@ img {
   flex-direction: column;
   min-width: 0;
   min-height: 0;
-  /* 不透明底 + 独立层叠上下文：picker 打开时页面状态不与下层混叠 */
-  background: var(--bg);
+  /* 不透明底 + 独立层叠上下文：picker 打开时页面状态不与下层混叠。
+     1.0.24：底色之上叠 ambient（默认 none），二级页/聊天顶栏与输入玻璃面
+     在此折射；聊天自定义背景图仍盖在 chat-scroll 上，优先级不变。 */
+  background-color: var(--bg);
+  background-image: var(--bg-ambient);
   isolation: isolate;
   z-index: 2;
 }
@@ -140,16 +147,24 @@ img {
   min-height: 0;
 }
 
-/* —— 顶栏（定版 Demo .topbar：52px 纯白平铺、无底边、无毛玻璃、标题 17/500）—— */
+/* —— 顶栏（定版 Demo .topbar：52px 纯白平铺、无底边、标题 17/500；
+   1.0.24 审计：安全区改走 margin，玻璃包 float 变量一开即悬浮胶囊
+   （demo margin 6/14、高 58、圆角 29），默认 float=0 与原版式等高）—— */
 .topbar {
-  height: calc(var(--top-h) + var(--safe-top));
-  padding: var(--safe-top) var(--page-x) 0;
+  height: var(--glass-top-h);
+  margin: calc(var(--safe-top) + var(--glass-float-gap)) var(--glass-float-x) 0;
+  padding: 0 var(--glass-bar-pad-x);
   display: flex;
   align-items: center;
   gap: var(--sp-2);
   position: relative;
   z-index: 6;
-  background: var(--bg);
+  border-radius: var(--glass-float-radius);
+  background-color: var(--glass-topbar);
+  background-image: var(--glass-sheen);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  box-shadow: var(--glass-rim), inset 0 0 0 1px var(--glass-edge), var(--glass-bar-shadow);
   border-bottom: none;
   flex-shrink: 0;
 }
@@ -194,7 +209,8 @@ img {
 /* 顶栏下的副内容区（搜索框/封面/提示条） */
 .topbar__sub {
   padding: 0;
-  background: var(--bg);
+  /* 顶栏附加区在 header 玻璃面内：透明避免半透双叠（默认同 --bg，零变化） */
+  background: transparent;
   border-bottom: none;
   position: relative;
   z-index: 6;
@@ -291,7 +307,12 @@ img {
   max-width: min(560px, 100vw);
   margin-inline: auto;
   max-height: 82dvh;
-  background: var(--surface);
+  /* 1.0.24 审计：抽屉玻璃面（默认 --glass-sheet=surface 零变化；
+     玻璃包白 .88 + blur20，插件详情大预览/作者行在此面内） */
+  background-color: var(--glass-sheet);
+  background-image: var(--glass-sheen);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
   border-radius: var(--radius-2xl) var(--radius-2xl) 0 0;
   padding: var(--space-2) var(--space-5) calc(var(--space-5) + var(--safe-bottom));
   overflow-y: auto;

@@ -60,9 +60,12 @@ const THEME_VAR_PREFIXES: [&str; 7] = [
     "--glass-",
     "--bubble-",
 ];
-/// 精确变量名（无段前缀的基础 token + --glass 本体，--glass- 前缀盖不住它）。
-const THEME_VAR_EXACT: [&str; 11] = [
+/// 精确变量名（无段前缀的基础 token + --glass 本体，--glass- 前缀盖不住它；
+/// 1.0.24 加 --bg-ambient 环境渐变，--glass-saturate/rim/edge/topbar
+/// 已被 --glass- 前缀覆盖，不必逐个登记）。
+const THEME_VAR_EXACT: [&str; 12] = [
     "--glass",
+    "--bg-ambient",
     "--bg",
     "--surface",
     "--surface-2",
@@ -455,8 +458,16 @@ fn check_theme_variables(json_text: &str) -> Result<serde_json::Value, DbError> 
         }
         let s = v.as_str().ok_or_else(|| err(format!("主题变量 {k} 的值必须是字符串")))?;
         let lower = s.to_ascii_lowercase();
-        if s.len() > 200
-            || lower.contains("url(")
+        // 防空白绕过：url ( / u r l ( 等去空白后仍须命中；image-set/cross-fade
+        // 可内嵌外链图（--bg-ambient 渐变值尤其要防），一并拒。渐变本身合法。
+        let compact: String = lower.chars().filter(|c| !c.is_whitespace()).collect();
+        // 值长上限 400（审计：真玻璃 ambient 多光斑渐变约 340 字符，
+        // 200 装不下；url/image-set 等外链仍全拒，上限只防滥用体积）
+        if s.len() > 400
+            || compact.contains("url(")
+            || compact.contains("image-set(")
+            || compact.contains("cross-fade(")
+            || compact.contains("element(")
             || lower.contains("@import")
             || lower.contains("expression")
             || lower.contains("javascript:")

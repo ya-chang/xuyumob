@@ -13,7 +13,9 @@
   min-width: 0;
   min-height: 0;
   position: relative;
-  background: var(--bg);
+  /* 1.0.24：透明透出 secondary-page 的 --bg+ambient（默认 none 零变化）；
+     自定义聊天背景图在 chat-scroll 内联层，不受影响。 */
+  background: transparent;
   isolation: isolate;
 }
 
@@ -28,12 +30,20 @@
 
 /* —— 顶栏（Demo .topbar+.chat-head）：52 高、无底边、返回+显示名17/500+8 状态点+三点 —— */
 .chat-page .chat-topbar {
-  height: var(--top-h);
-  padding: 0 var(--page-x);
+  /* 1.0.24 审计悬浮顶栏：安全区走 margin，默认 float=0 等高零变化；
+     玻璃包 margin 6/14、高 58、圆角 29（demo .topbar .62 强玻璃） */
+  height: var(--glass-top-h);
+  margin: calc(var(--safe-top) + var(--glass-float-gap)) var(--glass-float-x) 0;
+  padding: 0 var(--glass-bar-pad-x);
   display: flex;
   align-items: center;
   gap: var(--sp-2);
-  background: var(--bg);
+  border-radius: var(--glass-float-radius);
+  background-color: var(--glass-topbar);
+  background-image: var(--glass-sheen);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  box-shadow: var(--glass-rim), inset 0 0 0 1px var(--glass-edge), var(--glass-bar-shadow);
   border-bottom: none;
   flex-shrink: 0;
   z-index: 6;
@@ -136,11 +146,15 @@
 }
 
 .chat-page .chat-empty__greeting {
-  background: var(--bubble-other);
+  background-color: var(--bubble-other);
+  background-image: var(--glass-sheen);
+  -webkit-backdrop-filter: blur(var(--bubble-blur, 0px)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--bubble-blur, 0px)) saturate(var(--glass-saturate));
+  box-shadow: var(--glass-rim), inset 0 0 0 1px var(--glass-edge), var(--glass-card-shadow);
   color: var(--ink);
   border: none;
-  border-radius: 18px;
-  border-top-left-radius: 6px;
+  border-radius: var(--bubble-radius, 18px);
+  border-top-left-radius: var(--bubble-corner);
   padding: 10px 14px;
   font-size: var(--fs-body);
   line-height: var(--lh-bubble);
@@ -275,7 +289,7 @@
   min-width: 0;
   background: var(--bubble-other);
   color: var(--ink);
-  border-top-left-radius: 6px;
+  border-top-left-radius: var(--bubble-corner);
 }
 
 .chat-page .msg-row--mine .msg-bubble,
@@ -283,17 +297,22 @@
   background: var(--bubble-self);
   color: var(--bubble-self-text, var(--ink));
   border-radius: var(--bubble-radius-me, 18px);
-  border-top-left-radius: 18px;
-  border-top-right-radius: 6px;
+  border-top-left-radius: var(--bubble-radius-me, 18px);
+  border-top-right-radius: var(--bubble-corner-me);
+  /* demo 己方实色蓝灰 + 外影；默认 card-shadow 透明零变化 */
+  box-shadow: var(--glass-card-shadow);
 }
 
 .chat-page .msg-bubble--friend {
-  background: var(--bubble-other);
+  background-color: var(--bubble-other);
   color: var(--ink);
   /* 1.0.22 玻璃面：--bubble-other 默认不透明现值、--bubble-blur 默认 0，
-     玻璃包改半透 + 设 --bubble-blur 后才模糊；无支持时 tokens 回退不透明。 */
-  -webkit-backdrop-filter: blur(var(--bubble-blur, 0px)) saturate(110%);
-  backdrop-filter: blur(var(--bubble-blur, 0px)) saturate(110%);
+     玻璃包改半透 + 设 --bubble-blur 后才模糊；无支持时 tokens 回退不透明。
+     saturate 走变量（默认 100% 恒等，玻璃包 160%），rim/edge 默认透明零变化。 */
+  -webkit-backdrop-filter: blur(var(--bubble-blur, 0px)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--bubble-blur, 0px)) saturate(var(--glass-saturate));
+  background-image: var(--glass-sheen);
+  box-shadow: var(--glass-rim), inset 0 0 0 1px var(--glass-edge), var(--glass-card-shadow);
 }
 /* 气泡小尾巴（外观页开关，--bubble-tail-size 0=关）：靠头像侧三角，色随气泡填充；
    描边模式下尾巴色随边框色。 */
@@ -319,6 +338,8 @@
 
 .chat-page .msg-bubble--emoji {
   background: transparent;
+  background-image: none;
+  box-shadow: none;
   padding: 0;
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
@@ -447,12 +468,13 @@
   max-width: 100%;
   margin: 2px 0 4px;
   padding: 10px 14px;
-  background: var(--bubble-other);
-  -webkit-backdrop-filter: blur(var(--bubble-blur, 0px)) saturate(110%);
-  backdrop-filter: blur(var(--bubble-blur, 0px)) saturate(110%);
+  background-color: var(--bubble-other);
+  -webkit-backdrop-filter: blur(var(--bubble-blur, 0px)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--bubble-blur, 0px)) saturate(var(--glass-saturate));
+  box-shadow: var(--glass-rim), inset 0 0 0 1px var(--glass-edge);
   border: none;
   border-radius: var(--bubble-radius, 18px);
-  border-top-left-radius: 6px;
+  border-top-left-radius: var(--bubble-corner);
   font-size: var(--fs-sub);
   color: var(--ink-2);
   line-height: 1.7;
@@ -635,9 +657,14 @@
   display: inline-flex;
   gap: 4px;
   align-items: center;
-  background: var(--bubble-other);
-  border-radius: 18px;
-  border-top-left-radius: 6px;
+  /* 审计补：typing 与 AI 气泡同玻璃面（原只借半透底、无模糊无高光） */
+  background-color: var(--bubble-other);
+  background-image: var(--glass-sheen);
+  -webkit-backdrop-filter: blur(var(--bubble-blur, 0px)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--bubble-blur, 0px)) saturate(var(--glass-saturate));
+  box-shadow: var(--glass-rim), inset 0 0 0 1px var(--glass-edge), var(--glass-card-shadow);
+  border-radius: var(--bubble-radius, 18px);
+  border-top-left-radius: var(--bubble-corner);
   padding: 14px 16px;
 }
 
@@ -748,8 +775,9 @@
   display: block;
   width: 100%;
   margin: 0;
-  padding: 4px var(--page-x) 0;
-  background: var(--bg);
+  padding: 4px calc(var(--page-x) - min(var(--glass-float-x), 6px)) 0;
+  /* 透明透出 ambient（默认下层 --bg 同色零变化；原 --bg 实底会截断光斑） */
+  background: transparent;
   border: none;
   border-radius: 0;
   text-align: left;
@@ -937,29 +965,47 @@
   font-weight: var(--fw-semibold);
 }
 
-/* —— 输入区（Demo .composer）：padding 4/12/8(+安全区)、gap 8、＋在胶囊外 —— */
+/* —— 输入区：默认 padding 4/12/8(+安全区)、＋在胶囊外（定版）；
+   1.0.24 审计：玻璃包 float 一开，外层即 demo .bottombar 悬浮胶囊
+   （margin 14/底 24、圆角 32、白 .62 强玻璃），＋与内层输入同为
+   白 .42 内层玻璃。float=0 时 margin/padding/底色逐项回现值。 —— */
 .chat-page .chat-inputbar {
   flex: none;
   display: flex;
   align-items: flex-end;
   gap: var(--sp-2);
-  margin: 0;
-  padding: var(--sp-1) var(--sp-3) calc(var(--sp-2) + max(var(--safe-bottom), var(--bottom-padding, 0px)));
-  background: var(--bg);
+  margin: min(var(--glass-float-bottom), 6px) var(--glass-float-x)
+    calc(max(var(--glass-float-bottom),
+      min(max(var(--safe-bottom), var(--bottom-padding, 0px)), calc(var(--glass-float-bottom) * 2))));
+  /* 默认 2/12/6+safe（social 覆盖层同值）；悬浮时上下各 10（外高 64） */
+  padding: calc(2px + min(var(--glass-float-bottom), 8px)) var(--sp-3)
+    calc(6px + max(var(--safe-bottom), var(--bottom-padding, 0px))
+      - min(max(var(--safe-bottom), var(--bottom-padding, 0px)), calc(var(--glass-float-bottom) * 2))
+      + min(var(--glass-float-bottom), 4px));
+  background-color: var(--glass-composer);
+  background-image: var(--glass-sheen);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
   border: none;
-  border-radius: 0;
-  box-shadow: none;
+  border-radius: var(--glass-float-radius-bottom);
+  box-shadow: var(--glass-rim), inset 0 0 0 1px var(--glass-edge), var(--glass-bar-shadow);
 }
 
-/* ＋ 36 宽 × 44 高（1.0.18 模块A：与胶囊同高，图标 20） */
+/* ＋ 默认 36×44 透明；玻璃包 38 圆内层玻璃（demo .plus） */
 .chat-page .chat-plus-btn {
-  width: 36px;
-  height: 44px;
-  min-height: 44px;
+  width: calc(36px + min(var(--glass-float-x), 2px));
+  height: calc(44px - min(var(--glass-float-x), 6px));
+  min-height: calc(44px - min(var(--glass-float-x), 6px));
+  margin-bottom: min(var(--glass-float-x), 3px);
   display: grid;
   place-items: center;
   color: var(--ink-2);
-  background: transparent;
+  border: none;
+  background-color: var(--glass-plus);
+  background-image: var(--glass-sheen);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  box-shadow: var(--glass-rim), inset 0 0 0 1px var(--glass-edge);
   border-radius: var(--r-pill);
   flex: none;
 }
@@ -972,20 +1018,23 @@
    + textarea 36；多行时 textarea 长高（max 98 内滚），图标贴底。
    圆角 22、1px line-2 边+柔影。ChatPage 自适应高钳制 min 46 需改 36。
    1.0.22 玻璃面：底色 --glass / 柔影 --glass-shadow 默认均为现值，
-   主题包改半透后 backdrop blur+saturate(110%) 显形；无支持时 tokens 回退不透明。 */
+   主题包改半透+设 blur/saturate 后 backdrop 才显形（默认 0px/100% 恒等）；无支持时 tokens 回退不透明。 */
 .chat-page .chat-pill {
   flex: 1;
   min-width: 0;
   display: flex;
   align-items: flex-end;
-  background: var(--glass);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(110%);
-  backdrop-filter: blur(var(--glass-blur)) saturate(110%);
-  border: 1px solid var(--line-2);
-  box-shadow: var(--glass-shadow);
-  border-radius: 22px;
-  padding: 3px 4px 3px 14px;
-  min-height: 44px;
+  /* 内层玻璃：默认 --glass-input=--glass 现值；玻璃包白 .42（demo .input） */
+  background-color: var(--glass-input);
+  background-image: var(--glass-sheen);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  border: 1px solid var(--glass-input-border);
+  box-shadow: var(--glass-rim), inset 0 0 0 1px var(--glass-edge), var(--glass-shadow);
+  border-radius: calc(22px - min(var(--glass-float-x), 1px));
+  padding: calc(3px - min(var(--glass-float-x), 1px)) 4px
+    calc(3px - min(var(--glass-float-x), 1px)) 14px;
+  min-height: calc(44px - min(var(--glass-float-x), 2px));
 }
 
 .chat-page .chat-input {
@@ -1018,6 +1067,7 @@
   display: grid;
   place-items: center;
   color: var(--ink-3);
+  border: none;
   background: transparent;
   border-radius: var(--r-pill);
   flex: none;
@@ -1034,10 +1084,12 @@
 
 /* 发送 32 圆（1.0.18 模块A：图标 15）：空=line-2 灰底，有内容=accent */
 .chat-page .send-button {
-  width: 32px;
-  height: 32px;
-  min-width: 32px;
-  min-height: 32px;
+  /* demo 发送 42 在外胶囊内、内层外；现结构在内层里，玻璃包放大到 36
+     为结构上限（42 需移 DOM，见 AUDIT 残留项） */
+  width: calc(32px + min(var(--glass-float-x), 4px));
+  height: calc(32px + min(var(--glass-float-x), 4px));
+  min-width: calc(32px + min(var(--glass-float-x), 4px));
+  min-height: calc(32px + min(var(--glass-float-x), 4px));
   margin-bottom: 2px;
   padding: 0;
   border: none;
