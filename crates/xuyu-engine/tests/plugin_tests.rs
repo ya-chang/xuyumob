@@ -431,7 +431,7 @@ fn theme_variants_inject_bubble_image_and_reject_bad() {
 // —— 1.0.24 两插件链路审计回归 ——
 
 #[test]
-fn audit_manual_reinstall_enables_auto_preserves_disabled() {
+fn audit_reinstall_preserves_disabled_state() {
     use xuyu_engine::plugin::install_governed;
     let tmp = tempfile::tempdir().unwrap();
     let conn = open_db(tmp.path());
@@ -441,11 +441,15 @@ fn audit_manual_reinstall_enables_auto_preserves_disabled() {
         ("variables.json", br##"{"--accent":"#476b9c"}"##),
     ]);
     install(&conn, &root, &zip).unwrap();
+    assert!(list_installed(&conn, &root).unwrap()[0].enabled, "新装默认启用");
     set_enabled(&conn, "demo-theme", false).unwrap();
-    // 手动重装/更新：启用（装完就应用，不再显示已装却不生效）
+    // 手动重装/重装修复：保停用态，不顺带启用应用主题（1.0.27）
+    install(&conn, &root, &zip).unwrap();
+    assert!(!list_installed(&conn, &root).unwrap()[0].enabled);
+    // 启用态重装同样保启用
+    set_enabled(&conn, "demo-theme", true).unwrap();
     install(&conn, &root, &zip).unwrap();
     assert!(list_installed(&conn, &root).unwrap()[0].enabled);
-    // 自动通道（官方钉扎命中才放行，此处用无 ui 的包 + 钉扎）：保停用态
     set_enabled(&conn, "demo-theme", false).unwrap();
     let (manifest, _) = validate_package(&zip).unwrap();
     let pin = xuyu_engine::plugin::official_digest(&manifest);
@@ -534,4 +538,73 @@ fn audit_official_digest_covers_variants() {
     forged2.variants[0].asset = "assets/a.webp".to_string();
     forged2.variants[0].name = "B".to_string();
     assert_ne!(xuyu_engine::plugin::official_digest(&forged2), pin);
+}
+
+// —— 1.0.27 链路修复：主题消费查签名 ——
+
+fn signed_theme_zip() -> Vec<u8> {
+    let vars: &[u8] = br##"{"--accent":"#476b9c","--bubble-radius":"12px"}"##;
+    let entries = vec![("variables.json".to_string(), vars.to_vec())];
+    let sig = xuyu_engine::plugin::package_signature(&entries);
+    let manifest = format!(
+        r#"{{"id":"demo-theme","name":"演示theme","version":"1.0.0","kind":"theme","author":"tester","description":"d","permissions":[],"scope":"","signature":"{sig}"}}"#
+    );
+    build_zip(&[("manifest.json", manifest.as_bytes()), ("variables.json", vars)])
+}
+
+#[test]
+fn chain_tampered_theme_variables_rejected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let conn = open_db(tmp.path());
+    let root = tmp.path().join("plugins");
+    install(&conn, &root, &signed_theme_zip()).unwrap();
+    // 未篡改：变量正常返回
+    let vars = theme_variables(&root, "demo-theme").unwrap();
+    assert_eq!(vars["--bubble-radius"], "12px");
+    // 落盘篡改 variables.json（白名单内）：消费拒绝，不应用篡改值
+    std::fs::write(
+        root.join("demo-theme/variables.json"),
+        br##"{"--accent":"#ff0000","--bubble-radius":"99px"}"##,
+    )
+    .unwrap();
+    let err = theme_variables(&root, "demo-theme").unwrap_err().to_string();
+    assert!(err.contains("签名校验失败"), "实际错误：{err}");
+    // list 同步标 unverified
+    let list = list_installed(&conn, &root).unwrap();
+    assert!(!list[0].verified);
+}
+
+#[test]
+fn chain_tampered_manifest_variants_rejected_against_registry() {
+    use xuyu_engine::plugin::theme_variables_variant_checked;
+    let tmp = tempfile::tempdir().unwrap();
+    let conn = open_db(tmp.path());
+    let root = tmp.path().join("plugins");
+    install(&conn, &root, &signed_theme_zip()).unwrap();
+    let registered = list_installed(&conn, &root).unwrap()[0].manifest.clone();
+    // 落盘改 manifest（签名不覆盖 manifest 本身）：加变体指向包内文件
+    let disk_manifest = std::fs::read_to_string(root.join("demo-theme/manifest.json")).unwrap();
+    let tampered = disk_manifest.replace(
+        r#""scope":"""#,
+        r##""scope":"","variants":[{"id":"x","name":"x","asset":"variables.json","textColor":"#000000"}]"##,
+    );
+    std::fs::write(root.join("demo-theme/manifest.json"), tampered).unwrap();
+    let err = theme_variables_variant_checked(&root, "demo-theme", None, Some(&registered))
+        .unwrap_err()
+        .to_string();
+    assert!(err.contains("签名校验失败"), "实际错误：{err}");
+}
+
+#[test]
+fn chain_unsigned_theme_variables_still_served() {
+    // 未签名包（用户手动装、受限运行）：主题变量照常，不因查签名误伤
+    let tmp = tempfile::tempdir().unwrap();
+    let conn = open_db(tmp.path());
+    let root = tmp.path().join("plugins");
+    let zip = build_zip(&[
+        ("manifest.json", &manifest_json("theme", "")),
+        ("variables.json", br##"{"--accent":"#476b9c"}"##),
+    ]);
+    install(&conn, &root, &zip).unwrap();
+    assert_eq!(theme_variables(&root, "demo-theme").unwrap()["--accent"], "#476b9c");
 }

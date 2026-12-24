@@ -13,6 +13,13 @@ export interface ThemeConfig {
   chatBg: string | null; // 全局聊天背景（压缩后 data URL）
   /** P11 主题包叠加变量（白名单已在 Rust 侧校验，含 1.0.22 玻璃/气泡/基础色变量）；空对象=未启用主题包 */
   cssVars?: Record<string, string>;
+  /** 1.0.27 链路修复：手调变量子集（cssVars 里属于用户而非主题包的键）。
+   *  随主题镜像进 settings/备份，是恢复后区分「手调」与「包变量」的溯源；
+   *  缺失（旧备份）时对账按手调键白名单保守保留，其余无包对应键清除。 */
+  cssUserVars?: Record<string, string>;
+  /** 1.0.27：已启用主题包叠加顺序（后者覆盖同名变量）。随主题进备份，
+   *  恢复/换机后冲突赢家不翻转；localStorage packOrder 为运行时副本。 */
+  packOrder?: string[];
 }
 
 /** 定版强调色五色（06 Demo）：蓝灰 / 松绿 / 陶土 / 黛紫 / 墨灰，全 App 唯一强调。 */
@@ -66,6 +73,11 @@ export function loadTheme(): ThemeConfig {
   if (cfg.cssVars != null && (typeof cfg.cssVars !== "object" || Array.isArray(cfg.cssVars))) {
     cfg.cssVars = undefined;
   }
+  if (cfg.cssUserVars != null && (typeof cfg.cssUserVars !== "object" || Array.isArray(cfg.cssUserVars))) {
+    cfg.cssUserVars = undefined;
+  }
+  if (!Array.isArray(cfg.packOrder)) cfg.packOrder = undefined;
+  else cfg.packOrder = [...new Set(cfg.packOrder.filter((x): x is string => typeof x === "string"))];
   return cfg;
 }
 
@@ -515,7 +527,7 @@ export function packOrder(): string[] {
   }
 }
 
-function storedPackVars(id: string): Record<string, string> | null {
+export function storedPackVars(id: string): Record<string, string> | null {
   try {
     const v = JSON.parse(localStorage.getItem(PACK_VARS_PREFIX + id) || "null");
     return v && typeof v === "object" && !Array.isArray(v) ? v : null;
@@ -527,16 +539,90 @@ function storedPackVars(id: string): Record<string, string> | null {
 /** 合并口径（纯函数，可测）：用户手调变量（当前 cssVars 中与旧包合并值
  *  不同的键，如外观页气泡色）保留且优先级高于主题包；旧包键随包移除，
  *  不残留。旧实现 sync 直接 cssVars=包合并，启停主题会清掉手调气泡色。 */
+/** 外观页手调写入的变量键（气泡样式三档 + 强调色联动，AppearancePage 全集）。
+ *  无溯源（旧备份恢复、packVars 丢失）时只有这些键可认定为手调；
+ *  其余 cssVars 键无对应已装/已启用包即视为包变量残留清除——
+ *  旧口径把全部 cssVars 当手调，恢复到无插件环境留下 61 键幽灵主题且无入口可关。 */
+export const HAND_TUNED_KEYS: ReadonlySet<string> = new Set([
+  "--bubble-self", "--bubble-other", "--bubble-me", "--bubble-them",
+  "--bubble-border-width", "--bubble-border-color", "--bubble-self-text",
+]);
+
+/** 从当前 cssVars 解析手调子集（纯函数，可测）：
+ *  - 与旧包合并值不同的键 = 用户显式覆盖（任意键）；
+ *  - 手调键白名单内且旧包没有的键 = 外观页手调；
+ *  - cssUserVars 溯源登记过的键取当前 cssVars 值（恢复后覆盖不丢，
+ *    用户已删的键不复活）；
+ *  - 其余键无溯源不认定手调（幽灵包变量，清除；包仍启用时由
+ *    nextPackMerged 重新写入，不受影响）。
+ *  --bubble-bg-image 是引擎变体注入专用，永不算手调。 */
+export function resolveUserVars(
+  current: Record<string, string> | undefined,
+  prevPackMerged: Record<string, string>,
+  recordedUserVars?: Record<string, string>,
+): Record<string, string> {
+  const userVars: Record<string, string> = {};
+  for (const [k, v] of Object.entries(current ?? {})) {
+    if (k === "--bubble-bg-image") continue;
+    if (k in prevPackMerged) {
+      if (prevPackMerged[k] !== v) userVars[k] = v;
+    } else if (HAND_TUNED_KEYS.has(k)) {
+      userVars[k] = v;
+    }
+  }
+  for (const k of Object.keys(recordedUserVars ?? {})) {
+    if (k === "--bubble-bg-image") continue;
+    const v = current?.[k];
+    if (typeof v === "string") userVars[k] = v;
+  }
+  return userVars;
+}
+
 export function mergePackVars(
   current: Record<string, string> | undefined,
   prevPackMerged: Record<string, string>,
   nextPackMerged: Record<string, string>,
+  recordedUserVars?: Record<string, string>,
 ): Record<string, string> {
-  const userVars: Record<string, string> = {};
-  for (const [k, v] of Object.entries(current ?? {})) {
-    if (!(k in prevPackMerged) || prevPackMerged[k] !== v) userVars[k] = v;
+  return { ...nextPackMerged, ...resolveUserVars(current, prevPackMerged, recordedUserVars) };
+}
+
+/** 同名变量冲突（纯函数，可测）：多个已启用包都声明且值不同时，
+ *  packOrder 靠后者赢。返回每键赢家与被覆盖的包，供插件中心明示，
+ *  不再让用户猜「为什么圆角不是玻璃的」。手调变量优先级高于全部包。 */
+export interface PackVarConflict {
+  key: string;
+  winnerId: string;
+  loserIds: string[];
+}
+export function computePackConflicts(
+  order: string[],
+  varsById: Record<string, Record<string, string> | null | undefined>,
+): PackVarConflict[] {
+  const byKey = new Map<string, Array<{ id: string; value: string }>>();
+  for (const id of order) {
+    for (const [k, v] of Object.entries(varsById[id] ?? {})) {
+      const arr = byKey.get(k) ?? [];
+      arr.push({ id, value: v });
+      byKey.set(k, arr);
+    }
   }
-  return { ...nextPackMerged, ...userVars };
+  const out: PackVarConflict[] = [];
+  for (const [key, arr] of byKey) {
+    if (arr.length < 2) continue;
+    const winner = arr[arr.length - 1];
+    const losers = arr.slice(0, -1).filter((x) => x.value !== winner.value);
+    if (losers.length) out.push({ key, winnerId: winner.id, loserIds: losers.map((x) => x.id) });
+  }
+  return out.sort((a, b) => a.key.localeCompare(b.key));
+}
+
+/** 已启用主题包当前冲突（读运行时 order + packVars 快照）。 */
+export function currentPackConflicts(): PackVarConflict[] {
+  const order = packOrder();
+  const varsById: Record<string, Record<string, string> | null> = {};
+  for (const id of order) varsById[id] = storedPackVars(id);
+  return computePackConflicts(order, varsById);
 }
 
 function prevPackMerged(ids: string[]): Record<string, string> {
@@ -551,11 +637,32 @@ async function fetchPackVars(id: string): Promise<Record<string, string>> {
     return await pluginApi.themeVariables(id, variant);
   } catch (e) {
     // 变体被新版移除/选择残留：清选择后按首个变体重试自愈，
-    // 不让一个坏 variant 卡死整个主题应用。
-    if (!variant) throw e;
+    // 不让一个坏 variant 卡死整个主题应用。签名校验失败不重试：
+    // 那是落盘篡改，清变体选择也救不回来，须走重装修复。
+    if (!variant || isSignatureFailure(e)) throw e;
     try { localStorage.removeItem(packVariantKey(id)); } catch { /* 忽略 */ }
     return pluginApi.themeVariables(id, undefined);
   }
+}
+
+/** 签名校验失败判定（桥层 guard_asset / 引擎 theme_variables 同文案）。 */
+export function isSignatureFailure(e: unknown): boolean {
+  return String(e).includes("签名校验失败");
+}
+
+/** 最近一次对账的用户可见提示（取变量失败用旧快照、签名失败停用变量等）。
+ *  旧口径静默兜底：包文件损坏/更新后变量变化被旧快照掩盖，用户无从知晓。
+ *  插件中心挂载/刷新时读取并 toast；同时广播事件供在场页面即时提示。 */
+let lastReconcileNotices: string[] = [];
+export function themePackNotices(): string[] {
+  return [...lastReconcileNotices];
+}
+function publishNotices(notices: string[]): void {
+  lastReconcileNotices = notices;
+  if (!notices.length) return;
+  try {
+    window.dispatchEvent(new CustomEvent("xuyu-theme-pack-notice", { detail: notices }));
+  } catch { /* 非浏览器环境忽略 */ }
 }
 
 let reconcileChain: Promise<void> = Promise.resolve();
@@ -592,21 +699,50 @@ export function reconcileThemePacks(): Promise<boolean> {
         } catch { /* 忽略 */ }
       }
     }
-    const order = oldOrder.filter((id) => enabledIds.has(id));
+    // order 溯源：localStorage 运行时副本优先；恢复/换机后为空时用备份里
+    // 的 cfg.packOrder 重建，冲突赢家不因恢复翻转（旧口径按 list 的
+    // installed_at DESC 追加，赢家取决于安装时间）。
+    const cfgBefore = loadTheme();
+    const baseOrder = oldOrder.length ? oldOrder : (cfgBefore.packOrder ?? []);
+    const order = baseOrder.filter((id) => enabledIds.has(id));
     for (const p of enabledThemes) {
       if (!order.includes(p.id)) order.push(p.id);
     }
+    const byId = new Map(list.map((p) => [p.id, p]));
+    const notices: string[] = [];
     const nextMerged: Record<string, string> = {};
     for (const id of order) {
+      const info = byId.get(id);
+      const name = info?.name || id;
+      // 落盘篡改（带签名但验不过）：变量一律不应用、旧快照一并清，
+      // 不让被改过的包借快照继续生效；未签名包是用户手动装的，
+      // 受限运行但主题变量照常（重装修复签名后自动恢复 official）。
+      const signed = typeof info?.signature === "string" && info.signature.length > 0;
+      if (signed && info?.verified === false) {
+        try { localStorage.removeItem(PACK_VARS_PREFIX + id); } catch { /* 忽略 */ }
+        notices.push(`「${name}」签名校验失败（文件可能被改动），已停用它的主题变量，请在插件中心重装修复。`);
+        continue;
+      }
       try {
         const vars = await fetchPackVars(id);
         try { localStorage.setItem(PACK_VARS_PREFIX + id, JSON.stringify(vars)); } catch { /* 满则本次不记 */ }
         Object.assign(nextMerged, vars);
-      } catch {
-        // 单包变量读失败（文件损坏/守卫拒绝）：用旧快照兜底，不拖垮其他包
-        Object.assign(nextMerged, storedPackVars(id) ?? {});
+      } catch (e) {
+        if (isSignatureFailure(e)) {
+          try { localStorage.removeItem(PACK_VARS_PREFIX + id); } catch { /* 忽略 */ }
+          notices.push(`「${name}」签名校验失败（文件可能被改动），已停用它的主题变量，请在插件中心重装修复。`);
+        } else {
+          // 单包变量读失败（文件损坏/守卫拒绝）：旧快照兜底不拖垮其他包，
+          // 但必须明示——静默兜底会掩盖包损坏与更新后的变量变化。
+          const snapshot = storedPackVars(id);
+          Object.assign(nextMerged, snapshot ?? {});
+          notices.push(snapshot
+            ? `「${name}」主题变量读取失败，暂用上次的样式快照；若持续如此，请重装该插件。`
+            : `「${name}」主题变量读取失败，本次未应用它的样式；请重装该插件。`);
+        }
       }
     }
+    publishNotices(notices);
     try {
       localStorage.setItem(PACK_ORDER_KEY, JSON.stringify(order));
       const last = order[order.length - 1];
@@ -614,9 +750,16 @@ export function reconcileThemePacks(): Promise<boolean> {
       else localStorage.removeItem(PACK_KEY);
     } catch { /* 忽略 */ }
     const cfg = loadTheme();
-    const merged = mergePackVars(cfg.cssVars, prevMerged, nextMerged);
-    if (JSON.stringify(cfg.cssVars ?? {}) !== JSON.stringify(merged)) {
+    const userVars = resolveUserVars(cfg.cssVars, prevMerged, cfg.cssUserVars);
+    const merged = { ...nextMerged, ...userVars };
+    // 溯源与 order 写回主题配置（随镜像进 settings/备份）：下次恢复时
+    // 手调不丢、幽灵不生、冲突赢家不翻转。任一变化都落盘。
+    if (JSON.stringify(cfg.cssVars ?? {}) !== JSON.stringify(merged)
+      || JSON.stringify(cfg.cssUserVars ?? {}) !== JSON.stringify(userVars)
+      || JSON.stringify(cfg.packOrder ?? []) !== JSON.stringify(order)) {
       cfg.cssVars = merged;
+      cfg.cssUserVars = userVars;
+      cfg.packOrder = order;
       saveTheme(cfg);
     } else {
       applyTheme(cfg);

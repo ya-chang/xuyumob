@@ -17,7 +17,7 @@ import {
   type PromptPackView,
 } from "../lib/api";
 import { goBack, type TabKey } from "../lib/router";
-import { packVariantKey, reconcileThemePacks, syncThemePack } from "../lib/theme";
+import { currentPackConflicts, packVariantKey, reconcileThemePacks, syncThemePack } from "../lib/theme";
 import { hideBrokenImg } from "../lib/img-fallback";
 import { PluginSlot, effectivePluginScope, loadPluginPrefs, setPluginScopeOverride, setSlotMarks, slotMarksOn } from "../components/PluginSlot";
 import { displayName } from "../lib/display";
@@ -254,6 +254,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
       setInstalled(list);
       // 主题对账自愈：以后端登记为准补应用已启用包、清停用/卸载幽灵、
       // 刷新已更新包变量（theme.reconcileThemePacks，启动时 App 也跑）。
+      // 对账提示经 xuyu-theme-pack-notice 事件明示（见下方监听），不静默兜底
       await reconcileThemePacks().catch(() => undefined);
     } catch {
       setInstalled([]);
@@ -297,6 +298,16 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
       setMarketBusy(false);
     }
   };
+
+  useEffect(() => {
+    const onNotice = (e: Event) => {
+      const detail = (e as CustomEvent<string[]>).detail;
+      if (detail?.length) setToast(detail.join(" "));
+    };
+    window.addEventListener("xuyu-theme-pack-notice", onNotice);
+    return () => window.removeEventListener("xuyu-theme-pack-notice", onNotice);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- setToast 稳定
+  }, []);
 
   useEffect(() => {
     void refreshInstalled();
@@ -343,6 +354,9 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
       if (inspected.id !== item.id || inspected.kind !== item.kind || inspected.version !== item.version) {
         throw new Error(`市场条目与插件包不一致（条目 ${item.id} v${item.version}，包内 ${inspected.id} v${inspected.version}），已拒绝安装`);
       }
+      // 重装/更新保停用态（后端 install 不再顺带启用）：先记旧状态定文案，
+      // 停用中的包点「重装修复」修完仍停用，不擅自应用主题。
+      const wasDisabled = installed.find((p) => p.id === item.id)?.enabled === false;
       await pluginApi.installB64(b64);
       window.dispatchEvent(new CustomEvent("xuyu-plugins-changed"));
       let applied = true;
@@ -352,9 +366,11 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
         // 同 id 旧版是主题包、新版换类型：对账清幽灵主题变量
         await reconcileThemePacks().catch(() => undefined);
       }
-      setToast(item.kind === "theme"
-        ? (applied ? `已安装并应用「${item.name}」` : `已安装「${item.name}」，但主题应用失败，重启后自动对账`)
-        : `已安装「${item.name}」`);
+      setToast(wasDisabled
+        ? `已重装「${item.name}」，保持停用状态，需要时手动启用`
+        : item.kind === "theme"
+          ? (applied ? `已安装并应用「${item.name}」` : `已安装「${item.name}」，但主题应用失败，重启后自动对账`)
+          : `已安装「${item.name}」`);
       setDetail(null);
       await refreshInstalled();
     } catch (e) {
@@ -407,6 +423,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
     if (!pendingLocal || !detail) return;
     setBusy(detail.id);
     try {
+      const wasDisabled = installed.find((p) => p.id === detail.id)?.enabled === false;
       const installedManifest = await pluginApi.installB64(pendingLocal.b64);
       window.dispatchEvent(new CustomEvent("xuyu-plugins-changed"));
       let applied = true;
@@ -415,9 +432,11 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
       } else {
         await reconcileThemePacks().catch(() => undefined);
       }
-      setToast(installedManifest.kind === "theme"
-        ? (applied ? `已导入并应用「${detail.name}」` : `已导入「${detail.name}」，但主题应用失败，重启后自动对账`)
-        : `已导入安装「${detail.name}」`);
+      setToast(wasDisabled
+        ? `已导入「${detail.name}」，保持停用状态，需要时手动启用`
+        : installedManifest.kind === "theme"
+          ? (applied ? `已导入并应用「${detail.name}」` : `已导入「${detail.name}」，但主题应用失败，重启后自动对账`)
+          : `已导入安装「${detail.name}」`);
       setDetail(null);
       setPendingLocal(null);
       await refreshInstalled();
@@ -642,6 +661,26 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                     {busy === "update-all" ? "更新中…" : "一键更新全部"}
                   </button>
                 </h3>
+              {(() => {
+                // 多主题包同名变量冲突明示：后启用（order 靠后）者赢，
+                // 被覆盖项逐项列出，不让用户猜样式为什么不是某个包的。
+                const conflicts = currentPackConflicts();
+                if (!conflicts.length) return null;
+                const nameOf = (id: string) => installed.find((x) => x.id === id)?.name ?? id;
+                const winners = [...new Set(conflicts.map((c) => c.winnerId))];
+                return (
+                  <div className="notice-card" data-testid="p11-theme-conflicts">
+                    <Icon name="palette" size={16} />
+                    <span>
+                      多个主题包同时启用，有 {conflicts.length} 项同名样式冲突，
+                      以{winners.map((w) => `「${nameOf(w)}」`).join("、")}为准（后启用的优先；
+                      想换优先顺序，把想要的包停用再启用）。被覆盖：
+                      {conflicts.map((c) => `${c.key}（${c.loserIds.map(nameOf).join("、")}）`).join("、")}。
+                      外观页手调的样式优先于主题包。
+                    </span>
+                  </div>
+                );
+              })()}
               <div className="entry-list" data-testid="p11-installed-list">
                 {visibleInstalled.map((p) => {
                   const remote = market.find((m) => m.id === p.id);
@@ -851,9 +890,9 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
               </span>
             </div>
             <p>{detail.description}</p>
-            {detailKind === "installed" && detailInstalled?.enabled && (detailInstalled.manifest.variants?.length ?? 0) > 1 ? (
+            {detailKind === "installed" && detailInstalled && (detailInstalled.manifest.variants?.length ?? 0) > 1 ? (
               <div className="field-note" data-testid="plugin-variant-switch">
-                <span>气泡样式：</span>
+                <span>气泡样式{detailInstalled.enabled ? "" : "（预选，启用后生效）"}：</span>
                 {detailInstalled.manifest.variants!.map((v) => {
                   const current = variantSel?.pluginId === detailInstalled.id
                     ? variantSel.variantId
@@ -866,6 +905,11 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                         const prevVariant = localStorage.getItem(packVariantKey(detailInstalled.id));
                         localStorage.setItem(packVariantKey(detailInstalled.id), v.id);
                         setVariantSel({ pluginId: detailInstalled.id, variantId: v.id });
+                        if (!detailInstalled.enabled) {
+                          // 停用态预选：只记选择，启用时对账按此变体应用
+                          setToast(`已预选「${v.name}」，启用后生效`);
+                          return;
+                        }
                         try {
                           await syncThemePack(detailInstalled.id, true);
                         } catch {
@@ -882,6 +926,21 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                 })}
               </div>
             ) : null}
+            {detailKind === "installed" && detail.kind === "theme" && detailInstalled?.enabled ? (() => {
+              const mine = currentPackConflicts().filter(
+                (c) => c.winnerId === detail.id || c.loserIds.includes(detail.id));
+              if (!mine.length) return null;
+              const nameOf = (id: string) => installed.find((x) => x.id === id)?.name ?? id;
+              const wins = mine.filter((c) => c.winnerId === detail.id);
+              const loses = mine.filter((c) => c.loserIds.includes(detail.id));
+              return (
+                <p className="field-note" data-testid="p11-detail-conflicts">
+                  样式冲突：{wins.length ? `${wins.length} 项以本包为准（覆盖${[...new Set(wins.flatMap((c) => c.loserIds))].map(nameOf).join("、")}）` : ""}
+                  {wins.length && loses.length ? "；" : ""}
+                  {loses.length ? `${loses.length} 项被${[...new Set(loses.map((c) => c.winnerId))].map(nameOf).join("、")}覆盖（${loses.map((c) => c.key).join("、")}），停用再启用本包可改为优先` : ""}
+                </p>
+              );
+            })() : null}
             {detail.kind === "prompt" ? (
               <p className="field-note" data-testid="p11-detail-scope">
                 生效范围：{detail.scope === "global" ? "全局（所有朋友共用）" : `仅指定朋友（${detail.scope ?? ""}）`}，

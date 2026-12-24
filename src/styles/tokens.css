@@ -141,6 +141,11 @@
   --glass-empty-action-h: 48px; /* 空态主钮现高（shell state-card），玻璃包收小 */
   --glass-empty-action-min-w: 160px; /* 空态主钮现 min-width（forms 泄漏值），玻璃包收小 */
   --glass-input-border: var(--line-2); /* demo 内层边白 .78 */
+  /* 黄条（model-hint）走变量（1.0.27）：默认=现硬编码值，深色块覆盖；
+     --glass- 前缀在主题包白名单内，包可直接改。现代 WebView 下方
+     @supports 段改由 --bg/--ink 派生（见该段注释）。 */
+  --glass-hint-bg: #f8f4ea;
+  --glass-hint-ink: #8a6a2f;
   --mask: rgba(12, 13, 15, 0.45);
 
   --text: var(--ink);
@@ -309,6 +314,8 @@
   --danger: #e07a76; /* 深底 6.12:1 */
 
   /* --glass/--glass-strong 默认 var(--surface) 随深色 surface 自动跟随，此处不覆盖 */
+  --glass-hint-bg: #3a2d10;
+  --glass-hint-ink: #e8c47a;
   --glass-cover: var(--surface-2);
   --mask: rgba(0, 0, 0, 0.55);
   --ok-soft: rgba(46, 158, 91, 0.16);
@@ -342,6 +349,8 @@
   --ok: #4cc38a; /* 深底 8.04:1 */
   --warn: #e8a93d; /* 深底 8.62:1 */
   --danger: #e07a76; /* 深底 6.12:1 */
+    --glass-hint-bg: #3a2d10;
+    --glass-hint-ink: #e8c47a;
     --glass-cover: var(--surface-2);
     --mask: rgba(0, 0, 0, 0.55);
     --ok-soft: rgba(46, 158, 91, 0.16);
@@ -351,6 +360,21 @@
     --danger-soft: rgba(207, 75, 71, 0.16);
     --shadow-float: 0 8px 24px rgba(0, 0, 0, 0.45), 0 2px 6px rgba(0, 0, 0, 0.35);
     --shadow-pop: 0 16px 48px rgba(0, 0, 0, 0.55), 0 4px 12px rgba(0, 0, 0, 0.4);
+  }
+}
+
+/* 黄条派生（1.0.27）：由 --bg/--ink 的明度派生暖黄条，而非按 data-theme
+   硬翻。玻璃包只有一套浅色变量、内联覆盖 --bg/--ink 后整页保持浅色，
+   黄条随 --bg/--ink 一起保持浅色，不再单独翻成深棕孤悬；无包时两端
+   对齐现值（浅 #f8f4ea/#8a6a2f、深 #3a2d10/#e8c47a，派生值与之差
+   ≤11/255，见 stage REPORT 量测）。不支持相对颜色的旧 WebView 用
+   上方精确默认值。包内联 --glass-hint-* 时内联值优先于此处。 */
+/* 注：相对颜色 calc 里通道 l 按无单位数参与运算（写 % 反而整条失效，
+   Chromium 161 实测），故下方公式不带 %。 */
+@supports (color: hsl(from red 42 50% calc(l * 0.866 + 6.4))) {
+  :root {
+    --glass-hint-bg: hsl(from var(--bg) 42 50% calc(l * 0.866 + 6.4));
+    --glass-hint-ink: hsl(from var(--ink) 39.5 calc(46 + l * 0.262) calc(28.4 + l * 0.407));
   }
 }
 
@@ -374,6 +398,16 @@
    纯色底 + 浅 hairline，无黑边、无半透糊字。克制灰白，不加彩色光晕。 */
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
   :root {
+    /* 1.0.27：surface 本体一并回不透明。玻璃包把 --surface/--surface-2/
+       --color-surface* 改成半透后，只把 --glass 等指回它们仍是半透，
+       悬浮栏/行面下滚动文字不模糊透出；此处 --surface 回 --bg、
+       --surface-2 回 --bg 向 --ink 混 6% 的实色（无包浅色 surface=bg
+       同为纯白、深色仅差一档）。--glass-sheet/composer/strong 经
+       var(--surface) 自动跟随。 */
+    --surface: var(--bg) !important;
+    --surface-2: color-mix(in srgb, var(--bg) 94%, var(--ink) 6%) !important;
+    --color-surface: var(--bg) !important;
+    --color-surface-2: color-mix(in srgb, var(--bg) 94%, var(--ink) 6%) !important;
     --glass: var(--surface) !important;
     --glass-search: var(--surface-2) !important;
     --bubble-other: var(--surface-2) !important;
@@ -402,6 +436,16 @@
 }
 @media (prefers-reduced-transparency: reduce) {
   :root {
+    /* 1.0.27：surface 本体一并回不透明。玻璃包把 --surface/--surface-2/
+       --color-surface* 改成半透后，只把 --glass 等指回它们仍是半透，
+       悬浮栏/行面下滚动文字不模糊透出；此处 --surface 回 --bg、
+       --surface-2 回 --bg 向 --ink 混 6% 的实色（无包浅色 surface=bg
+       同为纯白、深色仅差一档）。--glass-sheet/composer/strong 经
+       var(--surface) 自动跟随。 */
+    --surface: var(--bg) !important;
+    --surface-2: color-mix(in srgb, var(--bg) 94%, var(--ink) 6%) !important;
+    --color-surface: var(--bg) !important;
+    --color-surface-2: color-mix(in srgb, var(--bg) 94%, var(--ink) 6%) !important;
     --glass: var(--surface) !important;
     --glass-search: var(--surface-2) !important;
     --bubble-other: var(--surface-2) !important;

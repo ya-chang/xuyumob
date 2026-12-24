@@ -3,7 +3,7 @@
 > 立规矩（2026-12-24，用户拍板）：**插件适配项目，禁止为插件改项目。**
 > 以后叫做的插件包只上市场、不进项目本体；开发插件包一律按本手册的现有接口做，
 > 不得因为某个插件想要新变量、新挂点、新字段，就去改项目代码再构建一个版本。
-> 本手册以 1.0.25 项目接口为准。接口不够用时：插件降级实现、砍掉该效果，或等
+> 本手册以 1.0.27 项目接口为准。接口不够用时：插件降级实现、砍掉该效果，或等
 > 项目自身的大版本规划统一扩接口——不为单个插件开后门。
 
 ## 0. 铁律
@@ -43,7 +43,7 @@
 {
   "id": "liquid-glass",
   "name": "液态玻璃",
-  "version": "1.2.0",
+  "version": "1.2.2",
   "kind": "theme",
   "author": "絮语官方",
   "description": "一句话说清装上后的效果",
@@ -108,6 +108,7 @@
 `--glass-plus`、`--glass-shadow`、`--glass-bar-shadow`、`--glass-card-shadow`、
 `--glass-float-x`、`--glass-float-gap`、`--glass-float-bottom`、`--glass-float-radius`、
 `--glass-float-radius-bottom`、`--glass-bar-pad-x`、`--glass-tab-h`、`--glass-top-h`、
+`--glass-empty-action-h`、`--glass-empty-action-min-w`（空态操作按钮尺寸）、
 `--bg-ambient`（环境渐变，≤400 字符，多光斑渐变约 340 字符装得下）。
 
 气泡：`--bubble-self`、`--bubble-other`、`--bubble-self-text`、`--bubble-other-text`、
@@ -207,6 +208,15 @@ def sign(entries):  # entries: {name: bytes}，不含 manifest.json
   （仅自动更新与高风险挂点受限），做包时按此预期。
 - 改官方包内容/manifest：重算 signature → 更新钉扎摘要 → 同步 registry
   size/sha256 → 重传 Release 附件，四处缺一市场必拒或降级。
+- 消费侧查签名（1.0.27）：带签名包在主题变量被读取时按落盘内容验签，
+  variables/变体图被改或落盘 manifest 与登记不一致 → 变量拒绝加载并明示，
+  须重装修复；未签名包（用户手动装）变量照常、按受限运行。
+- 重装/更新保启停态（1.0.27）：停用中的包重装修复后仍停用，不顺带启用；
+  新装默认启用。变体 chips 停用时可预选，启用后生效。
+- 多主题包冲突（1.0.27）：同名变量以后启用的包为准，插件中心明示冲突项
+  与赢家；叠加顺序随备份保存，恢复后不翻转。外观页手调优先于主题包。
+  备份恢复到无插件环境时，无对应已装包的主题变量会被清除（不留幽灵主题），
+  手调样式保留。
 
 ## 7. 上市场：plugins-registry.json 条目
 
@@ -215,11 +225,11 @@ App 按三源降级拉取（https only）。每条：
 
 ```json
 {
-  "id": "liquid-glass", "name": "液态玻璃", "version": "1.2.0", "kind": "theme",
+  "id": "liquid-glass", "name": "液态玻璃", "version": "1.2.2", "kind": "theme",
   "author": "絮语官方", "description": "装上后的效果一句话",
-  "permissions": ["外观主题变量"], "size": 1307,
-  "downloadUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.25/liquid-glass.xuyu-plugin",
-  "previewUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.25/liquid-glass-preview.png",
+  "permissions": ["外观主题变量"], "size": 1367,
+  "downloadUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.27/liquid-glass.xuyu-plugin",
+  "previewUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.27/liquid-glass-preview.png",
   "sha256": "<包文件 SHA-256，64 位 hex>"
 }
 ```
@@ -234,7 +244,7 @@ App 按三源降级拉取（https only）。每条：
   实际附件对不上拒装。发版顺序：先传 Release 附件 → 再改 registry 指向它，
   不要让 registry 先指向不存在的附件（市场下载 404/sha 拒）。
 - 预览图和作者名是详情页标配，没有预览图就先做一张装上后的截图再上架，
-  不要留空（洒金气泡缺预览图是已知欠账，补图不改项目）。
+  不要留空（两官方包预览图均已补齐，780×700）。
 
 ## 8. 提示词包与表情包要点
 

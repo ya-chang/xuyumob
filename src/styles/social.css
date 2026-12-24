@@ -1387,8 +1387,9 @@
   max-width: 72%; padding: 8px 12px; border-radius: var(--radius-md);
   font-size: var(--font-sm); line-height: 1.5;
 }
-.theme-preview__bubble--friend { align-self: flex-start; background: var(--color-bg-elevated); color: var(--color-text); }
-.theme-preview__bubble--mine { align-self: flex-end; background: var(--color-accent); color: var(--color-on-accent); }
+/* 1.0.27：外观预览与真气泡同面——吃变体图+变体字色，不再纯色误导 */
+.theme-preview__bubble--friend { align-self: flex-start; background-color: var(--bubble-other); background-image: var(--bubble-bg-image, var(--glass-sheen)); background-size: cover; background-position: center; color: var(--bubble-other-text, var(--ink)); }
+.theme-preview__bubble--mine { align-self: flex-end; background-color: var(--bubble-self); background-image: var(--bubble-bg-image, none); background-size: cover; background-position: center; color: var(--bubble-self-text, var(--ink)); color: var(--bubble-self-text, oklch(from var(--bubble-self) clamp(0.16, calc((0.62 - l) * 1000), 0.96) 0 0 / 1)); }
 .theme-preview__tabbar {
   display: flex; border-top: 1px solid var(--color-border); background: var(--color-tabbar-bg);
 }
@@ -2243,15 +2244,24 @@
 }
 [data-testid="secondary-P10"] .theme-preview__bubble--friend {
   align-self: flex-start;
-  background: var(--bubble-other);
-  color: var(--ink);
-  border-top-left-radius: 6px;
+  /* 1.0.27：预览吃变体图+对方字色（原 background 简写无图、字色写死 ink） */
+  background-color: var(--bubble-other);
+  background-image: var(--bubble-bg-image, var(--glass-sheen));
+  background-size: cover;
+  background-position: center;
+  color: var(--bubble-other-text, var(--ink));
+  border-top-left-radius: var(--bubble-corner);
 }
 [data-testid="secondary-P10"] .theme-preview__bubble--mine {
   align-self: flex-end;
-  background: var(--bubble-self);
+  background-color: var(--bubble-self);
+  background-image: var(--bubble-bg-image, none);
+  background-size: cover;
+  background-position: center;
   color: var(--bubble-self-text, var(--ink));
-  border-top-right-radius: 6px;
+  color: var(--bubble-self-text, oklch(from var(--bubble-self) clamp(0.16, calc((0.62 - l) * 1000), 0.96) 0 0 / 1));
+  border-radius: var(--bubble-radius-me, 18px);
+  border-top-right-radius: var(--bubble-corner-me);
 }
 [data-testid="secondary-P10"] .theme-preview__tabbar {
   display: flex;
@@ -3646,8 +3656,8 @@ img, video { max-width: 100%; }
 .chat-page .msg-row--mine .msg-attach__ic { background: rgba(255, 255, 255, 0.22); color: inherit; }
 .chat-page .msg-attach__text { display: flex; flex-direction: column; min-width: 0; text-align: left; }
 .chat-page .msg-attach__name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: var(--fw-medium, 500); }
-.chat-page .msg-attach__text small { color: var(--ink-3); font-size: var(--fs-cap); }
-.chat-page .msg-row--mine .msg-attach__text small { color: inherit; opacity: 0.75; }
+/* 1.0.27：附件小字两侧都跟气泡字色（原对方写死 ink-3，深纹理上不可读） */
+.chat-page .msg-attach__text small { color: inherit; opacity: 0.88; font-size: var(--fs-cap); }
 .chat-page .msg-bubble--voice { min-height: 44px; border: none; font: inherit; text-align: left; }
 
 /* —— 扩展位标注（插件中心开关开时）：虚线占位 + slot 名，关掉不渲染 —— */
@@ -4040,10 +4050,17 @@ button.toggle.is-on::after, .toggle[role="switch"][aria-checked="true"]::after,
 
 /* 8 toast-stack：多 toast 纵向堆叠（单 .toast 既有固定定位不变；
       入栈的 .toast 改静态 + 入场动画） */
+/* 1.0.27：toast 定位跟悬浮底栏走（--glass-tab-h/--glass-float-bottom），
+   原 --tab-h+16 在玻璃底栏（64 高、底距 24）上重叠 16px；默认
+   glass-tab-h=tab-h、float-bottom=0 时与原公式逐字等值，零变化。
+   单 .toast 基础样式在 forms.css 同公式，此处 social 最后加载覆盖。 */
+.toast {
+  bottom: calc(var(--glass-tab-h) + var(--glass-float-bottom) + 16px + var(--safe-bottom));
+}
 .toast-stack {
   position: fixed;
   left: 50%;
-  bottom: calc(var(--tab-h) + 16px + var(--safe-bottom));
+  bottom: calc(var(--glass-tab-h) + var(--glass-float-bottom) + 16px + var(--safe-bottom));
   transform: translateX(-50%);
   z-index: 60;
   display: flex;
@@ -4499,7 +4516,7 @@ button.toggle.is-on::after, .toggle[role="switch"][aria-checked="true"]::after,
 /* ===== 1.0.26 子任务C：动态空态「发布动态」钮尺寸走玻璃变量 =====
    现尺寸来源：forms .state-card .primary-button min-width:160 泄漏进 Tab
    空态 + shell min-height:48/padding 0 24，合成 160x48 巨大胶囊，玻璃包
-   无变量可收（--font-*/--space-* 都是全局量，改之波及全站）。
+   无变量可收（--font- 与 --space- 两族都是全局量，改之波及全站）。
    本层只接线：默认 48/160=现值无插件零变化，玻璃包设 40/120；
    ::after 纵向扩 2px 使 40 视觉高仍有 44 触控热区（默认 48 时无视觉差）。 */
 .app-shell .tab-panel .state-card .primary-button {
@@ -4532,6 +4549,7 @@ button.toggle.is-on::after, .toggle[role="switch"][aria-checked="true"]::after,
   font-size: var(--fs-sub);
 }
 [data-testid="plugin-variant-switch"] .chip {
+  position: relative;
   flex: none;
   width: auto;
   height: 32px;
@@ -4544,4 +4562,11 @@ button.toggle.is-on::after, .toggle[role="switch"][aria-checked="true"]::after,
   font-size: 14px;
   line-height: 1;
   white-space: nowrap;
+}
+/* 1.0.27：视觉高 32 不变，::after 纵向扩 6+6 使触控热区达 44
+   （容器 gap 8，行间热区不重叠） */
+[data-testid="plugin-variant-switch"] .chip::after {
+  content: "";
+  position: absolute;
+  inset: -6px 0;
 }

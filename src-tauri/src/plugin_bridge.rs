@@ -75,7 +75,7 @@ pub fn plugin_set_enabled(state: State<'_, AppState>, id: String, enabled: bool)
 
 /// 资产消费守卫：只读 DB 已登记、已启用、类型匹配且（带签名时）验签通过的插件。
 /// 防按任意 id 直读插件目录（含未登记残留/被篡改包）注入主题/提示词/表情。
-fn guard_asset(state: &AppState, id: &str, kind: &str) -> Result<(), String> {
+fn guard_asset(state: &AppState, id: &str, kind: &str) -> Result<InstalledPlugin, String> {
     let db = crate::state::lock_recover(&state.db);
     let installed = xuyu_engine::plugin::list_installed(db.conn(), &root_of(state))
         .map_err(|e| e.to_string())?;
@@ -92,7 +92,7 @@ fn guard_asset(state: &AppState, id: &str, kind: &str) -> Result<(), String> {
     if !hit.manifest.signature.is_empty() && !hit.verified {
         return Err("插件签名校验失败，已拒绝加载".to_string());
     }
-    Ok(())
+    Ok(hit.clone())
 }
 
 #[tauri::command]
@@ -116,9 +116,16 @@ pub fn plugin_theme_variables(
     id: String,
     variant: Option<String>,
 ) -> Result<serde_json::Value, String> {
-    guard_asset(&state, &id, "theme")?;
-    xuyu_engine::plugin::theme_variables_variant(&root_of(&state), &id, variant.as_deref())
-        .map_err(|e| e.to_string())
+    let hit = guard_asset(&state, &id, "theme")?;
+    // 以 DB 登记 manifest 复核落盘 manifest（签名不覆盖 manifest 本身，
+    // 改 variants 指向/字色在此拦截），引擎内再验内容签名。
+    xuyu_engine::plugin::theme_variables_variant_checked(
+        &root_of(&state),
+        &id,
+        variant.as_deref(),
+        Some(&hit.manifest),
+    )
+    .map_err(|e| e.to_string())
 }
 
 #[derive(Serialize)]

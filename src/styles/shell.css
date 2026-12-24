@@ -1321,16 +1321,16 @@ textarea.text-input {
   border: none;
 }
 
-/* —— hintbar：黄底 #f8f4ea —— */
+/* —— hintbar：黄条走 --glass-hint-* 变量（tokens 派生/包可覆盖） —— */
 .app-shell .tab-panel .model-hint {
   /* 悬浮时左右与顶栏胶囊/搜索对齐（page-x20-float 钳6=14），默认 page-x 零变化 */
   margin: 0 calc(var(--page-x) - min(var(--glass-float-x), 6px)) var(--sp-3);
   padding: 10px var(--sp-3);
   gap: var(--sp-2);
-  background: #f8f4ea;
+  background: var(--glass-hint-bg);
   border: none;
   border-radius: var(--r-md);
-  color: #8a6a2f;
+  color: var(--glass-hint-ink);
   font-size: var(--fs-sub);
   line-height: 1.45;
 }
@@ -1355,15 +1355,15 @@ textarea.text-input {
   color: inherit;
   opacity: 0.75;
 }
-[data-theme="dark"] .app-shell .tab-panel .model-hint {
-  background: #3a2d10;
-  color: #e8c47a;
-}
-@media (prefers-color-scheme: dark) {
-  [data-theme="system"] .app-shell .tab-panel .model-hint {
-    background: #3a2d10;
-    color: #e8c47a;
-  }
+/* 消息页搜索/黄条在 .page-header__extra 内，header 已有 float-x 边距，
+   上方按「header 外」算的 margin 再叠一层成双重边距（玻璃 x28 vs 胶囊
+   x14）。extra 内减掉 float-x：玻璃 margin 0、绝对 x=14 与胶囊对齐；
+   默认 float-x=0 时 margin=page-x 与现值一致，零变化。通讯录搜索在
+   header 外，不受此规则影响。 */
+.app-shell .tab-panel .page-header__extra .search-box,
+.app-shell .tab-panel .page-header__extra .model-hint {
+  margin-left: max(0px, calc(var(--page-x) - min(var(--glass-float-x), 6px) - var(--glass-float-x)));
+  margin-right: max(0px, calc(var(--page-x) - min(var(--glass-float-x), 6px) - var(--glass-float-x)));
 }
 
 /* —— tag（置顶/免打扰灰、未绑定 accent 浅底） —— */
@@ -1420,14 +1420,18 @@ textarea.text-input {
 }
 
 /* —— P01 会话行：68 平铺、头像 48、分隔线左缩进 80 —— */
+/* 1.0.27 多层刷面：容器透明、只留行面。原 list+swipe+row 三层
+   --surface，玻璃包半透 .62 三层复合 alpha≈.945 成近纯白整幅板；
+   容器透 ambient 后行面单层 .62。无包时行面不透明、底为 --bg，
+   像素零变化。 */
 .app-shell .tab-panel .conversation-list {
   padding: 0 0 var(--sp-4);
-  background: var(--surface);
+  background: transparent;
 }
 .app-shell .tab-panel .conv-swipe {
   position: relative;
   overflow: hidden;
-  background: var(--surface);
+  background: transparent;
 }
 .app-shell .tab-panel .conv-swipe + .conv-swipe::before {
   content: "";
@@ -1647,7 +1651,11 @@ textarea.text-input {
   width: 100%;
   min-height: 36px !important;
   padding: var(--sp-5) var(--page-x) var(--sp-2);
-  background: var(--bg);
+  /* 1.0.27：透 ambient（原 var(--bg) 不透明灰带）；sticky 时靠玻璃
+     blur 糊住下方滚动行（默认 blur 0/saturate 100% 恒等，零变化） */
+  background: transparent;
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
   border: none;
   text-align: left;
   font-size: var(--fs-sub);
@@ -1810,7 +1818,8 @@ textarea.text-input {
 .app-shell .tab-panel .moment-list {
   display: block;
   padding: 0;
-  background: var(--surface);
+  /* 1.0.27：容器透明只留卡面（原 list+card 两层 .62 复合近纯白） */
+  background: transparent;
 }
 .app-shell .tab-panel .moment-card {
   display: flex;
@@ -1921,11 +1930,16 @@ textarea.text-input {
   display: flex;
   align-items: center;
   gap: var(--sp-3);
-  margin: 0;
-  padding: var(--sp-4) var(--page-x);
+  /* 1.0.27：悬浮玻璃时与下方 Token/九宫格卡同形态（内缩 page-x、
+     圆角 r-lg、上距 sp-3，内容左缘与 Token 卡对齐）；float-x=0 时
+     clamp 归零=现全幅直角板，无包零变化。单层 --surface 不变。 */
+  margin: clamp(0px, calc(var(--glass-float-x) * 10), var(--sp-3))
+    clamp(0px, calc(var(--glass-float-x) * 10), var(--page-x)) 0;
+  padding: var(--sp-4)
+    calc(var(--page-x) - clamp(0px, calc(var(--glass-float-x) * 10), calc(var(--page-x) - var(--sp-4))));
   background: var(--surface);
   border: none;
-  border-radius: 0;
+  border-radius: clamp(0px, calc(var(--glass-float-x) * 10), var(--r-lg));
   cursor: pointer;
 }
 .app-shell .tab-panel .profile-card__text {
@@ -2105,7 +2119,9 @@ textarea.text-input {
   border-radius: var(--r-md);
   display: grid;
   place-items: center;
-  background: var(--surface);
+  /* 1.0.27：九宫格卡内 iconbox 原 --surface 叠卡面 --surface-2 两层
+     .62；改 --glass-input（玻璃 .42、默认 var(--glass)=surface 现值） */
+  background: var(--glass-input);
   color: var(--ink-2);
 }
 .app-shell .tab-panel .entry-grid__item > span:last-child {

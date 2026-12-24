@@ -724,15 +724,15 @@ pub enum PluginTrust {
 /// 官方签名钉扎表：官方插件发布时，把 `official_digest(manifest)` 写入此表
 /// 随 App 发版。摘要覆盖全部 manifest 字段（含 ui 声明）+ 内容签名，
 /// 改名/改挂点/换内容任一处即不再命中、降为 verified。
-/// 1.0.24 起两官方包已签名并钉扎：液态玻璃 v1.2.0、洒金气泡 v1.0.0。
+/// 1.0.24 起两官方包已签名并钉扎：液态玻璃 v1.2.2、洒金气泡 v1.0.1。
 /// 旧状态两包未签名、表为空 → trust 恒 unverified：详情页不显官方徽标、
 /// 一键更新被受限拦截、落盘篡改无从发现。改包内容/manifest（含 variants）
 /// 必须重算 signature + 此处摘要，并同步 registry size/sha256 与 Release 附件。
 pub const OFFICIAL_SIGNATURE_PINS: &[&str] = &[
-    // liquid-glass 1.2.1
-    "a96ab89d0795cd726d8dfd9b50467a91c9d94318ae637c24e6d6f4f2f189c491",
-    // gold-bubbles 1.0.0
-    "8cf5e13864073a1b4dbb019ee02683e26ee580c9f699ef218d02d1978dba9d22",
+    // liquid-glass 1.2.2
+    "2fca02da251ff717c50ce4df7c9c64328c1fd8f4d9dcecedf836a25b078dfce5",
+    // gold-bubbles 1.0.1
+    "43a262a16817678ce830f17d25786b8ac81dc4e978068dd58a67f0ac56970da3",
 ];
 
 /// 高风险挂点：常驻全局导航/顶栏（可冒充 App 本体）、消息级动作、
@@ -1122,12 +1122,15 @@ pub fn install_governed(
         rollback_files();
         return Err(err(format!("插件登记事务开启失败，已回滚：{e}")));
     }
+    // 启停态口径（1.0.27）：新装默认启用；已装包重装/更新（手动、重装修复、
+    // 自动通道一律）保原启停态——停用中的旧包点「重装修复」只修签名，
+    // 不顺带启用应用主题。前端文案明示「保持停用，需要时手动启用」。
     let upsert = conn.execute(
         "INSERT INTO plugins (id, plugin_id, name, version, kind, enabled, install_path, manifest, installed_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7, ?8, ?8)
          ON CONFLICT(id) DO UPDATE SET name=?3, version=?4, kind=?5, install_path=?6,
            manifest=?7, updated_at=?8, deleted_at=NULL,
-           enabled=CASE WHEN ?9 THEN plugins.enabled ELSE 1 END",
+           enabled=plugins.enabled",
         rusqlite::params![
             manifest.id,
             manifest.id,
@@ -1137,10 +1140,6 @@ pub fn install_governed(
             dest.to_string_lossy(),
             serde_json::to_string(&manifest).map_err(|e| err(format!("manifest 序列化失败：{e}")))?,
             now,
-            // 手动安装/更新即启用（用户逐包确认，装完就应用）；自动通道保停用态，
-            // 不把用户关掉的插件在后台更新时擅自打开。旧实现一律保停用：
-            // 停用过的主题包从市场重装显示已装却不应用、同步守卫还拒读变量。
-            auto as i64,
         ],
     );
     match upsert {
@@ -1466,10 +1465,25 @@ pub fn theme_variables(install_root: &Path, id: &str) -> Result<serde_json::Valu
 /// 带变体：读 manifest.variants 选中项，图片内嵌为 data URI 注入
 /// --bubble-bg-image / --bubble-self-text / --bubble-other-text。
 /// 图片只来自包内 assets（路径穿越拒绝、单图 ≤512KB、仅图片扩展名）。
+/// 消费前查签名（1.0.27）：manifest 带签名时按落盘内容重算，
+/// 不一致（variables/变体图被改）拒绝返回变量，不让篡改值进主题；
+/// 未签名包是用户手动装的受限包，变量照常（信任等级另行明示）。
 pub fn theme_variables_variant(
     install_root: &Path,
     id: &str,
     variant: Option<&str>,
+) -> Result<serde_json::Value, DbError> {
+    theme_variables_variant_checked(install_root, id, variant, None)
+}
+
+/// 同上，但以 DB 登记的 manifest 为准复核落盘 manifest：
+/// signature 本身不覆盖 manifest.json，落盘改 variants 的 asset/textColor
+/// 不会让签名失效——桥层传入登记 manifest 后逐字段比对，不一致拒绝。
+pub fn theme_variables_variant_checked(
+    install_root: &Path,
+    id: &str,
+    variant: Option<&str>,
+    expected: Option<&PluginManifest>,
 ) -> Result<serde_json::Value, DbError> {
     check_plugin_id(id)?;
     let root = install_root.join(id);
@@ -1487,6 +1501,26 @@ pub fn theme_variables_variant(
     // 落盘 manifest 须与请求 id/类型一致（目录被换包时不串读别包变体）
     if manifest.id != id || manifest.kind != "theme" {
         return Err(err("插件目录内容与登记不一致"));
+    }
+    if let Some(exp) = expected {
+        let variants_match = exp.variants.len() == manifest.variants.len()
+            && exp.variants.iter().zip(&manifest.variants).all(|(a, b)| {
+                a.id == b.id && a.name == b.name && a.asset == b.asset
+                    && a.text_color == b.text_color
+            });
+        if exp.id != manifest.id || exp.kind != manifest.kind
+            || exp.version != manifest.version || exp.signature != manifest.signature
+            || !variants_match
+        {
+            return Err(err("插件签名校验失败：落盘清单与登记不一致，已拒绝加载主题变量"));
+        }
+    }
+    // 带签名包消费前验签：variables.json/变体图任一被改即拒绝，
+    // 与 list 的 unverified 判定同口径（disk_signature 重算）。
+    if !manifest.signature.is_empty()
+        && disk_signature(install_root, id).as_deref() != Some(manifest.signature.as_str())
+    {
+        return Err(err("插件签名校验失败：主题文件可能被改动，已拒绝加载主题变量"));
     }
     if manifest.variants.is_empty() {
         return Ok(vars);

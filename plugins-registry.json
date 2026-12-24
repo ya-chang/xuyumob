@@ -2,31 +2,31 @@
   {
     "id": "liquid-glass",
     "name": "液态玻璃",
-    "version": "1.2.1",
+    "version": "1.2.2",
     "kind": "theme",
     "author": "絮语官方",
     "description": "真液态玻璃：顶/底栏与输入悬浮胶囊、blur20 saturate160% 半透明白与亮边高光、灰蓝光斑环境、AI气泡轻玻璃",
     "permissions": [
       "外观主题变量"
     ],
-    "size": 1364,
-    "downloadUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.26/liquid-glass.xuyu-plugin",
-    "previewUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.26/liquid-glass-preview.png",
-    "sha256": "29b56bb9a7e8949c305524fa2702994d7df80a16c9fcebabe306c36475fc2dda"
+    "size": 1367,
+    "downloadUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.27/liquid-glass.xuyu-plugin",
+    "previewUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.27/liquid-glass-preview.png",
+    "sha256": "64681c1a767ff442a42e984719cfd7430bfd592aa448092b5f61ba13637c387a"
   },
   {
     "id": "gold-bubbles",
     "name": "洒金气泡",
-    "version": "1.0.0",
+    "version": "1.0.1",
     "kind": "theme",
     "author": "絮语官方",
     "description": "8款洒金纹理气泡，装好后在插件详情里切换：棕金/墨绿金/黑金/靛蓝金/深蓝银/绛红金/朱红金/银灰金",
     "permissions": [
       "外观主题变量"
     ],
-    "size": 161332,
-    "downloadUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.26/gold-bubbles.xuyu-plugin",
-    "sha256": "987022e075e6c8f8fa53519790b0277c1feaca3cd2f948e39e262dd19b8ea0db",
-    "previewUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.26/gold-bubbles-preview.png"
+    "size": 161333,
+    "downloadUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.27/gold-bubbles.xuyu-plugin",
+    "sha256": "a5a54b6115cc6e7f56ddeb08afe7c8eb81e7facf1a2b86530a8983ef034d4b7d",
+    "previewUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.27/gold-bubbles-preview.png"
   }
 ]
