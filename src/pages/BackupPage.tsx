@@ -315,7 +315,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
   };
 
   return (
-    <section className="secondary-page" data-testid="secondary-P13" data-page-id="P13">
+    <section className="secondary-page page-push" data-testid="secondary-P13" data-page-id="P13">
       <PageHeader title="数据备份" onBack={() => goBack(parentTab ?? "me")} testId="secondary-header-P13" />
       <div className="page-scroll" data-testid="secondary-scroll-P13">
         {/* 数据概览卡 */}

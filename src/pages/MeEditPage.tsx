@@ -94,7 +94,7 @@ export function MeEditPage(): ReactElement {
   };
 
   return (
-    <section className="secondary-page" data-testid="me-edit-page">
+    <section className="secondary-page page-push" data-testid="me-edit-page">
       <div className="page-scroll">
               <PageHeader
           title="编辑资料"

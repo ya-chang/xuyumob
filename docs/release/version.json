@@ -1,8 +1,8 @@
 {
-  "version": "1.0.27",
-  "versionCode": 1000037,
-  "apkUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.27/xuyu-1.0.27-arm64.apk",
+  "version": "1.0.28",
+  "versionCode": 1000038,
+  "apkUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.28/xuyu-1.0.28-arm64.apk",
   "sha256": "",
   "minSystem": "Android 10 (API 29)",
-  "releaseNotes": "絮语 Xuyu 移动端 1.0.27：插件装测10问题修复（空态钮/气泡小字/列表刷面/toast/深色黄条/叠加顺序）、液态玻璃1.2.2、洒金气泡1.0.1、幽灵主题与签名消费修复。"
+  "releaseNotes": "絮语 Xuyu 移动端 1.0.28：视频实测问题修复（左滑粉底、转场叠字残影、顶栏标题叠跳、详情顶栏叠读、二级页转场补齐）。"
 }

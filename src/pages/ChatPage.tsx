@@ -1842,7 +1842,7 @@ export function ChatPage({
   if (!init) {
     // 同构骨架：顶栏+气泡+输入胶囊原位占位（与 lazy fallback 同形状，不二次闪变）
     return (
-      <div className="page chat-page" data-testid="page-chat">
+      <div className="page chat-page page-push" data-testid="page-chat">
         <header className="chat-topbar">
           <button type="button" className="icon-button pressable" aria-label="返回" onClick={() => goBack("messages")}>
             <Icon name="chevron-left" size={22} />
@@ -1904,7 +1904,7 @@ export function ChatPage({
   };
 
   return (
-    <div className="page chat-page" data-testid="page-chat">
+    <div className="page chat-page page-push" data-testid="page-chat">
       {/* 顶栏（定版 Demo）：只留返回 / 显示名+紧贴名字的状态点 / 三点；
           无头像、无状态文字、无模型名（模型在聊天设置看）。点名字进朋友详情。 */}
       <header className="chat-topbar">

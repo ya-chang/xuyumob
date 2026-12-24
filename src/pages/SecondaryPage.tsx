@@ -83,6 +83,19 @@ function SkeletonBody({ pageId }: { pageId: string }): ReactElement {
  * 骨架延迟 150ms 才显：预加载命中的 chunk 很快就绪，短闪比等更像故障；
  * 延迟期内只有真页头+白底，快加载直接出内容、慢加载才出骨架。 */
 function SecondaryFallback({ route }: SecondaryPageProps): ReactElement {
+  // fallback 顶栏标题必须与真页一致，否则骨架→真页标题跳变叠字
+  // （真机视频：动态列表→我的动态、朋友详情胶囊→透明顶栏）。
+  // 动态标题页（聊天=朋友名、详情=无标题透明栏）fallback 留空不抢先报假名。
+  const fallbackTitle =
+    route.pageId === "P05" || route.pageId === "P06"
+      ? ""
+      : route.pageId === "P03L"
+        ? route.params.id && route.params.id !== "me"
+          ? "他的动态"
+          : "我的动态"
+        : route.pageId === "P15"
+          ? "关于絮语"
+          : route.title;
   const [showSkeleton, setShowSkeleton] = useState(false);
   useEffect(() => {
     const t = window.setTimeout(() => setShowSkeleton(true), 150);
@@ -97,7 +110,7 @@ function SecondaryFallback({ route }: SecondaryPageProps): ReactElement {
       aria-label={route.title}
     >
       <PageHeader
-        title={route.title}
+        title={fallbackTitle}
         onBack={() => goBack(route.parentTab)}
         testId={`secondary-header-${route.pageId}`}
       />

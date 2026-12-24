@@ -546,7 +546,7 @@ export function ProviderPage({ parentTab }: ProviderPageProps) {
   );
 
   return (
-    <section className="secondary-page" data-testid="secondary-P12" data-page-id="P12" aria-label="模型服务">
+    <section className="secondary-page page-push" data-testid="secondary-P12" data-page-id="P12" aria-label="模型服务">
       <PageHeader
         title="模型服务"
         onBack={() => goBack(parentTab)}

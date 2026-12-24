@@ -191,7 +191,7 @@ export function MomentPublishPage(): ReactElement {
   }, [draft]);
 
   return (
-    <section className="secondary-page" data-testid="moment-publish-page">
+    <section className="secondary-page page-push" data-testid="moment-publish-page">
       <PageHeader
         title="发布动态"
         onBack={back}
@@ -769,7 +769,7 @@ export function MomentDetailPage({ momentId }: { parentTab?: string; momentId: s
   }, [momentId]);
 
   return (
-    <section className="secondary-page" data-testid="moment-detail-page">
+    <section className="secondary-page page-push" data-testid="moment-detail-page">
       <PageHeader
         title="动态详情"
         onBack={() => goBack("moments")}
@@ -1050,7 +1050,7 @@ export function MomentListPage({ author }: { parentTab?: string; author: string 
         : c.authorName;
 
   return (
-    <section className="secondary-page" data-testid="moment-list-page">
+    <section className="secondary-page page-push" data-testid="moment-list-page">
       <PageHeader
         title={author && author !== "me" ? `${authorMap.get(author) ? displayName(authorMap.get(author)!) : "他"}的动态` : "我的动态"}
         onBack={() => goBack("me")}

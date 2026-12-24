@@ -13,9 +13,11 @@
   min-width: 0;
   min-height: 0;
   position: relative;
-  /* 1.0.24：透明透出 secondary-page 的 --bg+ambient（默认 none 零变化）；
+  /* 不透明底 + ambient（与 secondary-page 同口径）：聊天页无 secondary 包装，
+     透明底在转场滑入时气泡/顶栏直接叠在下层页上成残影叠字。
      自定义聊天背景图在 chat-scroll 内联层，不受影响。 */
-  background: transparent;
+  background-color: var(--bg);
+  background-image: var(--bg-ambient);
   isolation: isolate;
 }
 

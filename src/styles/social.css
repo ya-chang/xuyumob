@@ -3209,7 +3209,11 @@ img.avatar { display: block; }
   height: calc(var(--top-h) + var(--safe-top));
   padding: var(--safe-top) var(--page-x) 0;
   margin: 0 calc(-1 * var(--page-x)) calc(-1 * (var(--top-h) + var(--safe-top)));
-  background: linear-gradient(to bottom, rgba(20, 24, 28, 0.22), rgba(20, 24, 28, 0));
+  /* 滚动后内容钻到透明顶栏下与返回/更多钮叠字：加深 scrim + backdrop 模糊，
+     封面区仍透、滚上来的文字被压暗模糊不与图标抢读。 */
+  background: linear-gradient(to bottom, rgba(20, 24, 28, 0.34), rgba(20, 24, 28, 0.12) 70%, rgba(20, 24, 28, 0));
+  -webkit-backdrop-filter: blur(10px) saturate(140%);
+  backdrop-filter: blur(10px) saturate(140%);
   pointer-events: none;
 }
 .detail-topbar__btn {
@@ -3451,7 +3455,8 @@ img.avatar { display: block; }
   color: #fff;
   font-size: var(--fs-title);
   font-weight: var(--fw-semibold);
-  text-shadow: 0 1px 4px rgba(20, 24, 28, 0.45);
+  /* 浅色封面（雪景等）白字压图看不清：双层深影托字，不加 scrim 带（防接缝） */
+  text-shadow: 0 1px 6px rgba(20, 24, 28, 0.75), 0 0 2px rgba(20, 24, 28, 0.65);
 }
 .app-shell .tab-panel .moments-cover__avatar {
   width: 68px;
@@ -3969,7 +3974,11 @@ button.toggle.is-on::after, .toggle[role="switch"][aria-checked="true"]::after,
    - Suspense fallback 根节点用 .page-fallback，永不带入场动画；
    - fill 用 backwards 不用 both：终态不留 transform 合成层/固定定位包含块。
    未迁 host 的页面仍可单独挂 .page-push（旧行为），迁完后摘除。 */
-.page-push, .page-enter, .page-push-host { animation: page-push-in 0.32s var(--ease) backwards; }
+.page-push, .page-enter, .page-push-host {
+  animation: page-push-in 0.32s var(--ease) backwards;
+  /* 滑入时左缘投影与下层页分界，防两页文字视觉粘连成叠字 */
+  box-shadow: -12px 0 32px rgba(20, 26, 32, 0.14);
+}
 .page-push.is-exiting, .page-push-host.is-exiting { animation: page-push-out 0.28s var(--ease) backwards; }
 .page-push-host .page-push, .page-push-host .page-enter,
 .page-push .page-push, .page-push .page-enter { animation: none; }
@@ -4019,7 +4028,11 @@ button.toggle.is-on::after, .toggle[role="switch"][aria-checked="true"]::after,
 .swipe-row__content {
   position: relative;
   z-index: 1;
-  background: var(--surface);
+  /* 不透明复合：玻璃包 --surface 是 rgba(255,255,255,.62)，直接用会透出
+     底下左滑操作区，红色删除钮透成粉底（真机视频实锤，静止态整行右侧发粉）。
+     先铺不透明 --bg 再叠 surface 渐变，视觉同玻璃面、底下操作区不透出。 */
+  background-color: var(--bg);
+  background-image: linear-gradient(var(--surface), var(--surface));
   touch-action: pan-y;
   transition: transform 0.25s var(--ease);
 }
@@ -4213,8 +4226,10 @@ button.toggle.is-on::after, .toggle[role="switch"][aria-checked="true"]::after,
 }
 .stagger-in.is-played, .stagger-in[data-played="true"] { animation: none; }
 @keyframes stagger-in {
-  from { transform: translateY(8px); opacity: 0; }
-  to { transform: translateY(0); opacity: 1; }
+  /* 禁 opacity 淡入：切 Tab/二级页返回时列表整块半透明残影叠字
+     （真机视频：通讯录/我的入口格返回后发虚）。只做不透明上移。 */
+  from { transform: translateY(8px); }
+  to { transform: translateY(0); }
 }
 
 /* 16 accordion smooth：grid-rows 展开（既有 .fold-header/.fold-body 为别名；
