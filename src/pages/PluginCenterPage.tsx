@@ -213,6 +213,14 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
       const list = await pluginApi.list();
       await loadPluginPrefs(list);
       setInstalled(list);
+      // 1.0.23 修复：后端安装默认 enabled=1，但安装路径此前从不 syncThemePack，
+      // 主题变量没写进 cssVars → 装了显示已启用却没反应。对账：已启用主题包
+      // 若不在 packOrder（变量未应用），补同步应用（未签名只拦挂点，不拦主题资产）。
+      for (const pl of list) {
+        if (pl.kind === "theme" && pl.enabled && !packOrder().includes(pl.id)) {
+          await syncThemePack(pl.id, true).catch(() => undefined);
+        }
+      }
     } catch {
       setInstalled([]);
     }
@@ -293,7 +301,8 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
       // 市场包：下载 → sha256 校验（不一致拒绝）→ 安装（校验失败不影响现状，回滚）
       const b64 = await pluginApi.download(item.downloadUrl, item.sha256);
       await pluginApi.installB64(b64);
-      setToast(`已安装「${item.name}」`);
+      if (item.kind === "theme") await syncThemePack(item.id, true).catch(() => undefined);
+      setToast(item.kind === "theme" ? `已安装并应用「${item.name}」` : `已安装「${item.name}」`);
       setDetail(null);
       await refreshInstalled();
     } catch (e) {
@@ -347,7 +356,8 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
     setBusy(detail.id);
     try {
       await pluginApi.installB64(pendingLocal.b64);
-      setToast(`已导入安装「${detail.name}」`);
+      if (detail.kind === "theme") await syncThemePack(detail.id, true).catch(() => undefined);
+      setToast(detail.kind === "theme" ? `已导入并应用「${detail.name}」` : `已导入安装「${detail.name}」`);
       setDetail(null);
       setPendingLocal(null);
       await refreshInstalled();
@@ -396,6 +406,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
         const remote = market.find((m) => m.id === p.id)!;
         const b64 = await pluginApi.download(remote.downloadUrl, remote.sha256);
         await pluginApi.installB64(b64, true);
+        if (p.kind === "theme" && p.enabled) await syncThemePack(p.id, true).catch(() => undefined);
         okCount += 1;
       } catch {
         // 单个失败不中断，最终统一报告

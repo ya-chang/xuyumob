@@ -3946,13 +3946,15 @@ button.toggle.is-on::after, .toggle[role="switch"][aria-checked="true"]::after,
 .page-fallback { animation: none; }
 /* fallback 内骨架延迟由逻辑层管（150ms 后才挂载），CSS 不再叠一层延迟 */
 .page-fallback .page-skeleton, .page-fallback .skeleton { animation-delay: 0s; }
+/* 1.0.23 转场残影修复：禁止 opacity 淡入——整页透明时下层 Tab 页文字透出叠字
+   （真机视频实锤）。只做不透明滑入，secondary-page 自带 var(--bg) 不透明底。 */
 @keyframes page-push-in {
-  from { transform: translateX(24px); opacity: 0; }
-  to { transform: translateX(0); opacity: 1; }
+  from { transform: translateX(100%); }
+  to { transform: translateX(0); }
 }
 @keyframes page-push-out {
-  from { transform: translateX(0); opacity: 1; }
-  to { transform: translateX(24px); opacity: 0; }
+  from { transform: translateX(0); }
+  to { transform: translateX(100%); }
 }
 
 /* 5 sheet present：抽屉上滑呈现（既有 .sheet sheet-up 为同义别名；
