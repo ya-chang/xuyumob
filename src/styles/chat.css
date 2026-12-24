@@ -287,14 +287,20 @@
   overflow-wrap: anywhere;
   white-space: pre-wrap;
   min-width: 0;
-  background: var(--bubble-other);
-  color: var(--ink);
+  background-color: var(--bubble-other);
+  background-image: var(--bubble-bg-image, none);
+  background-size: cover;
+  background-position: center;
+  color: var(--bubble-other-text, var(--ink));
   border-top-left-radius: var(--bubble-corner);
 }
 
 .chat-page .msg-row--mine .msg-bubble,
 .chat-page .msg-bubble--mine {
-  background: var(--bubble-self);
+  background-color: var(--bubble-self);
+  background-image: var(--bubble-bg-image, none);
+  background-size: cover;
+  background-position: center;
   color: var(--bubble-self-text, var(--ink));
   border-radius: var(--bubble-radius-me, 18px);
   border-top-left-radius: var(--bubble-radius-me, 18px);
@@ -305,13 +311,16 @@
 
 .chat-page .msg-bubble--friend {
   background-color: var(--bubble-other);
-  color: var(--ink);
+  color: var(--bubble-other-text, var(--ink));
   /* 1.0.22 玻璃面：--bubble-other 默认不透明现值、--bubble-blur 默认 0，
      玻璃包改半透 + 设 --bubble-blur 后才模糊；无支持时 tokens 回退不透明。
      saturate 走变量（默认 100% 恒等，玻璃包 160%），rim/edge 默认透明零变化。 */
   -webkit-backdrop-filter: blur(var(--bubble-blur, 0px)) saturate(var(--glass-saturate));
   backdrop-filter: blur(var(--bubble-blur, 0px)) saturate(var(--glass-saturate));
-  background-image: var(--glass-sheen);
+  /* 气泡变体图（洒金）优先于玻璃 sheen；无变体时回落 sheen，默认 none 零变化 */
+  background-image: var(--bubble-bg-image, var(--glass-sheen));
+  background-size: cover;
+  background-position: center;
   box-shadow: var(--glass-rim), inset 0 0 0 1px var(--glass-edge), var(--glass-card-shadow);
 }
 /* 气泡小尾巴（外观页开关，--bubble-tail-size 0=关）：靠头像侧三角，色随气泡填充；

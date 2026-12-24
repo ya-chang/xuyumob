@@ -149,7 +149,8 @@ async function syncThemePack(id: string, enabled: boolean): Promise<void> {
   const cfg = loadTheme();
   const order = packOrder();
   if (enabled) {
-    const vars = await pluginApi.themeVariables(id);
+    const variant = localStorage.getItem("xuyu.theme.variant." + id) || undefined;
+    const vars = await pluginApi.themeVariables(id, variant);
     try {
       localStorage.setItem(PACK_VARS_PREFIX + id, JSON.stringify(vars));
     } catch {
@@ -198,6 +199,8 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
   const [detail, setDetail] = useState<MarketItem | null>(null);
   const [detailKind, setDetailKind] = useState<"market" | "local" | "installed">("market");
   const [detailInstalled, setDetailInstalled] = useState<InstalledPluginInfo | null>(null);
+  /** 气泡变体当前选择（洒金气泡 chips 高亮；持久化在 localStorage xuyu.theme.variant.<id>） */
+  const [variantSel, setVariantSel] = useState<{ pluginId: string; variantId: string } | null>(null);
   const [scopeChoice, setScopeChoice] = useState<"global" | "friend">("global");
   const [scopeFriendId, setScopeFriendId] = useState("");
   const [scopeFriends, setScopeFriends] = useState<FriendListItem[]>([]);
@@ -792,6 +795,28 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
               </span>
             </div>
             <p>{detail.description}</p>
+            {detailKind === "installed" && detailInstalled?.enabled && (detailInstalled.manifest.variants?.length ?? 0) > 1 ? (
+              <div className="field-note" data-testid="plugin-variant-switch">
+                <span>气泡样式：</span>
+                {detailInstalled.manifest.variants!.map((v) => {
+                  const current = variantSel?.pluginId === detailInstalled.id
+                    ? variantSel.variantId
+                    : localStorage.getItem("xuyu.theme.variant." + detailInstalled.id) || detailInstalled.manifest.variants![0].id;
+                  return (
+                    <button key={v.id} type="button"
+                      className={current === v.id ? "chip chip--active" : "chip"}
+                      aria-pressed={current === v.id}
+                      onClick={async () => {
+                        localStorage.setItem("xuyu.theme.variant." + detailInstalled.id, v.id);
+                        setVariantSel({ pluginId: detailInstalled.id, variantId: v.id });
+                        await syncThemePack(detailInstalled.id, true);
+                      }}>
+                      {v.name}
+                    </button>
+                  );
+                })}
+              </div>
+            ) : null}
             {detail.kind === "prompt" ? (
               <p className="field-note" data-testid="p11-detail-scope">
                 生效范围：{detail.scope === "global" ? "全局（所有朋友共用）" : `仅指定朋友（${detail.scope ?? ""}）`}，

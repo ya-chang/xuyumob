@@ -889,6 +889,15 @@ export interface PluginUiEntry {
   action: string;
 }
 
+/** 主题包多样式变体（洒金气泡等）：包内图片 + 文字色，详情页切换。 */
+export interface PluginVariantInfo {
+  id: string;
+  name: string;
+  /** 包内图片相对路径（assets/*.webp 等），引擎读为 data URI 注入 --bubble-bg-image */
+  asset: string;
+  textColor?: string;
+}
+
 export interface PluginManifestInfo {
   id: string;
   name: string;
@@ -902,6 +911,8 @@ export interface PluginManifestInfo {
   ui?: PluginUiEntry[];
   /** M9⑫：完整性签名（空 = 未签名包，隔离运行） */
   signature?: string;
+  /** 主题包多样式变体（无变体包缺省/空） */
+  variants?: PluginVariantInfo[];
 }
 
 /** 插件治理信任分级（后端唯一口径）：official=官方签名钉扎命中；
@@ -942,7 +953,9 @@ export const pluginApi = {
   setEnabled: (id: string, enabled: boolean) => invoke<void>("plugin_set_enabled", { id, enabled }),
   emojiImages: (id: string) => invoke<[string, string][]>("plugin_emoji_images", { id }),
   promptEntries: (id: string) => invoke<[string, string][]>("plugin_prompt_entries", { id }),
-  themeVariables: (id: string) => invoke<Record<string, string>>("plugin_theme_variables", { id }),
+  /** variant=主题包变体 id（洒金气泡切换）；缺省取包内首个变体，无变体包忽略。 */
+  themeVariables: (id: string, variant?: string) =>
+    invoke<Record<string, string>>("plugin_theme_variables", { id, variant: variant ?? null }),
   registryFetch: (urls: string[]) =>
     // 桥层 RegistryResult 带 serde camelCase，实际字段 sourceUrl（1.0.22 修：旧读 source_url 恒 undefined）
     invoke<{ sourceUrl: string; items: unknown }>("plugin_registry_fetch", { urls }),

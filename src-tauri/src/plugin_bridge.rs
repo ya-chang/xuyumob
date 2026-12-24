@@ -114,9 +114,11 @@ pub fn plugin_prompt_entries(
 pub fn plugin_theme_variables(
     state: State<'_, AppState>,
     id: String,
+    variant: Option<String>,
 ) -> Result<serde_json::Value, String> {
     guard_asset(&state, &id, "theme")?;
-    xuyu_engine::plugin::theme_variables(&root_of(&state), &id).map_err(|e| e.to_string())
+    xuyu_engine::plugin::theme_variables_variant(&root_of(&state), &id, variant.as_deref())
+        .map_err(|e| e.to_string())
 }
 
 #[derive(Serialize)]

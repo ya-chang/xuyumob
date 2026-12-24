@@ -193,6 +193,13 @@ export function applyTheme(cfg: ThemeConfig): void {
     // 只接受 --自定义属性名 + 无 url()/expression/分号花括号的值，
     // 防备份回填的变量值带外链背景或撑破声明（主题包正常值是颜色/尺寸）。
     if (!/^--[a-zA-Z0-9-]+$/.test(k) || typeof v !== "string") continue;
+    // 唯一例外：气泡变体图（引擎从包内 assets 读入的 data URI，洒金气泡）。
+    // 只认 --bubble-bg-image + url(data:image/webp|png|jpeg;base64,...) 全串匹配，
+    // 外链/其它变量带 url 一律仍拒。
+    if (k === "--bubble-bg-image" && /^url\(data:image\/(webp|png|jpeg);base64,[A-Za-z0-9+/=]+\)$/.test(v)) {
+      nextVars[k] = v;
+      continue;
+    }
     if (/url\s*\(|expression\s*\(|javascript:|;|{|}|<|>/i.test(v)) continue;
     nextVars[k] = v;
   }

@@ -388,3 +388,41 @@ fn governance_auto_update_channel_rejects_non_official() {
     let pin = official_digest(&manifest);
     install_governed(&conn, &root, &signed_zip, true, &[pin.as_str()]).unwrap();
 }
+
+#[test]
+fn theme_variants_inject_bubble_image_and_reject_bad() {
+    let tmp = tempfile::tempdir().unwrap();
+    let conn = open_db(tmp.path());
+    let root = tmp.path().join("plugins");
+    let manifest = br##"{"id":"gold-bubbles","name":"Gold","version":"1.0.0","kind":"theme","author":"Official","description":"d","permissions":[],"variants":[{"id":"brown","name":"Brown","asset":"assets/brown.webp","textColor":"#fff7e6"},{"id":"silver","name":"Silver","asset":"assets/silver.webp","textColor":"#2b2b26"}]}"##;
+    let zip = build_zip(&[
+        ("manifest.json", manifest),
+        ("variables.json", br#"{"--bubble-radius":"18px"}"#),
+        ("assets/brown.webp", b"RIFFbrown"),
+        ("assets/silver.webp", b"RIFFsilver"),
+    ]);
+    install(&conn, &root, &zip).unwrap();
+    // 缺省取首个变体；显式切换取选中项，文字色双写 self/other
+    let vars = theme_variables(&root, "gold-bubbles").unwrap();
+    assert!(vars["--bubble-bg-image"].as_str().unwrap().starts_with("url(data:image/webp;base64,"));
+    assert_eq!(vars["--bubble-self-text"], "#fff7e6");
+    assert_eq!(vars["--bubble-other-text"], "#fff7e6");
+    let vars2 = xuyu_engine::plugin::theme_variables_variant(&root, "gold-bubbles", Some("silver")).unwrap();
+    assert_eq!(vars2["--bubble-self-text"], "#2b2b26");
+    assert_ne!(vars["--bubble-bg-image"], vars2["--bubble-bg-image"]);
+    // 不存在变体报错；坏变体（图不在包内 / textColor 非 hex / 非主题包带 variants）拒装
+    assert!(xuyu_engine::plugin::theme_variables_variant(&root, "gold-bubbles", Some("nope")).is_err());
+    for bad_manifest in [
+        br##"{"id":"bad1","name":"x","version":"1","kind":"theme","variants":[{"id":"a","name":"A","asset":"assets/missing.webp","textColor":"#fff"}]}"##.as_slice(),
+        br##"{"id":"bad2","name":"x","version":"1","kind":"theme","variants":[{"id":"a","name":"A","asset":"assets/a.webp","textColor":"red;}"}]}"##.as_slice(),
+        br##"{"id":"bad3","name":"x","version":"1","kind":"emoji","variants":[{"id":"a","name":"A","asset":"a.webp"}]}"##.as_slice(),
+    ] {
+        let bad = build_zip(&[
+            ("manifest.json", bad_manifest),
+            ("variables.json", br#"{"--bubble-radius":"18px"}"#),
+            ("assets/a.webp", b"RIFF"),
+            ("a.webp", b"RIFF"),
+        ]);
+        assert!(install(&conn, &root, &bad).is_err());
+    }
+}

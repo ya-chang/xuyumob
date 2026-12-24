@@ -102,6 +102,20 @@ pub struct PluginManifest {
     /// M9⑫：完整性签名 = 除 manifest.json 外全部条目的 SHA-256；空 = 未签名（隔离运行）。
     #[serde(default)]
     pub signature: String,
+    /// 主题包多样式：一个包内多套气泡/主题变体，详情页切换。
+    #[serde(default)]
+    pub variants: Vec<PluginVariant>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PluginVariant {
+    pub id: String,
+    pub name: String,
+    /// 包内图片相对路径（assets/*.webp 等），引擎读为 data URI 注入 --bubble-bg-image。
+    pub asset: String,
+    #[serde(default)]
+    pub text_color: String,
 }
 
 /// M9⑫：插件声明式 UI 条目（纯数据；动作仅为白名单动词，绝不执行脚本/联网）。
@@ -480,6 +494,47 @@ fn check_theme_variables(json_text: &str) -> Result<serde_json::Value, DbError> 
     Ok(value)
 }
 
+/// 主题变体校验（洒金气泡）：id 唯一且合规、asset 必须在包内且为图片、
+/// textColor 只认 #hex。装包时拒坏变体，避免启用时 theme_variables 才报错。
+fn check_theme_variants(
+    manifest: &PluginManifest,
+    entries: &[(String, Vec<u8>)],
+) -> Result<(), DbError> {
+    if manifest.variants.len() > 32 {
+        return Err(err("主题变体过多（上限 32）"));
+    }
+    let mut seen = std::collections::HashSet::new();
+    for v in &manifest.variants {
+        check_plugin_id(&v.id)?;
+        if !seen.insert(v.id.as_str()) || v.name.is_empty() || v.name.chars().count() > 40 {
+            return Err(err("主题变体 id 重复或 name 不合规"));
+        }
+        let lower = v.asset.to_ascii_lowercase();
+        let img_ok = lower.ends_with(".webp")
+            || lower.ends_with(".png")
+            || lower.ends_with(".jpg")
+            || lower.ends_with(".jpeg");
+        if !img_ok
+            || v.asset.contains("..")
+            || v.asset.starts_with('/')
+            || v.asset.contains('\\')
+            || !entries.iter().any(|(n, d)| n == &v.asset && d.len() <= 512 * 1024)
+        {
+            return Err(err(format!("主题变体图片不合规：{}", v.asset)));
+        }
+        if !v.text_color.is_empty() && !valid_hex_color(&v.text_color) {
+            return Err(err("主题变体 textColor 只允许 #hex"));
+        }
+    }
+    Ok(())
+}
+
+fn valid_hex_color(s: &str) -> bool {
+    s.strip_prefix('#').is_some_and(|h| {
+        matches!(h.len(), 3 | 4 | 6 | 8) && h.chars().all(|c| c.is_ascii_hexdigit())
+    })
+}
+
 /// 插件生效范围格式：""（未声明=全局）/ "global" / "friend:<friendId>"（id 非空）。
 pub fn valid_plugin_scope(scope: &str) -> bool {
     scope.is_empty()
@@ -831,6 +886,7 @@ pub fn validate_package(bytes: &[u8]) -> Result<(PluginManifest, Vec<(String, Ve
                 .map(|(_, d)| d.clone())
                 .ok_or_else(|| err("主题包缺少 variables.json"))?;
             check_theme_variables(&String::from_utf8_lossy(&vars))?;
+            check_theme_variants(&manifest, &entries)?;
             for (name, _) in &entries {
                 let lower = name.to_ascii_lowercase();
                 let ok = name == "manifest.json"
@@ -877,6 +933,9 @@ pub fn validate_package(bytes: &[u8]) -> Result<(PluginManifest, Vec<(String, Ve
             }
         }
         other => return Err(err(format!("不支持的插件类型：{other}（只允许主题/提示词/表情）"))),
+    }
+    if manifest.kind != "theme" && !manifest.variants.is_empty() {
+        return Err(err("只有主题包可以声明 variants"));
     }
     // M9⑫：声明式 UI 扩展位白名单审核（挂点/文字/图标/动作动词），失败整包拒装。
     check_ui_entries(&manifest)?;
@@ -1126,6 +1185,7 @@ pub fn list_installed(
                 scope: String::new(),
                 ui: Vec::new(),
                 signature: String::new(),
+                variants: Vec::new(),
             });
         if !manifest_ok {
             // DB 行被导入包污染（id 穿越/manifest 与行不一致/scope 非法）：
@@ -1133,6 +1193,7 @@ pub fn list_installed(
             // 且绝不拿非法 id 拼路径读盘。
             manifest.scope = "invalid".to_string();
             manifest.ui.clear();
+            manifest.variants.clear();
             manifest.signature = "invalid".to_string();
         }
         // M9⑫：每次列出都按落盘内容重算签名（防安装后篡改）；未签名/不一致 = 隔离运行。
@@ -1292,10 +1353,62 @@ pub fn prompt_entries(install_root: &Path, id: &str) -> Result<Vec<(String, Stri
 
 /// 主题包变量（variables.json 原样返回；已通过白名单校验）。
 pub fn theme_variables(install_root: &Path, id: &str) -> Result<serde_json::Value, DbError> {
+    theme_variables_variant(install_root, id, None)
+}
+
+/// 带变体：读 manifest.variants 选中项，图片内嵌为 data URI 注入
+/// --bubble-bg-image / --bubble-self-text / --bubble-other-text。
+/// 图片只来自包内 assets（路径穿越拒绝、单图 ≤512KB、仅图片扩展名）。
+pub fn theme_variables_variant(
+    install_root: &Path,
+    id: &str,
+    variant: Option<&str>,
+) -> Result<serde_json::Value, DbError> {
     check_plugin_id(id)?;
-    let path = install_root.join(id).join("variables.json");
-    let data = read_file_capped(&path, 1024 * 1024)?;
-    check_theme_variables(&String::from_utf8_lossy(&data))
+    let root = install_root.join(id);
+    let data = read_file_capped(&root.join("variables.json"), 1024 * 1024)?;
+    let mut vars = check_theme_variables(&String::from_utf8_lossy(&data))?;
+    let manifest_raw = read_file_capped(&root.join("manifest.json"), 1024 * 1024)?;
+    let manifest: PluginManifest =
+        serde_json::from_slice(&manifest_raw).map_err(|_| err("manifest.json 格式错误"))?;
+    if manifest.variants.is_empty() {
+        return Ok(vars);
+    }
+    let chosen = match variant {
+        Some(v) => manifest.variants.iter().find(|x| x.id == v),
+        None => manifest.variants.first(),
+    }
+    .ok_or_else(|| err("主题变体不存在"))?;
+    if chosen.asset.contains("..") || chosen.asset.starts_with('/') {
+        return Err(err("变体图片路径非法"));
+    }
+    let lower = chosen.asset.to_ascii_lowercase();
+    let mime = if lower.ends_with(".webp") { "image/webp" }
+        else if lower.ends_with(".png") { "image/png" }
+        else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") { "image/jpeg" }
+        else { return Err(err("变体图片只允许 webp/png/jpg")); };
+    let img = read_file_capped(&root.join(&chosen.asset), 512 * 1024)?;
+    let obj = vars.as_object_mut().ok_or_else(|| err("主题变量不是对象"))?;
+    obj.insert("--bubble-bg-image".into(),
+        serde_json::Value::String(format!("url(data:{mime};base64,{})", b64_encode(&img))));
+    if valid_hex_color(&chosen.text_color) {
+        obj.insert("--bubble-self-text".into(), chosen.text_color.clone().into());
+        obj.insert("--bubble-other-text".into(), chosen.text_color.clone().into());
+    }
+    Ok(vars)
+}
+
+fn b64_encode(data: &[u8]) -> String {
+    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
+    for c in data.chunks(3) {
+        let n = ((c[0] as u32) << 16) | ((*c.get(1).unwrap_or(&0) as u32) << 8) | *c.get(2).unwrap_or(&0) as u32;
+        out.push(T[(n >> 18) as usize & 63] as char);
+        out.push(T[(n >> 12) as usize & 63] as char);
+        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
+        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
+    }
+    out
 }
 
 /// 市场/下载 URL 严格校验：必须 https、带主机、无 userinfo（https://可信名@evil
