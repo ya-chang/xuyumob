@@ -2,7 +2,7 @@
 // 深色三档：跟随系统 / 浅色 / 深色（data-theme）；强调色、圆滑、字号、聊天背景、气泡样式。
 // M4 审计④：主题包变量停用即移除；聊天背景落文件（data URL 静默失败已根治）；
 // 状态栏/导航栏图标明暗随深色。
-import { api, systemSetAppearance, themeBgLoad, themeBgRemove, themeBgSave } from "./api";
+import { api, pluginApi, systemSetAppearance, themeBgLoad, themeBgRemove, themeBgSave } from "./api";
 import { compressImage } from "./image";
 
 export interface ThemeConfig {
@@ -167,6 +167,31 @@ let lastAppearanceDark: boolean | null = null;
 export function applyTheme(cfg: ThemeConfig): void {
   const root = document.documentElement;
   root.dataset.theme = cfg.dark;
+  // P11 主题包变量先算好并清旧：旧序先写用户强调色、再 removeProperty 旧包
+  // 变量，停用设过 --accent 的主题包会把用户强调色一并删掉（到下次 apply 才恢复）。
+  const nextVars: Record<string, string> = {};
+  for (const [k, v] of Object.entries(cfg.cssVars ?? {})) {
+    // 只接受 --自定义属性名 + 无 url()/expression/分号花括号的值，
+    // 防备份回填的变量值带外链背景或撑破声明（主题包正常值是颜色/尺寸）。
+    if (!/^--[a-zA-Z0-9-]+$/.test(k) || typeof v !== "string") continue;
+    // 唯一例外：气泡变体图（引擎从包内 assets 读入的 data URI，洒金气泡）。
+    // 只认 --bubble-bg-image + url(data:image/webp|png|jpeg;base64,...) 全串匹配，
+    // 外链/其它变量带 url 一律仍拒。长度封顶：单图上限 512KB → base64 约 683K，
+    // 备份里塞的超大 data URI 不进 CSSOM。
+    if (k === "--bubble-bg-image" && v.length <= 720_000
+      && /^url\(data:image\/(webp|png|jpeg);base64,[A-Za-z0-9+/=]+\)$/.test(v)) {
+      nextVars[k] = v;
+      continue;
+    }
+    // 与 Rust 白名单同口径：反斜杠转义（\75rl(）、@import、image-set/cross-fade/
+    // element/image( 内嵌外链、控制字符一律拒（备份回填路径不经 Rust 校验）。
+    if (/url\s*\(|expression\s*\(|javascript:|image-set\s*\(|cross-fade\s*\(|element\s*\(|image\s*\(|;|{|}|<|>|\\|@|[\u0000-\u001f\u007f]/i.test(v)) continue;
+    nextVars[k] = v;
+  }
+  for (const key of appliedPackVars) {
+    if (!(key in nextVars)) root.style.removeProperty(key);
+  }
+
   // 默认强调色不写内联变量：让 tokens.css 的亮/暗 --accent（#476b9c / #86a8cc）生效；
   // 用户手选预设时同时写 --accent 与 --color-accent 别名，两套消费方同源。
   if (cfg.accent === DEFAULT_THEME.accent) {
@@ -186,26 +211,7 @@ export function applyTheme(cfg: ThemeConfig): void {
     root.style.setProperty("--color-accent-soft", hexToRgba(cfg.accent, 0.12));
   }
 
-  // P11 主题包变量叠加（白名单已校验；后应用覆盖用户手调，停用即移除）
-  // M4 审计④：先清上一次主题包写入的变量，防旧包变量残留叠加。
-  const nextVars: Record<string, string> = {};
-  for (const [k, v] of Object.entries(cfg.cssVars ?? {})) {
-    // 只接受 --自定义属性名 + 无 url()/expression/分号花括号的值，
-    // 防备份回填的变量值带外链背景或撑破声明（主题包正常值是颜色/尺寸）。
-    if (!/^--[a-zA-Z0-9-]+$/.test(k) || typeof v !== "string") continue;
-    // 唯一例外：气泡变体图（引擎从包内 assets 读入的 data URI，洒金气泡）。
-    // 只认 --bubble-bg-image + url(data:image/webp|png|jpeg;base64,...) 全串匹配，
-    // 外链/其它变量带 url 一律仍拒。
-    if (k === "--bubble-bg-image" && /^url\(data:image\/(webp|png|jpeg);base64,[A-Za-z0-9+/=]+\)$/.test(v)) {
-      nextVars[k] = v;
-      continue;
-    }
-    if (/url\s*\(|expression\s*\(|javascript:|;|{|}|<|>/i.test(v)) continue;
-    nextVars[k] = v;
-  }
-  for (const key of appliedPackVars) {
-    if (!(key in nextVars)) root.style.removeProperty(key);
-  }
+  // 主题包变量后应用覆盖用户强调色（停用即移除，见上方清旧顺序）
   for (const [k, v] of Object.entries(nextVars)) {
     root.style.setProperty(k, v);
   }
@@ -484,4 +490,150 @@ function KEY_BG_GLOBAL(): string {
 export function resetTheme(): ThemeConfig {
   saveTheme({ ...DEFAULT_THEME });
   return DEFAULT_THEME;
+}
+
+/* —— 主题包对账自愈（1.0.24 两插件链路审计）——
+ * cssVars 是主题包变量的本地快照（localStorage + settings 镜像 + 备份），
+ * 与后端插件登记（plugins 表 enabled/kind）可能不一致：卸载/停用走别的
+ * 路径、备份恢复无插件文件、包更新后变量变化、packVars 损坏/丢失、
+ * 变体被新版移除等，都会留下幽灵主题或装了不应用。旧对账只在插件中心
+ * 挂载时补加缺失的已启用包，不删幽灵、不刷新已在 order 的包。
+ * 现在：启动（App）与插件中心刷新都跑 reconcileThemePacks，以后端登记
+ * 为准重建 order/packVars/cssVars；列表读取失败时不动现状（防误清）。 */
+const PACK_VARS_PREFIX = "xuyu.theme.packVars.";
+const PACK_ORDER_KEY = "xuyu.theme.packOrder";
+const PACK_KEY = "xuyu.theme.packId";
+export const packVariantKey = (id: string) => "xuyu.theme.variant." + id;
+
+export function packOrder(): string[] {
+  try {
+    const v = JSON.parse(localStorage.getItem(PACK_ORDER_KEY) || "[]");
+    if (!Array.isArray(v)) return [];
+    return [...new Set(v.filter((x): x is string => typeof x === "string"))];
+  } catch {
+    return [];
+  }
+}
+
+function storedPackVars(id: string): Record<string, string> | null {
+  try {
+    const v = JSON.parse(localStorage.getItem(PACK_VARS_PREFIX + id) || "null");
+    return v && typeof v === "object" && !Array.isArray(v) ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/** 合并口径（纯函数，可测）：用户手调变量（当前 cssVars 中与旧包合并值
+ *  不同的键，如外观页气泡色）保留且优先级高于主题包；旧包键随包移除，
+ *  不残留。旧实现 sync 直接 cssVars=包合并，启停主题会清掉手调气泡色。 */
+export function mergePackVars(
+  current: Record<string, string> | undefined,
+  prevPackMerged: Record<string, string>,
+  nextPackMerged: Record<string, string>,
+): Record<string, string> {
+  const userVars: Record<string, string> = {};
+  for (const [k, v] of Object.entries(current ?? {})) {
+    if (!(k in prevPackMerged) || prevPackMerged[k] !== v) userVars[k] = v;
+  }
+  return { ...nextPackMerged, ...userVars };
+}
+
+function prevPackMerged(ids: string[]): Record<string, string> {
+  const merged: Record<string, string> = {};
+  for (const id of ids) Object.assign(merged, storedPackVars(id) ?? {});
+  return merged;
+}
+
+async function fetchPackVars(id: string): Promise<Record<string, string>> {
+  const variant = localStorage.getItem(packVariantKey(id)) || undefined;
+  try {
+    return await pluginApi.themeVariables(id, variant);
+  } catch (e) {
+    // 变体被新版移除/选择残留：清选择后按首个变体重试自愈，
+    // 不让一个坏 variant 卡死整个主题应用。
+    if (!variant) throw e;
+    try { localStorage.removeItem(packVariantKey(id)); } catch { /* 忽略 */ }
+    return pluginApi.themeVariables(id, undefined);
+  }
+}
+
+let reconcileChain: Promise<void> = Promise.resolve();
+
+/** 全量对账：已启用主题包为准。返回是否成功拿到后端登记。 */
+export function reconcileThemePacks(): Promise<boolean> {
+  const run = async (): Promise<boolean> => {
+    let list;
+    try {
+      list = await pluginApi.list();
+    } catch {
+      return false; // 读不到登记不动现状，防瞬时失败误清主题
+    }
+    const installedIds = new Set(list.map((p) => p.id));
+    const enabledThemes = list.filter((p) => p.kind === "theme" && p.enabled);
+    const enabledIds = new Set(enabledThemes.map((p) => p.id));
+    const oldOrder = packOrder();
+    // order 丢失/损坏时 packVars 残留也要算进旧合并，否则幽灵变量被当手调保留
+    const storedIds = new Set(oldOrder);
+    try {
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k?.startsWith(PACK_VARS_PREFIX)) storedIds.add(k.slice(PACK_VARS_PREFIX.length));
+      }
+    } catch { /* 忽略 */ }
+    const prevMerged = prevPackMerged([...storedIds]);
+    // 幽灵清理：已卸载包的 packVars/variant 选择不留（重装不复活旧选择）；
+    // 仅停用的包保留 variant 选择（用户偏好），只移出 order。
+    for (const id of storedIds) {
+      if (!installedIds.has(id)) {
+        try {
+          localStorage.removeItem(PACK_VARS_PREFIX + id);
+          localStorage.removeItem(packVariantKey(id));
+        } catch { /* 忽略 */ }
+      }
+    }
+    const order = oldOrder.filter((id) => enabledIds.has(id));
+    for (const p of enabledThemes) {
+      if (!order.includes(p.id)) order.push(p.id);
+    }
+    const nextMerged: Record<string, string> = {};
+    for (const id of order) {
+      try {
+        const vars = await fetchPackVars(id);
+        try { localStorage.setItem(PACK_VARS_PREFIX + id, JSON.stringify(vars)); } catch { /* 满则本次不记 */ }
+        Object.assign(nextMerged, vars);
+      } catch {
+        // 单包变量读失败（文件损坏/守卫拒绝）：用旧快照兜底，不拖垮其他包
+        Object.assign(nextMerged, storedPackVars(id) ?? {});
+      }
+    }
+    try {
+      localStorage.setItem(PACK_ORDER_KEY, JSON.stringify(order));
+      const last = order[order.length - 1];
+      if (last) localStorage.setItem(PACK_KEY, last);
+      else localStorage.removeItem(PACK_KEY);
+    } catch { /* 忽略 */ }
+    const cfg = loadTheme();
+    const merged = mergePackVars(cfg.cssVars, prevMerged, nextMerged);
+    if (JSON.stringify(cfg.cssVars ?? {}) !== JSON.stringify(merged)) {
+      cfg.cssVars = merged;
+      saveTheme(cfg);
+    } else {
+      applyTheme(cfg);
+    }
+    return true;
+  };
+  // 串行化：启动对账与插件中心刷新/启停并发时不互相覆盖 order/cssVars
+  const p = reconcileChain.then(run, run);
+  reconcileChain = p.then(() => undefined, () => undefined);
+  return p;
+}
+
+/** 单包启停同步（插件中心开关/安装/卸载/变体切换共用）：
+ *  先更新 order/packVars，再走全量对账重建 cssVars（口径唯一）。 */
+export async function syncThemePack(_id: string, _enabled: boolean): Promise<void> {
+  // 调用方须先落后端状态（install/setEnabled/uninstall），对账以后端为准；
+  // 不预改 order，否则 prevMerged 缺该包键、其变量会被误判手调而残留。
+  const ok = await reconcileThemePacks();
+  if (!ok) throw new Error("主题同步失败：读不到插件登记");
 }

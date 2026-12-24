@@ -398,8 +398,8 @@ fn theme_variants_inject_bubble_image_and_reject_bad() {
     let zip = build_zip(&[
         ("manifest.json", manifest),
         ("variables.json", br#"{"--bubble-radius":"18px"}"#),
-        ("assets/brown.webp", b"RIFFbrown"),
-        ("assets/silver.webp", b"RIFFsilver"),
+        ("assets/brown.webp", b"RIFF\x04\x00\x00\x00WEBPbrown"),
+        ("assets/silver.webp", b"RIFF\x06\x00\x00\x00WEBPsilver"),
     ]);
     install(&conn, &root, &zip).unwrap();
     // 缺省取首个变体；显式切换取选中项，文字色双写 self/other
@@ -420,9 +420,118 @@ fn theme_variants_inject_bubble_image_and_reject_bad() {
         let bad = build_zip(&[
             ("manifest.json", bad_manifest),
             ("variables.json", br#"{"--bubble-radius":"18px"}"#),
-            ("assets/a.webp", b"RIFF"),
-            ("a.webp", b"RIFF"),
+            ("assets/a.webp", b"RIFF\x00\x00\x00\x00WEBP"),
+            ("a.webp", b"RIFF\x00\x00\x00\x00WEBP"),
         ]);
         assert!(install(&conn, &root, &bad).is_err());
     }
+}
+
+
+// —— 1.0.24 两插件链路审计回归 ——
+
+#[test]
+fn audit_manual_reinstall_enables_auto_preserves_disabled() {
+    use xuyu_engine::plugin::install_governed;
+    let tmp = tempfile::tempdir().unwrap();
+    let conn = open_db(tmp.path());
+    let root = tmp.path().join("plugins");
+    let zip = build_zip(&[
+        ("manifest.json", &manifest_json("theme", "")),
+        ("variables.json", br##"{"--accent":"#476b9c"}"##),
+    ]);
+    install(&conn, &root, &zip).unwrap();
+    set_enabled(&conn, "demo-theme", false).unwrap();
+    // 手动重装/更新：启用（装完就应用，不再显示已装却不生效）
+    install(&conn, &root, &zip).unwrap();
+    assert!(list_installed(&conn, &root).unwrap()[0].enabled);
+    // 自动通道（官方钉扎命中才放行，此处用无 ui 的包 + 钉扎）：保停用态
+    set_enabled(&conn, "demo-theme", false).unwrap();
+    let (manifest, _) = validate_package(&zip).unwrap();
+    let pin = xuyu_engine::plugin::official_digest(&manifest);
+    // 未签名包自动通道仍拒（trust 非 official），停用态不变
+    assert!(install_governed(&conn, &root, &zip, true, &[pin.as_str()]).is_err());
+    assert!(!list_installed(&conn, &root).unwrap()[0].enabled);
+}
+
+#[test]
+fn audit_reserved_var_and_bad_variant_magic_rejected() {
+    let tmp = tempfile::tempdir().unwrap();
+    let conn = open_db(tmp.path());
+    let root = tmp.path().join("plugins");
+    // variables.json 自带保留名 --bubble-bg-image 拒装
+    let bad = build_zip(&[
+        ("manifest.json", &manifest_json("theme", "")),
+        ("variables.json", br#"{"--bubble-bg-image":"linear-gradient(red,blue)"}"#),
+    ]);
+    assert!(install(&conn, &root, &bad).is_err());
+    // 变量名含大写/怪字符拒装
+    let bad = build_zip(&[
+        ("manifest.json", &manifest_json("theme", "")),
+        ("variables.json", br#"{"--glass-X":"1px"}"#),
+    ]);
+    assert!(install(&conn, &root, &bad).is_err());
+    // 变体图魔数与扩展名不符（html 改名 webp）拒装
+    let m = br##"{"id":"bad-magic","name":"x","version":"1","kind":"theme","variants":[{"id":"a","name":"A","asset":"assets/a.webp","textColor":"#fff"}]}"##;
+    let bad = build_zip(&[
+        ("manifest.json", m),
+        ("variables.json", br#"{"--bubble-radius":"18px"}"#),
+        ("assets/a.webp", b"<html>evil</html>"),
+    ]);
+    assert!(install(&conn, &root, &bad).is_err());
+    // 空串 variant 自愈取首个，不卡死主题应用
+    let m2 = br##"{"id":"ok-var","name":"x","version":"1","kind":"theme","variants":[{"id":"a","name":"A","asset":"assets/a.webp","textColor":"#fff"}]}"##;
+    let good = build_zip(&[
+        ("manifest.json", m2),
+        ("variables.json", br#"{"--bubble-radius":"18px"}"#),
+        ("assets/a.webp", b"RIFF\x00\x00\x00\x00WEBP"),
+    ]);
+    install(&conn, &root, &good).unwrap();
+    let vars = xuyu_engine::plugin::theme_variables_variant(&root, "ok-var", Some("")).unwrap();
+    assert!(vars["--bubble-bg-image"].as_str().unwrap().starts_with("url(data:image/webp;base64,"));
+}
+
+#[test]
+fn audit_registry_optional_fields_and_dup_ids_rejected() {
+    use xuyu_engine::plugin::check_registry_items;
+    let base = serde_json::json!([{
+        "id":"liquid-glass","name":"液态玻璃","version":"1.2.0","kind":"theme",
+        "author":"絮语官方","description":"d","permissions":["外观主题变量"],"size":1201,
+        "downloadUrl":"https://github.com/ya-chang/xuyumob/releases/download/v1.0.24/liquid-glass.xuyu-plugin",
+        "previewUrl":"https://github.com/ya-chang/xuyumob/releases/download/v1.0.24/liquid-glass-preview.png",
+        "sha256":"8651e1d24af1319f77a654908f03c8b81e025c8b23b0436de2ba7e177fc23669"
+    }]);
+    assert!(check_registry_items(&base).is_ok());
+    for mutate in [
+        |v: &mut serde_json::Value| { v[0]["author"] = serde_json::json!(123); },
+        |v: &mut serde_json::Value| { v[0]["previewUrl"] = serde_json::json!("http://evil/x.png"); },
+        |v: &mut serde_json::Value| { v[0]["previewUrl"] = serde_json::json!("https://user@evil/x.png"); },
+        |v: &mut serde_json::Value| { v[0]["permissions"] = serde_json::json!("外观"); },
+        |v: &mut serde_json::Value| { v[0]["size"] = serde_json::json!(-1); },
+        |v: &mut serde_json::Value| { v[0]["description"] = serde_json::json!("a\nb"); },
+        |v: &mut serde_json::Value| { let dup = v[0].clone(); v.as_array_mut().unwrap().push(dup); },
+    ] {
+        let mut v = base.clone();
+        mutate(&mut v);
+        assert!(check_registry_items(&v).is_err());
+    }
+}
+
+#[test]
+fn audit_official_digest_covers_variants() {
+    let m = r##"{"id":"gold-bubbles","name":"x","version":"1","kind":"theme","author":"絮语官方","variants":[{"id":"a","name":"A","asset":"assets/a.webp","textColor":"#fff"}]}"##;
+    let zip = build_zip(&[
+        ("manifest.json", m.as_bytes()),
+        ("variables.json", br#"{"--bubble-radius":"18px"}"#),
+        ("assets/a.webp", b"RIFF\x00\x00\x00\x00WEBP"),
+    ]);
+    let (manifest, _) = validate_package(&zip).unwrap();
+    let pin = xuyu_engine::plugin::official_digest(&manifest);
+    let mut forged = manifest.clone();
+    forged.variants[0].text_color = "#000".to_string();
+    assert_ne!(xuyu_engine::plugin::official_digest(&forged), pin);
+    let mut forged2 = manifest.clone();
+    forged2.variants[0].asset = "assets/a.webp".to_string();
+    forged2.variants[0].name = "B".to_string();
+    assert_ne!(xuyu_engine::plugin::official_digest(&forged2), pin);
 }

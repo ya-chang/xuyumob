@@ -63,19 +63,39 @@ const THEME_VAR_PREFIXES: [&str; 7] = [
 /// 精确变量名（无段前缀的基础 token + --glass 本体，--glass- 前缀盖不住它；
 /// 1.0.24 加 --bg-ambient 环境渐变，--glass-saturate/rim/edge/topbar
 /// 已被 --glass- 前缀覆盖，不必逐个登记）。
-const THEME_VAR_EXACT: [&str; 12] = [
+// 颜色类精确名须与 tokens.css 对齐：漏 --accent-ink 时液态玻璃 v1.2.0
+// 整包拒装（真包校验才发现）。布局/动效/字号 token 不开放（本体口径）。
+const THEME_VAR_EXACT: [&str; 30] = [
     "--glass",
     "--bg-ambient",
     "--bg",
     "--surface",
     "--surface-2",
+    "--surface-3",
     "--ink",
     "--ink-2",
     "--ink-3",
+    "--text",
+    "--text-2",
+    "--text-3",
+    "--text-4",
     "--accent",
     "--accent-soft",
+    "--accent-ink",
+    "--accent-2",
+    "--accent-2-soft",
+    "--on-accent",
     "--line",
     "--line-2",
+    "--danger",
+    "--danger-soft",
+    "--warn",
+    "--warning",
+    "--warning-soft",
+    "--ok",
+    "--ok-soft",
+    "--badge-bg",
+    "--mask",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -465,8 +485,12 @@ fn check_theme_variables(json_text: &str) -> Result<serde_json::Value, DbError> 
         serde_json::from_str(json_text).map_err(|_| err("主题包 variables.json 不是合法 JSON"))?;
     let obj = value.as_object().ok_or_else(|| err("主题包 variables.json 必须是对象"))?;
     for (k, v) in obj {
-        if !THEME_VAR_PREFIXES.iter().any(|p| k.starts_with(p))
-            && !THEME_VAR_EXACT.contains(&k.as_str())
+        // --bubble-bg-image 是引擎变体注入的保留名：variables.json 自带会冒充
+        // 包内图 data URI / 覆盖变体语义，一律拒绝（变体图只走 variants.asset）。
+        if k == "--bubble-bg-image"
+            || !k.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-')
+            || (!THEME_VAR_PREFIXES.iter().any(|p| k.starts_with(p))
+                && !THEME_VAR_EXACT.contains(&k.as_str()))
         {
             return Err(err(format!("主题包含越权变量：{k}（只允许设计变量白名单）")));
         }
@@ -482,6 +506,8 @@ fn check_theme_variables(json_text: &str) -> Result<serde_json::Value, DbError> 
             || compact.contains("image-set(")
             || compact.contains("cross-fade(")
             || compact.contains("element(")
+            || compact.contains("image(")
+            || s.chars().any(|c| c.is_control())
             || lower.contains("@import")
             || lower.contains("expression")
             || lower.contains("javascript:")
@@ -514,11 +540,14 @@ fn check_theme_variants(
             || lower.ends_with(".png")
             || lower.ends_with(".jpg")
             || lower.ends_with(".jpeg");
+        // 路径口径与 zip 条目一致（拒 .. / 盘符 / 反斜杠 / 空段 / ./ 前缀），
+        // 且扩展名须与文件魔数一致（html 改名 .webp 不得冒充图片注入 data URI）。
+        let entry = entries.iter().find(|(n, _)| n == &v.asset);
         if !img_ok
-            || v.asset.contains("..")
-            || v.asset.starts_with('/')
-            || v.asset.contains('\\')
-            || !entries.iter().any(|(n, d)| n == &v.asset && d.len() <= 512 * 1024)
+            || check_entry_name(&v.asset).is_err()
+            || v.asset.split('/').any(|seg| seg.is_empty() || seg == ".")
+            || v.name.chars().any(|c| c.is_control())
+            || !matches!(entry, Some((_, d)) if d.len() <= 512 * 1024 && image_magic_ok(&lower, d))
         {
             return Err(err(format!("主题变体图片不合规：{}", v.asset)));
         }
@@ -527,6 +556,19 @@ fn check_theme_variants(
         }
     }
     Ok(())
+}
+
+/// 图片魔数与扩展名一致性（webp=RIFF....WEBP、png 签名、jpg=FFD8FF）。
+fn image_magic_ok(lower_name: &str, data: &[u8]) -> bool {
+    if lower_name.ends_with(".webp") {
+        data.len() >= 12 && &data[0..4] == b"RIFF" && &data[8..12] == b"WEBP"
+    } else if lower_name.ends_with(".png") {
+        data.starts_with(&[0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a])
+    } else if lower_name.ends_with(".jpg") || lower_name.ends_with(".jpeg") {
+        data.starts_with(&[0xff, 0xd8, 0xff])
+    } else {
+        false
+    }
 }
 
 fn valid_hex_color(s: &str) -> bool {
@@ -682,8 +724,16 @@ pub enum PluginTrust {
 /// 官方签名钉扎表：官方插件发布时，把 `official_digest(manifest)` 写入此表
 /// 随 App 发版。摘要覆盖全部 manifest 字段（含 ui 声明）+ 内容签名，
 /// 改名/改挂点/换内容任一处即不再命中、降为 verified。
-/// 当前无官方插件发布，表为空——不预置、不伪造官方身份。
-pub const OFFICIAL_SIGNATURE_PINS: &[&str] = &[];
+/// 1.0.24 起两官方包已签名并钉扎：液态玻璃 v1.2.0、洒金气泡 v1.0.0。
+/// 旧状态两包未签名、表为空 → trust 恒 unverified：详情页不显官方徽标、
+/// 一键更新被受限拦截、落盘篡改无从发现。改包内容/manifest（含 variants）
+/// 必须重算 signature + 此处摘要，并同步 registry size/sha256 与 Release 附件。
+pub const OFFICIAL_SIGNATURE_PINS: &[&str] = &[
+    // liquid-glass 1.2.0
+    "7a88e040797af69e21bdc3d13a82486e71b95ffe29e3e410c279760059177e27",
+    // gold-bubbles 1.0.0
+    "8cf5e13864073a1b4dbb019ee02683e26ee580c9f699ef218d02d1978dba9d22",
+];
 
 /// 高风险挂点：常驻全局导航/顶栏（可冒充 App 本体）、消息级动作、
 /// 设置与市场等可信面入口。非 official 一律不注入这些位置。
@@ -726,6 +776,15 @@ pub fn official_digest(manifest: &PluginManifest) -> String {
         field(&mut h, &e.label);
         field(&mut h, &e.icon);
         field(&mut h, &e.action);
+    }
+    h.update([2u8]);
+    // 变体声明不在内容签名覆盖内（manifest 被排除），必须进官方摘要：
+    // 否则改 asset 指向/textColor 不降级，钉扎形同虚设。
+    for v in &manifest.variants {
+        field(&mut h, &v.id);
+        field(&mut h, &v.name);
+        field(&mut h, &v.asset);
+        field(&mut h, &v.text_color);
     }
     h.finalize().iter().map(|b| format!("{b:02x}")).collect()
 }
@@ -863,8 +922,26 @@ pub fn validate_package(bytes: &[u8]) -> Result<(PluginManifest, Vec<(String, Ve
     let manifest: PluginManifest =
         serde_json::from_slice(&manifest_raw).map_err(|_| err("manifest.json 格式错误"))?;
     check_plugin_id(&manifest.id)?;
-    if manifest.name.is_empty() || manifest.version.is_empty() {
+    if manifest.name.trim().is_empty() || manifest.version.trim().is_empty() {
         return Err(err("manifest 缺少 name / version"));
+    }
+    // version 进更新比较与展示：只认 semver 字符集；文本字段拒控制字符
+    // （换行/方向控制符冒充作者名、撑破详情排版）。
+    let text_ok = |t: &str| !t.chars().any(|c| c.is_control());
+    if manifest.version.len() > 32
+        || !manifest
+            .version
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+        || !text_ok(&manifest.name)
+        || !text_ok(&manifest.author)
+        || !text_ok(&manifest.description)
+        || manifest.permissions.iter().any(|p| !text_ok(p))
+        || (!manifest.signature.is_empty()
+            && !(manifest.signature.len() == 64
+                && manifest.signature.chars().all(|c| c.is_ascii_hexdigit())))
+    {
+        return Err(err("manifest 字段格式不合规（version/文本/签名）"));
     }
     if manifest.name.chars().count() > 80
         || manifest.version.len() > 32
@@ -1039,12 +1116,18 @@ pub fn install_governed(
             let _ = std::fs::rename(&bak, &dest);
         }
     };
-    conn.execute("BEGIN IMMEDIATE", [])?;
+    // BEGIN 失败（如连接已在事务中）时文件已替换：必须回滚文件再报错，
+    // 否则 DB 仍是旧版登记、磁盘已是新版，版本与内容长期不一致。
+    if let Err(e) = conn.execute("BEGIN IMMEDIATE", []) {
+        rollback_files();
+        return Err(err(format!("插件登记事务开启失败，已回滚：{e}")));
+    }
     let upsert = conn.execute(
         "INSERT INTO plugins (id, plugin_id, name, version, kind, enabled, install_path, manifest, installed_at, updated_at)
          VALUES (?1, ?2, ?3, ?4, ?5, 1, ?6, ?7, ?8, ?8)
          ON CONFLICT(id) DO UPDATE SET name=?3, version=?4, kind=?5, install_path=?6,
-           manifest=?7, updated_at=?8, deleted_at=NULL",
+           manifest=?7, updated_at=?8, deleted_at=NULL,
+           enabled=CASE WHEN ?9 THEN plugins.enabled ELSE 1 END",
         rusqlite::params![
             manifest.id,
             manifest.id,
@@ -1054,6 +1137,10 @@ pub fn install_governed(
             dest.to_string_lossy(),
             serde_json::to_string(&manifest).map_err(|e| err(format!("manifest 序列化失败：{e}")))?,
             now,
+            // 手动安装/更新即启用（用户逐包确认，装完就应用）；自动通道保停用态，
+            // 不把用户关掉的插件在后台更新时擅自打开。旧实现一律保停用：
+            // 停用过的主题包从市场重装显示已装却不应用、同步守卫还拒读变量。
+            auto as i64,
         ],
     );
     match upsert {
@@ -1106,6 +1193,9 @@ pub fn uninstall(conn: &rusqlite::Connection, install_root: &Path, id: &str) -> 
         "DELETE FROM settings WHERE key IN (?1, ?2)",
         rusqlite::params![format!("plugin.scope.{id}"), format!("plugin.tabbar.{id}")],
     );
+    // 安装残留一并清（崩溃/回滚失败可能留 .tmp/.bak），卸载不留数据。
+    remove_path_no_follow(&install_root.join(format!(".tmp-{id}")));
+    remove_path_no_follow(&install_root.join(format!(".bak-{id}")));
     let dest = install_root.join(id);
     if std::fs::symlink_metadata(&dest).is_ok() {
         // dest 若被换成 symlink，只删链接本身，绝不递归删链接目标。
@@ -1169,6 +1259,8 @@ pub fn list_installed(
             .map(|m| {
                 m.id == id
                     && m.kind == kind
+                    && m.name == name
+                    && m.version == version
                     && check_plugin_id(&id).is_ok()
                     && valid_plugin_scope(&m.scope)
             })
@@ -1187,6 +1279,21 @@ pub fn list_installed(
                 signature: String::new(),
                 variants: Vec::new(),
             });
+        // 变体声明形状复核（DB manifest 被导入包污染时不把坏变体摆上详情页）
+        if manifest.variants.len() > 32
+            || manifest.variants.iter().any(|v| {
+                check_plugin_id(&v.id).is_err()
+                    || v.name.is_empty()
+                    || check_entry_name(&v.asset).is_err()
+                    || (!v.text_color.is_empty() && !valid_hex_color(&v.text_color))
+            })
+            || {
+                let mut seen = std::collections::HashSet::new();
+                manifest.variants.iter().any(|v| !seen.insert(v.id.clone()))
+            }
+        {
+            manifest.variants.clear();
+        }
         if !manifest_ok {
             // DB 行被导入包污染（id 穿越/manifest 与行不一致/scope 非法）：
             // fail-closed——范围改非法值、签名改非空无效值，注入与挂点一律不生效，
@@ -1366,20 +1473,34 @@ pub fn theme_variables_variant(
 ) -> Result<serde_json::Value, DbError> {
     check_plugin_id(id)?;
     let root = install_root.join(id);
+    // 根目录/中间目录 symlink 不跟随：read_file_capped 只查末段，
+    // assets 被换成链接指向目录外时旧实现会把外部文件读成 data URI。
+    match std::fs::symlink_metadata(&root) {
+        Ok(m) if m.is_dir() && !m.file_type().is_symlink() => {}
+        _ => return Err(err("插件目录不存在或不合法")),
+    }
     let data = read_file_capped(&root.join("variables.json"), 1024 * 1024)?;
     let mut vars = check_theme_variables(&String::from_utf8_lossy(&data))?;
     let manifest_raw = read_file_capped(&root.join("manifest.json"), 1024 * 1024)?;
     let manifest: PluginManifest =
         serde_json::from_slice(&manifest_raw).map_err(|_| err("manifest.json 格式错误"))?;
+    // 落盘 manifest 须与请求 id/类型一致（目录被换包时不串读别包变体）
+    if manifest.id != id || manifest.kind != "theme" {
+        return Err(err("插件目录内容与登记不一致"));
+    }
     if manifest.variants.is_empty() {
         return Ok(vars);
     }
+    // 空串 variant（旧 localStorage 残留）按缺省自愈，不报错卡死主题应用
     let chosen = match variant {
-        Some(v) => manifest.variants.iter().find(|x| x.id == v),
-        None => manifest.variants.first(),
+        Some(v) if !v.is_empty() => manifest.variants.iter().find(|x| x.id == v),
+        _ => manifest.variants.first(),
     }
     .ok_or_else(|| err("主题变体不存在"))?;
-    if chosen.asset.contains("..") || chosen.asset.starts_with('/') {
+    check_plugin_id(&chosen.id)?;
+    if check_entry_name(&chosen.asset).is_err()
+        || chosen.asset.split('/').any(|seg| seg.is_empty() || seg == ".")
+    {
         return Err(err("变体图片路径非法"));
     }
     let lower = chosen.asset.to_ascii_lowercase();
@@ -1387,10 +1508,28 @@ pub fn theme_variables_variant(
         else if lower.ends_with(".png") { "image/png" }
         else if lower.ends_with(".jpg") || lower.ends_with(".jpeg") { "image/jpeg" }
         else { return Err(err("变体图片只允许 webp/png/jpg")); };
+    // 中间目录逐段查 symlink + 规范路径必须仍在插件目录内
+    {
+        let mut cur = root.clone();
+        let segs: Vec<&str> = chosen.asset.split('/').collect();
+        for seg in &segs[..segs.len().saturating_sub(1)] {
+            cur.push(seg);
+            match std::fs::symlink_metadata(&cur) {
+                Ok(m) if m.is_dir() && !m.file_type().is_symlink() => {}
+                _ => return Err(err("变体图片路径非法")),
+            }
+        }
+    }
     let img = read_file_capped(&root.join(&chosen.asset), 512 * 1024)?;
+    if !image_magic_ok(&lower, &img) {
+        return Err(err("变体图片内容与扩展名不符"));
+    }
     let obj = vars.as_object_mut().ok_or_else(|| err("主题变量不是对象"))?;
     obj.insert("--bubble-bg-image".into(),
-        serde_json::Value::String(format!("url(data:{mime};base64,{})", b64_encode(&img))));
+        serde_json::Value::String(format!(
+            "url(data:{mime};base64,{})",
+            base64::engine::general_purpose::STANDARD.encode(&img)
+        )));
     if valid_hex_color(&chosen.text_color) {
         obj.insert("--bubble-self-text".into(), chosen.text_color.clone().into());
         obj.insert("--bubble-other-text".into(), chosen.text_color.clone().into());
@@ -1398,18 +1537,6 @@ pub fn theme_variables_variant(
     Ok(vars)
 }
 
-fn b64_encode(data: &[u8]) -> String {
-    const T: &[u8] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(data.len().div_ceil(3) * 4);
-    for c in data.chunks(3) {
-        let n = ((c[0] as u32) << 16) | ((*c.get(1).unwrap_or(&0) as u32) << 8) | *c.get(2).unwrap_or(&0) as u32;
-        out.push(T[(n >> 18) as usize & 63] as char);
-        out.push(T[(n >> 12) as usize & 63] as char);
-        out.push(if c.len() > 1 { T[(n >> 6) as usize & 63] as char } else { '=' });
-        out.push(if c.len() > 2 { T[n as usize & 63] as char } else { '=' });
-    }
-    out
-}
 
 /// 市场/下载 URL 严格校验：必须 https、带主机、无 userinfo（https://可信名@evil
 /// 这类前缀蒙混拒绝）、无片段、长度封顶。
@@ -1430,11 +1557,15 @@ fn check_https_url(url: &str) -> Result<(), DbError> {
 }
 
 /// M4 审计③：registry 条目 schema 校验（字段/类型/https/哈希格式），不合法视同该源失败。
-fn check_registry_items(items: &serde_json::Value) -> Result<(), DbError> {
+/// 可选字段（author/description/permissions/size/previewUrl/icon/scope）同样校验：
+/// 旧实现只查必填，author 缺失/类型错的条目能进前端，搜索/详情直接崩或
+/// previewUrl 任意串被当图片加载。重复 id 拒绝（更新匹配会串包）。
+pub fn check_registry_items(items: &serde_json::Value) -> Result<(), DbError> {
     let arr = items.as_array().ok_or_else(|| err("市场数据须为 JSON 数组"))?;
     if arr.len() > 500 {
         return Err(err("市场条目数超上限（500）"));
     }
+    let mut seen_ids = std::collections::HashSet::new();
     for (i, item) in arr.iter().enumerate() {
         let o = item
             .as_object()
@@ -1446,12 +1577,33 @@ fn check_registry_items(items: &serde_json::Value) -> Result<(), DbError> {
                 .map(|s| s.to_string())
                 .ok_or_else(|| err(format!("市场条目 #{i} 缺少字段 {k}")))
         };
+        let opt_text = |k: &str, max: usize| -> Result<(), DbError> {
+            match o.get(k) {
+                None | Some(serde_json::Value::Null) => Ok(()),
+                Some(v) => {
+                    let t = v.as_str().ok_or_else(|| err(format!("市场条目 #{i} {k} 须为文本")))?;
+                    if t.chars().count() > max || t.chars().any(|c| c.is_control()) {
+                        return Err(err(format!("市场条目 #{i} {k} 不合规")));
+                    }
+                    Ok(())
+                }
+            }
+        };
         let id = need("id")?;
         check_plugin_id(&id)?;
-        need("name")?;
+        if !seen_ids.insert(id) {
+            return Err(err(format!("市场条目 #{i} id 重复")));
+        }
+        if need("name")?.chars().count() > 80 {
+            return Err(err(format!("市场条目 #{i} name 过长")));
+        }
         let version = need("version")?;
-        if version.len() > 32 {
-            return Err(err(format!("市场条目 #{i} version 过长")));
+        if version.len() > 32
+            || !version
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '+'))
+        {
+            return Err(err(format!("市场条目 #{i} version 不合规")));
         }
         match need("kind")?.as_str() {
             "theme" | "prompt" | "emoji" => {}
@@ -1462,6 +1614,48 @@ fn check_registry_items(items: &serde_json::Value) -> Result<(), DbError> {
         let sha = need("sha256")?;
         if sha.len() != 64 || !sha.chars().all(|c| c.is_ascii_hexdigit()) {
             return Err(err(format!("市场条目 #{i} sha256 格式非法")));
+        }
+        opt_text("author", 80)?;
+        opt_text("description", 500)?;
+        opt_text("icon", 8)?;
+        if let Some(scope) = o.get("scope") {
+            let scope = scope
+                .as_str()
+                .ok_or_else(|| err(format!("市场条目 #{i} scope 须为文本")))?;
+            if !valid_plugin_scope(scope) {
+                return Err(err(format!("市场条目 #{i} scope 不合规")));
+            }
+        }
+        if let Some(perms) = o.get("permissions") {
+            let perms = perms
+                .as_array()
+                .ok_or_else(|| err(format!("市场条目 #{i} permissions 须为数组")))?;
+            if perms.len() > 20
+                || perms.iter().any(|x| {
+                    x.as_str()
+                        .map(|t| t.chars().count() > 100 || t.chars().any(|c| c.is_control()))
+                        .unwrap_or(true)
+                })
+            {
+                return Err(err(format!("市场条目 #{i} permissions 不合规")));
+            }
+        }
+        if let Some(size) = o.get("size") {
+            let size = size
+                .as_u64()
+                .ok_or_else(|| err(format!("市场条目 #{i} size 须为非负整数")))?;
+            if size > MAX_PACKAGE_BYTES as u64 {
+                return Err(err(format!("市场条目 #{i} size 超插件包上限")));
+            }
+        }
+        if let Some(preview) = o.get("previewUrl") {
+            if !preview.is_null() {
+                let preview = preview
+                    .as_str()
+                    .ok_or_else(|| err(format!("市场条目 #{i} previewUrl 须为文本")))?;
+                check_https_url(preview)
+                    .map_err(|_| err(format!("市场条目 #{i} previewUrl 必须为 https")))?;
+            }
         }
     }
     Ok(())

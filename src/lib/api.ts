@@ -949,7 +949,23 @@ export const pluginApi = {
   /** M4 审计③：本地导入先解析 manifest（含权限与信任分级），展示确认后才 install。 */
   inspectB64: (b64: string) => invoke<PluginInspectInfo>("plugin_inspect", { b64 }),
   uninstall: (id: string) => invoke<void>("plugin_uninstall", { id }),
-  list: () => invoke<InstalledPluginInfo[]>("plugin_list"),
+  // 后端 InstalledPlugin 只有 id/name/version/kind/enabled + manifest 嵌套，
+  // 无扁平 author/description/permissions/scope：旧前端直读 p.author 恒
+  // undefined，已安装列表/详情作者永远「未知作者」、描述空白。此处统一
+  // 把 manifest 字段摊平（行字段优先，防 manifest 与登记不一致时串名）。
+  list: async (): Promise<InstalledPluginInfo[]> => {
+    const rows = await invoke<InstalledPluginInfo[]>("plugin_list");
+    return (Array.isArray(rows) ? rows : []).map((p) => ({
+      ...(p.manifest ?? ({} as PluginManifestInfo)),
+      ...p,
+      author: p.author ?? p.manifest?.author ?? "",
+      description: p.description ?? p.manifest?.description ?? "",
+      permissions: p.permissions ?? p.manifest?.permissions ?? [],
+      scope: p.scope ?? p.manifest?.scope ?? "",
+      ui: p.ui ?? p.manifest?.ui ?? [],
+      variants: p.variants ?? p.manifest?.variants ?? [],
+    }));
+  },
   setEnabled: (id: string, enabled: boolean) => invoke<void>("plugin_set_enabled", { id, enabled }),
   emojiImages: (id: string) => invoke<[string, string][]>("plugin_emoji_images", { id }),
   promptEntries: (id: string) => invoke<[string, string][]>("plugin_prompt_entries", { id }),

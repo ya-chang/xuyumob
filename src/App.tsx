@@ -4,7 +4,7 @@ import { useKeyboardWatcher } from "./hooks/useKeyboardWatcher";
 import { api, backupApi } from "./lib/api";
 import { HOME_PATH, TABS, handleSystemBack, navigate, useNav } from "./lib/router";
 import { useToast } from "./hooks/useToast";
-import { applyCustomCss, applyTheme, loadTheme, saveTheme } from "./lib/theme";
+import { applyCustomCss, applyTheme, loadTheme, reconcileThemePacks, saveTheme } from "./lib/theme";
 import { backfillOnboardingFlag, onboardingDone, shouldSkipOnboarding } from "./lib/onboarding";
 import { SecondaryPage, preloadSecondaryPages } from "./pages/SecondaryPage";
 import { TAB_CONTENT } from "./pages/TabPages";
@@ -100,7 +100,13 @@ void api
       // 配置损坏忽略
     }
   })
-  .catch(() => undefined);
+  .catch(() => undefined)
+  .finally(() => {
+    // 主题包对账自愈：cssVars 快照与后端插件登记对齐（卸载/停用幽灵清理、
+    // 已启用包补应用、更新后变量刷新）；回填完成后再跑，防恢复的旧快照
+    // 盖掉对账结果。读不到登记时 reconcile 内部不动现状。
+    void reconcileThemePacks().catch(() => undefined);
+  });
   }, []);
 
   useEffect(() => {

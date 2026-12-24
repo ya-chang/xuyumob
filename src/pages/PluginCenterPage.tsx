@@ -17,7 +17,7 @@ import {
   type PromptPackView,
 } from "../lib/api";
 import { goBack, type TabKey } from "../lib/router";
-import { applyTheme, loadTheme, saveTheme } from "../lib/theme";
+import { packVariantKey, reconcileThemePacks, syncThemePack } from "../lib/theme";
 import { hideBrokenImg } from "../lib/img-fallback";
 import { PluginSlot, effectivePluginScope, loadPluginPrefs, setPluginScopeOverride, setSlotMarks, slotMarksOn } from "../components/PluginSlot";
 import { displayName } from "../lib/display";
@@ -33,7 +33,6 @@ const REGISTRY_SOURCES = [
   "https://xuyu.lxi.be/plugins/registry.json",
 ];
 const CACHE_KEY = "xuyu.plugins.registryCache";
-const PACK_KEY = "xuyu.theme.packId";
 
 interface MarketItem {
   id: string;
@@ -97,10 +96,60 @@ const SLOT_LABEL: Record<string, string> = {
  *  来自官方 registry 且作者为「絮语官方」。本地导入包自称官方不显示，
  *  防 manifest 作者名冒充；信任/受限逻辑仍只认后端 trust（plugin-trust）。 */
 export function isOfficialAuthor(
-  item: Pick<MarketItem, "author" | "trust">,
+  item: Pick<MarketItem, "author" | "trust"> & { downloadUrl?: string },
   fromMarket: boolean,
 ): boolean {
-  return item.trust === "official" || (fromMarket && item.author?.trim() === "絮语官方");
+  if (item.trust === "official") return true;
+  if (!fromMarket || item.author?.trim() !== "絮语官方") return false;
+  // 市场条目自称官方还须下载源在官方域：registry 第二源/缓存被污染时，
+  // 任意条目写 author=絮语官方 + 外链包不得挂官方徽标（展示防冒充）。
+  try {
+    const u = new URL(item.downloadUrl ?? "");
+    return u.protocol === "https:"
+      && ((u.hostname === "github.com" && u.pathname.startsWith("/ya-chang/"))
+        || u.hostname === "xuyu.lxi.be");
+  } catch {
+    return false;
+  }
+}
+
+/** 市场条目规范化（fetch 与 localStorage 缓存共用）：后端已校验 registry，
+ *  但缓存可能来自旧版/被改写，缺字段条目旧实现会在搜索/详情崩
+ *  （m.author.toLowerCase / permissions.map）。不合规条目丢弃，字段兜底。 */
+export function normalizeMarketItems(raw: unknown): MarketItem[] {
+  const list = Array.isArray(raw) ? raw : [];
+  const out: MarketItem[] = [];
+  const seen = new Set<string>();
+  for (const r of list) {
+    if (!r || typeof r !== "object") continue;
+    const m = r as Record<string, unknown>;
+    const str = (k: string) => (typeof m[k] === "string" ? (m[k] as string) : "");
+    const id = str("id");
+    const kind = str("kind");
+    if (!/^[A-Za-z0-9_-]{1,64}$/.test(id) || seen.has(id)) continue;
+    if (kind !== "theme" && kind !== "prompt" && kind !== "emoji") continue;
+    if (!str("name") || !str("version") || !str("downloadUrl") || !/^[0-9a-fA-F]{64}$/.test(str("sha256"))) continue;
+    seen.add(id);
+    const preview = str("previewUrl");
+    out.push({
+      id,
+      name: str("name"),
+      version: str("version"),
+      kind,
+      author: str("author"),
+      description: str("description"),
+      permissions: Array.isArray(m.permissions)
+        ? m.permissions.filter((x): x is string => typeof x === "string")
+        : [],
+      scope: str("scope") || undefined,
+      size: typeof m.size === "number" && Number.isFinite(m.size) && m.size > 0 ? m.size : 0,
+      icon: str("icon") || undefined,
+      previewUrl: preview.startsWith("https://") ? preview : undefined,
+      downloadUrl: str("downloadUrl"),
+      sha256: str("sha256"),
+    });
+  }
+  return out;
 }
 
 function fmtSize(bytes: number): string {
@@ -111,79 +160,45 @@ function fmtSize(bytes: number): string {
 
 /** M4 审计③：semver 比较——仅市场版本更高才提示更新（同版本/降级不提示）。 */
 export function compareSemver(a: string, b: string): number {
-  const parse = (v: string) =>
-    v
-      .trim()
-      .replace(/^v/i, "")
-      .split(/[.\-+]/)
+  // semver：主版本逐段数值比；预发布版 < 正式版（旧实现 1.0.0-alpha > 1.0.0，
+  // 会把降级到预发布提示为更新）；build 元数据（+）不参与比较。
+  const parse = (v: string) => {
+    const clean = v.trim().replace(/^v/i, "").split("+")[0];
+    const dash = clean.indexOf("-");
+    const core = (dash >= 0 ? clean.slice(0, dash) : clean)
+      .split(".")
       .map((x) => (/^\d+$/.test(x) ? Number(x) : x));
+    const pre = dash >= 0 ? clean.slice(dash + 1).split(".") : null;
+    return { core, pre };
+  };
   const pa = parse(a);
   const pb = parse(b);
-  const n = Math.max(pa.length, pb.length);
+  const n = Math.max(pa.core.length, pb.core.length);
   for (let i = 0; i < n; i++) {
-    const x = pa[i] ?? 0;
-    const y = pb[i] ?? 0;
+    const x = pa.core[i] ?? 0;
+    const y = pb.core[i] ?? 0;
     if (x === y) continue;
     if (typeof x === "number" && typeof y === "number") return x > y ? 1 : -1;
     return String(x) > String(y) ? 1 : -1;
   }
+  if (pa.pre === null && pb.pre === null) return 0;
+  if (pa.pre === null) return 1;
+  if (pb.pre === null) return -1;
+  const m = Math.max(pa.pre.length, pb.pre.length);
+  for (let i = 0; i < m; i++) {
+    const x = pa.pre[i];
+    const y = pb.pre[i];
+    if (x === undefined) return -1;
+    if (y === undefined) return 1;
+    if (x === y) continue;
+    const xn = /^\d+$/.test(x) ? Number(x) : null;
+    const yn = /^\d+$/.test(y) ? Number(y) : null;
+    if (xn !== null && yn !== null) return xn > yn ? 1 : -1;
+    if (xn !== null) return -1;
+    if (yn !== null) return 1;
+    return x > y ? 1 : -1;
+  }
   return 0;
-}
-
-const PACK_VARS_PREFIX = "xuyu.theme.packVars.";
-const PACK_ORDER_KEY = "xuyu.theme.packOrder";
-
-function packOrder(): string[] {
-  try {
-    const v = JSON.parse(localStorage.getItem(PACK_ORDER_KEY) || "[]");
-    return Array.isArray(v) ? v.filter((x) => typeof x === "string") : [];
-  } catch {
-    return [];
-  }
-}
-
-/** 主题包启停联动外观（P10 同源）：只写白名单变量（Rust 侧校验）。
- *  M5 修复轮 P1-33：多主题包同启用——每包独立保存变量并按启用顺序合并
- *  （后启用覆盖先启用，停用只移除该包的变量）；旧单槽实现同启用互相覆盖、停用全清。 */
-async function syncThemePack(id: string, enabled: boolean): Promise<void> {
-  const cfg = loadTheme();
-  const order = packOrder();
-  if (enabled) {
-    const variant = localStorage.getItem("xuyu.theme.variant." + id) || undefined;
-    const vars = await pluginApi.themeVariables(id, variant);
-    try {
-      localStorage.setItem(PACK_VARS_PREFIX + id, JSON.stringify(vars));
-    } catch {
-      // localStorage 满时本次不记（包已安装，仅叠加变量丢失）
-    }
-    if (!order.includes(id)) order.push(id);
-    localStorage.setItem(PACK_KEY, id);
-  } else {
-    try {
-      localStorage.removeItem(PACK_VARS_PREFIX + id);
-    } catch {
-      // 忽略
-    }
-    const i = order.indexOf(id);
-    if (i >= 0) order.splice(i, 1);
-    if (localStorage.getItem(PACK_KEY) === id) localStorage.removeItem(PACK_KEY);
-  }
-  try {
-    localStorage.setItem(PACK_ORDER_KEY, JSON.stringify(order));
-  } catch {
-    // 忽略
-  }
-  const merged: Record<string, string> = {};
-  for (const pid of order) {
-    try {
-      Object.assign(merged, JSON.parse(localStorage.getItem(PACK_VARS_PREFIX + pid) || "{}"));
-    } catch {
-      // 单包变量损坏不影响其他包
-    }
-  }
-  cfg.cssVars = merged;
-  saveTheme(cfg);
-  applyTheme(cfg);
 }
 
 export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElement {
@@ -226,14 +241,9 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
       const list = await pluginApi.list();
       await loadPluginPrefs(list);
       setInstalled(list);
-      // 1.0.23 修复：后端安装默认 enabled=1，但安装路径此前从不 syncThemePack，
-      // 主题变量没写进 cssVars → 装了显示已启用却没反应。对账：已启用主题包
-      // 若不在 packOrder（变量未应用），补同步应用（未签名只拦挂点，不拦主题资产）。
-      for (const pl of list) {
-        if (pl.kind === "theme" && pl.enabled && !packOrder().includes(pl.id)) {
-          await syncThemePack(pl.id, true).catch(() => undefined);
-        }
-      }
+      // 主题对账自愈：以后端登记为准补应用已启用包、清停用/卸载幽灵、
+      // 刷新已更新包变量（theme.reconcileThemePacks，启动时 App 也跑）。
+      await reconcileThemePacks().catch(() => undefined);
     } catch {
       setInstalled([]);
     }
@@ -246,11 +256,13 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
     try {
       const res = await pluginApi.registryFetch(REGISTRY_SOURCES);
       const items = (res.items as MarketItem[] | { items?: MarketItem[] }) ?? [];
-      const list = Array.isArray(items) ? items : (items.items ?? []);
+      const list = normalizeMarketItems(Array.isArray(items) ? items : (items.items ?? []));
       setMarket(list);
       setMarketSource(res.sourceUrl);
       setMarketAt(Date.now());
-      localStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), sourceUrl: res.sourceUrl, items: list }));
+      try {
+        localStorage.setItem(CACHE_KEY, JSON.stringify({ at: Date.now(), sourceUrl: res.sourceUrl, items: list }));
+      } catch { /* 缓存写满不算市场失败（旧实现会误报连接失败） */ }
     } catch {
       // 市场失败：显示缓存 + 重试，不白屏（L5A）；错误原文含 URL，不直出给用户
       try {
@@ -260,7 +272,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
           items: MarketItem[];
         } | null;
         if (cache?.items?.length) {
-          setMarket(cache.items);
+          setMarket(normalizeMarketItems(cache.items));
           setMarketSource(cache.sourceUrl + "（缓存）");
           setMarketAt(cache.at);
           setMarketError("市场连接失败，已显示上次缓存列表，可点重试。");
@@ -278,7 +290,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
   useEffect(() => {
     void refreshInstalled();
     // 1.0.16 简洁/本地化：市场不自动联网，点「刷新市场」才拉 registry（缓存先显）。
-    try { const c = JSON.parse(localStorage.getItem(CACHE_KEY) ?? "null"); if (c?.items?.length) { setMarket(c.items); setMarketSource(c.sourceUrl + "（缓存）"); setMarketAt(c.at); } } catch { /* 无缓存 */ }
+    try { const c = JSON.parse(localStorage.getItem(CACHE_KEY) ?? "null"); if (c?.items?.length) { setMarket(normalizeMarketItems(c.items)); setMarketSource(c.sourceUrl + "（缓存）"); setMarketAt(c.at); } } catch { /* 无缓存 */ }
     void refreshOwnPacks();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 挂载时拉取一次市场/已安装/自建包，刷新走显式调用
   }, []);
@@ -309,13 +321,29 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
   }, [installed, cat, search]);
 
   const doInstall = async (item: MarketItem) => {
+    if (busy) return;
     setBusy(item.id);
     try {
-      // 市场包：下载 → sha256 校验（不一致拒绝）→ 安装（校验失败不影响现状，回滚）
+      // 市场包：下载 → sha256 校验（不一致拒绝）→ 核对包内 manifest 与市场
+      // 条目 id/kind/version 一致才安装（registry 条目指错包/被污染时，
+      // 旧实现会装进另一个 id 还提示已安装本条目）→ 安装（失败回滚）。
       const b64 = await pluginApi.download(item.downloadUrl, item.sha256);
+      const inspected = await pluginApi.inspectB64(b64);
+      if (inspected.id !== item.id || inspected.kind !== item.kind || inspected.version !== item.version) {
+        throw new Error(`市场条目与插件包不一致（条目 ${item.id} v${item.version}，包内 ${inspected.id} v${inspected.version}），已拒绝安装`);
+      }
       await pluginApi.installB64(b64);
-      if (item.kind === "theme") await syncThemePack(item.id, true).catch(() => undefined);
-      setToast(item.kind === "theme" ? `已安装并应用「${item.name}」` : `已安装「${item.name}」`);
+      window.dispatchEvent(new CustomEvent("xuyu-plugins-changed"));
+      let applied = true;
+      if (item.kind === "theme") {
+        applied = await syncThemePack(item.id, true).then(() => true, () => false);
+      } else {
+        // 同 id 旧版是主题包、新版换类型：对账清幽灵主题变量
+        await reconcileThemePacks().catch(() => undefined);
+      }
+      setToast(item.kind === "theme"
+        ? (applied ? `已安装并应用「${item.name}」` : `已安装「${item.name}」，但主题应用失败，重启后自动对账`)
+        : `已安装「${item.name}」`);
       setDetail(null);
       await refreshInstalled();
     } catch (e) {
@@ -368,9 +396,17 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
     if (!pendingLocal || !detail) return;
     setBusy(detail.id);
     try {
-      await pluginApi.installB64(pendingLocal.b64);
-      if (detail.kind === "theme") await syncThemePack(detail.id, true).catch(() => undefined);
-      setToast(detail.kind === "theme" ? `已导入并应用「${detail.name}」` : `已导入安装「${detail.name}」`);
+      const installedManifest = await pluginApi.installB64(pendingLocal.b64);
+      window.dispatchEvent(new CustomEvent("xuyu-plugins-changed"));
+      let applied = true;
+      if (installedManifest.kind === "theme") {
+        applied = await syncThemePack(installedManifest.id, true).then(() => true, () => false);
+      } else {
+        await reconcileThemePacks().catch(() => undefined);
+      }
+      setToast(installedManifest.kind === "theme"
+        ? (applied ? `已导入并应用「${detail.name}」` : `已导入「${detail.name}」，但主题应用失败，重启后自动对账`)
+        : `已导入安装「${detail.name}」`);
       setDetail(null);
       setPendingLocal(null);
       await refreshInstalled();
@@ -418,6 +454,10 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
       try {
         const remote = market.find((m) => m.id === p.id)!;
         const b64 = await pluginApi.download(remote.downloadUrl, remote.sha256);
+        const inspected = await pluginApi.inspectB64(b64);
+        if (inspected.id !== remote.id || inspected.kind !== remote.kind || inspected.version !== remote.version) {
+          throw new Error("市场条目与插件包不一致");
+        }
         await pluginApi.installB64(b64, true);
         if (p.kind === "theme" && p.enabled) await syncThemePack(p.id, true).catch(() => undefined);
         okCount += 1;
@@ -425,6 +465,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
         // 单个失败不中断，最终统一报告
       }
     }
+    window.dispatchEvent(new CustomEvent("xuyu-plugins-changed"));
     await refreshInstalled();
     setToast(`一键更新完成：${okCount}/${updatables.length} 个成功${skipped > 0 ? `；${skipped} 个非官方受限跳过，请逐包手动更新` : ""}`);
     } finally {
@@ -766,6 +807,8 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                   alt={`${detail.name} 预览`}
                   data-testid="p11-detail-preview"
                   className="plugin-detail__preview"
+                  referrerPolicy="no-referrer"
+                  loading="lazy"
                   onError={(e) => {
                     // 整包隐藏（含玻璃徽标），不留空框
                     const wrap = e.currentTarget.parentElement;
@@ -801,15 +844,24 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                 {detailInstalled.manifest.variants!.map((v) => {
                   const current = variantSel?.pluginId === detailInstalled.id
                     ? variantSel.variantId
-                    : localStorage.getItem("xuyu.theme.variant." + detailInstalled.id) || detailInstalled.manifest.variants![0].id;
+                    : localStorage.getItem(packVariantKey(detailInstalled.id)) || detailInstalled.manifest.variants![0].id;
                   return (
                     <button key={v.id} type="button"
                       className={current === v.id ? "chip chip--active" : "chip"}
                       aria-pressed={current === v.id}
                       onClick={async () => {
-                        localStorage.setItem("xuyu.theme.variant." + detailInstalled.id, v.id);
+                        const prevVariant = localStorage.getItem(packVariantKey(detailInstalled.id));
+                        localStorage.setItem(packVariantKey(detailInstalled.id), v.id);
                         setVariantSel({ pluginId: detailInstalled.id, variantId: v.id });
-                        await syncThemePack(detailInstalled.id, true);
+                        try {
+                          await syncThemePack(detailInstalled.id, true);
+                        } catch {
+                          // 切换失败回滚选择，不留「选中了但没生效」
+                          if (prevVariant) localStorage.setItem(packVariantKey(detailInstalled.id), prevVariant);
+                          else localStorage.removeItem(packVariantKey(detailInstalled.id));
+                          setVariantSel(null);
+                          setToast("气泡样式切换失败，再试一次");
+                        }
                       }}>
                       {v.name}
                     </button>
@@ -908,7 +960,9 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                     try {
                       await pluginApi.setEnabled(target.id, next);
                       window.dispatchEvent(new CustomEvent("xuyu-plugins-changed"));
-                      if (target.kind === "theme") await syncThemePack(target.id, next).catch(() => undefined);
+                      if (target.kind === "theme") await syncThemePack(target.id, next).catch(() =>
+                        setToast("插件已切换，但主题同步失败，重启后自动对账"),
+                      );
                       setDetailInstalled({ ...target, enabled: next });
                       await refreshInstalled();
                     } catch (e) { setToast(String(e)); } finally { setToggling(null); }
@@ -924,7 +978,10 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                   disabled={busy === detail.id}
                   onClick={() => void doInstall(detail)}
                 >
-                  {busy === detail.id ? "安装中…" : installedIds.has(detail.id) ? "更新安装" : "安装"}
+                  {busy === detail.id ? "安装中…" : !installedIds.has(detail.id) ? "安装"
+                    : compareSemver(detail.version, installed.find((p) => p.id === detail.id)?.version ?? "0") > 0 ? "更新安装"
+                    : compareSemver(detail.version, installed.find((p) => p.id === detail.id)?.version ?? "0") < 0 ? "降级安装（旧版本）"
+                    : "重新安装"}
                 </button>
               ) : (
                 <button
@@ -1017,16 +1074,18 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
               <HoldConfirmButton className="danger-button pressable hold-confirm" disabled={removing} testId="p11-remove-confirm" onConfirm={async () => {
                   if (removing) return;
                   setRemoving(true);
+                  let uninstallError: string | null = null;
                   try {
                     await pluginApi.uninstall(confirmRemove.id);
                   } catch (e) {
-                    setToast(String(e));
-                    setRemoving(false);
-                    return;
+                    // 后端先删登记再删目录：目录删失败时登记已没，旧实现直接
+                    // 返回留幽灵主题/列表。无论成败都清本地残留并刷新对账。
+                    uninstallError = String(e);
                   }
-                  if (confirmRemove.kind === "theme")
-                    await syncThemePack(confirmRemove.id, false).catch(() => undefined);
-                  setToast("已卸载，入口与样式已移除");
+                  try { localStorage.removeItem(packVariantKey(confirmRemove.id)); } catch { /* 忽略 */ }
+                  window.dispatchEvent(new CustomEvent("xuyu-plugins-changed"));
+                  await reconcileThemePacks().catch(() => undefined);
+                  setToast(uninstallError ?? "已卸载，入口与样式已移除");
                   setConfirmRemove(null);
                   await refreshInstalled();
                   setRemoving(false);
