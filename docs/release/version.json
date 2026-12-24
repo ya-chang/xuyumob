@@ -1,8 +1,8 @@
 {
-  "version": "1.0.25",
-  "versionCode": 1000035,
-  "apkUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.21/xuyu-1.0.21-arm64.apk",
+  "version": "1.0.26",
+  "versionCode": 1000036,
+  "apkUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.26/xuyu-1.0.26-arm64.apk",
   "sha256": "",
   "minSystem": "Android 10 (API 29)",
-  "releaseNotes": "絮语 Xuyu 移动端 1.0.21：百万级性能修复、记忆总览可改删溯源、首启向导自检、插件信任分级受限模式、备份流式导入导出、摘要与抽取补强。"
+  "releaseNotes": "絮语 Xuyu 移动端 1.0.26：插件详情气泡样式小胶囊、旧未签名包重装修复、液态玻璃顶栏/列表/封面修复、洒金气泡预览图补齐。"
 }

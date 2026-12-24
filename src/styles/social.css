@@ -3083,12 +3083,8 @@ img.avatar { display: block; }
   top: calc(var(--safe-top) + var(--glass-float-gap));
   z-index: 6;
   margin: calc(var(--safe-top) + var(--glass-float-gap)) var(--glass-float-x) 0;
-  border-radius: var(--glass-float-radius);
-  background-color: var(--glass-topbar);
-  background-image: var(--glass-sheen);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
-  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
-  box-shadow: var(--glass-rim), inset 0 0 0 1px var(--glass-edge), var(--glass-bar-shadow);
+  /* 1.0.26：玻璃面在 __row，容器透明（extra 搜索/提示不进胶囊），同 shell.css */
+  background: transparent;
   border-bottom: none;
   padding-top: 0;
 }
@@ -3098,18 +3094,19 @@ img.avatar { display: block; }
     calc(var(--glass-float-x) - var(--page-x)) 0;
 }
 .page-header {
-  border-radius: var(--glass-float-radius);
-  background-color: var(--glass-topbar);
-  background-image: var(--glass-sheen);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
-  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
-  box-shadow: var(--glass-rim), inset 0 0 0 1px var(--glass-edge), var(--glass-bar-shadow);
+  background: transparent;
   border-bottom: none;
 }
 .page-header__row {
   position: relative;
   height: var(--glass-top-h);
   padding: 0 var(--glass-bar-pad-x);
+  border-radius: var(--glass-float-radius);
+  background-color: var(--glass-topbar);
+  background-image: var(--glass-sheen);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  box-shadow: var(--glass-rim), inset 0 0 0 1px var(--glass-edge), var(--glass-bar-shadow);
 }
 .page-header__title {
   font-size: var(--fs-title);
@@ -3772,7 +3769,7 @@ select:focus-visible {
    封面只显示图片本身，名字可读性靠 text-shadow（已有）。 */
 .app-shell .tab-panel .moments-cover::after { content: none; background: none; }
 .moments-cover::after { content: none; background: none; }
-.app-shell .tab-panel .moments-cover__bg { background: var(--surface-2); }
+.app-shell .tab-panel .moments-cover__bg { background: var(--glass-cover); }
 .app-shell .tab-panel .moments-cover__bg:has(.moments-cover__img) { background: transparent; }
 .app-shell .tab-panel .moments-cover__img { object-position: center; }
 /* 编辑态才出现的按钮靠左下，不压右下昵称/头像（昵称 max-width 已限 52%） */
@@ -4497,4 +4494,54 @@ button.toggle.is-on::after, .toggle[role="switch"][aria-checked="true"]::after,
   background-image: var(--glass-sheen);
   -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
   backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+}
+
+/* ===== 1.0.26 子任务C：动态空态「发布动态」钮尺寸走玻璃变量 =====
+   现尺寸来源：forms .state-card .primary-button min-width:160 泄漏进 Tab
+   空态 + shell min-height:48/padding 0 24，合成 160x48 巨大胶囊，玻璃包
+   无变量可收（--font-*/--space-* 都是全局量，改之波及全站）。
+   本层只接线：默认 48/160=现值无插件零变化，玻璃包设 40/120；
+   ::after 纵向扩 2px 使 40 视觉高仍有 44 触控热区（默认 48 时无视觉差）。 */
+.app-shell .tab-panel .state-card .primary-button {
+  position: relative;
+  min-height: var(--glass-empty-action-h);
+  min-width: var(--glass-empty-action-min-w);
+}
+.app-shell .tab-panel .state-card .primary-button::after {
+  content: "";
+  position: absolute;
+  inset: -2px 0;
+}
+
+/* —— 1.0.26 气泡样式切换 chips（真机巨大圆修复，数值对 demo fixed）——
+   根因：变体切换复用通用 .chip（base min-height36 + 本文件触控段
+   min-height44 + --r-pill 999）塞进 .field-note 文本注记（block、无
+   flex/gap），两字短标签被撑成 54×44 近圆胖椭圆且无间距连排。
+   此处作用域覆盖为 demo 小胶囊：容器 flex wrap gap8，chip 高32
+   圆角16 padding 0 14，不拉伸。仅变体切换区，不动分类 chips 触控高。 */
+[data-testid="plugin-variant-switch"] {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin: 0 0 var(--sp-3);
+}
+[data-testid="plugin-variant-switch"] > span {
+  flex: none;
+  color: var(--ink-2);
+  font-size: var(--fs-sub);
+}
+[data-testid="plugin-variant-switch"] .chip {
+  flex: none;
+  width: auto;
+  height: 32px;
+  min-height: 32px;
+  padding: 0 14px;
+  border-radius: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-size: 14px;
+  line-height: 1;
+  white-space: nowrap;
 }

@@ -201,6 +201,17 @@ export function compareSemver(a: string, b: string): number {
   return 0;
 }
 
+/** 1.0.26：已装包未签名（旧版未签名包/落盘被改）且市场有同版或更高版时，
+ *  同版本也要给手动重装修复入口——否则 semver 同版不提示更新，用户被困在
+ *  「未签名·受限」无路可走（官方包补签名同版发布即此情形）。仅手动逐包
+ *  通道（doInstall），不进一键/自动更新；重装后信任仍以后端签名校验为准。 */
+export function needsReinstall(
+  p: Pick<InstalledPluginInfo, "trust" | "verified" | "version">,
+  remote?: { version: string } | null,
+): boolean {
+  return !!remote && pluginTrust(p) === "unverified" && compareSemver(remote.version, p.version) >= 0;
+}
+
 export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): ReactElement {
   const [seg, setSeg] = useState<Seg>("market");
   const [cat, setCat] = useState<Cat>("all");
@@ -423,8 +434,9 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
       setToast("市场中未找到该插件的更新源");
       return;
     }
-    // M4 审计③：仅市场版本更高才更新（semver）
-    if (compareSemver(remote.version, p.version) <= 0) {
+    // M4 审计③：仅市场版本更高才更新（semver）；例外：已装未签名且市场
+    // 同版/更高 → 手动重装修复签名（needsReinstall），不算自动更新。
+    if (compareSemver(remote.version, p.version) <= 0 && !needsReinstall(p, remote)) {
       setToast(`「${p.name}」已是最新（v${p.version}）`);
       return;
     }
@@ -633,7 +645,8 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
               <div className="entry-list" data-testid="p11-installed-list">
                 {visibleInstalled.map((p) => {
                   const remote = market.find((m) => m.id === p.id);
-                  const updatable = !!remote && compareSemver(remote.version, p.version) > 0;
+                  const reinstall = needsReinstall(p, remote);
+                  const updatable = (!!remote && compareSemver(remote.version, p.version) > 0) || reinstall;
                   return (
                     <div className="provider-row" key={p.id} data-testid={`p11-installed-${p.id}`}>
                       <Icon name={(p.kind === "theme" ? "palette" : p.kind === "prompt" ? "message-square" : "smile")} size={20} />
@@ -657,7 +670,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                           <span className={`plugin-trust-badge plugin-trust-badge--${pluginTrust(p)}`} data-testid={`p11-trust-${p.id}`}>{TRUST_BADGE[pluginTrust(p)]}</span>
                           {updatable ? (
                             <span className="badge badge--danger" data-testid={`p11-update-dot-${p.id}`}>
-                              有更新
+                              {reinstall && compareSemver(remote!.version, p.version) <= 0 ? "可重装修复" : "有更新"}
                             </span>
                           ) : null}
                         </span>
@@ -704,7 +717,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                           disabled={busy === p.id}
                           onClick={() => void doUpdate(p)}
                         >
-                          更新
+                          {reinstall && compareSemver(remote!.version, p.version) <= 0 ? "重装修复" : "更新"}
                         </button>
                       ) : null}
                       <button
@@ -967,6 +980,13 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
                       await refreshInstalled();
                     } catch (e) { setToast(String(e)); } finally { setToggling(null); }
                   }}>{detailInstalled.enabled ? "停用" : "启用"}</button>
+                {needsReinstall(detailInstalled, market.find((m) => m.id === detailInstalled.id)) ? (
+                  <button type="button" className="primary-button" data-testid="p11-detail-reinstall"
+                    disabled={busy === detailInstalled.id}
+                    onClick={() => void doUpdate(detailInstalled)}>
+                    {busy === detailInstalled.id ? "重装中…" : "重装修复签名"}
+                  </button>
+                ) : null}
                 <button type="button" className="danger-button" data-testid="p11-detail-uninstall"
                   onClick={() => { setConfirmRemove(detailInstalled); setDetail(null); }}>卸载</button>
                 </>

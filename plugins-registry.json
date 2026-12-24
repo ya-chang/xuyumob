@@ -1,1 +1,32 @@
-[{"id": "liquid-glass", "name": "液态玻璃", "version": "1.2.0", "kind": "theme", "author": "絮语官方", "description": "真液态玻璃：顶/底栏与输入悬浮胶囊、blur20 saturate160% 半透明白与亮边高光、灰蓝光斑环境、AI气泡轻玻璃", "permissions": ["外观主题变量"], "size": 1307, "downloadUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.25/liquid-glass.xuyu-plugin", "previewUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.25/liquid-glass-preview.png", "sha256": "1c288dd4697f895696c29d4e88e1d2fb6a4200d2f0777dbc19a607505e617412"}, {"id": "gold-bubbles", "name": "洒金气泡", "version": "1.0.0", "kind": "theme", "author": "絮语官方", "description": "8款洒金纹理气泡，装好后在插件详情里切换：棕金/墨绿金/黑金/靛蓝金/深蓝银/绛红金/朱红金/银灰金", "permissions": ["外观主题变量"], "size": 161332, "downloadUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.25/gold-bubbles.xuyu-plugin", "sha256": "987022e075e6c8f8fa53519790b0277c1feaca3cd2f948e39e262dd19b8ea0db"}]
+[
+  {
+    "id": "liquid-glass",
+    "name": "液态玻璃",
+    "version": "1.2.1",
+    "kind": "theme",
+    "author": "絮语官方",
+    "description": "真液态玻璃：顶/底栏与输入悬浮胶囊、blur20 saturate160% 半透明白与亮边高光、灰蓝光斑环境、AI气泡轻玻璃",
+    "permissions": [
+      "外观主题变量"
+    ],
+    "size": 1364,
+    "downloadUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.26/liquid-glass.xuyu-plugin",
+    "previewUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.26/liquid-glass-preview.png",
+    "sha256": "29b56bb9a7e8949c305524fa2702994d7df80a16c9fcebabe306c36475fc2dda"
+  },
+  {
+    "id": "gold-bubbles",
+    "name": "洒金气泡",
+    "version": "1.0.0",
+    "kind": "theme",
+    "author": "絮语官方",
+    "description": "8款洒金纹理气泡，装好后在插件详情里切换：棕金/墨绿金/黑金/靛蓝金/深蓝银/绛红金/朱红金/银灰金",
+    "permissions": [
+      "外观主题变量"
+    ],
+    "size": 161332,
+    "downloadUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.26/gold-bubbles.xuyu-plugin",
+    "sha256": "987022e075e6c8f8fa53519790b0277c1feaca3cd2f948e39e262dd19b8ea0db",
+    "previewUrl": "https://github.com/ya-chang/xuyumob/releases/download/v1.0.26/gold-bubbles-preview.png"
+  }
+]

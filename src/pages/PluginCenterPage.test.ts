@@ -1,6 +1,6 @@
 // 1.0.24 两插件链路审计：semver 预发布、官方徽标防冒充、市场条目规范化。
 import { describe, expect, it } from "vitest";
-import { compareSemver, isOfficialAuthor, normalizeMarketItems } from "./PluginCenterPage";
+import { compareSemver, isOfficialAuthor, needsReinstall, normalizeMarketItems } from "./PluginCenterPage";
 
 describe("compareSemver", () => {
   it("预发布版小于正式版，不误报更新", () => {
@@ -42,5 +42,23 @@ describe("normalizeMarketItems", () => {
     expect(out[0].description).toBe("");
     expect(out[0].permissions).toEqual([]);
     expect(out[0].previewUrl).toBeUndefined();
+  });
+});
+
+describe("needsReinstall（1.0.26 未签名同版重装修复）", () => {
+  const unsigned = { trust: "unverified" as const, verified: false, version: "1.0.0" };
+  it("未签名 + 市场同版/更高 → 给重装入口", () => {
+    expect(needsReinstall(unsigned, { version: "1.0.0" })).toBe(true);
+    expect(needsReinstall(unsigned, { version: "1.0.1" })).toBe(true);
+  });
+  it("已签名/官方/无市场源/市场更旧 → 不给", () => {
+    expect(needsReinstall({ trust: "verified", verified: true, version: "1.0.0" }, { version: "1.0.0" })).toBe(false);
+    expect(needsReinstall({ trust: "official", verified: true, version: "1.0.0" }, { version: "1.0.0" })).toBe(false);
+    expect(needsReinstall(unsigned, undefined)).toBe(false);
+    expect(needsReinstall(unsigned, { version: "0.9.0" })).toBe(false);
+  });
+  it("旧数据无 trust 时按 verified 字段推导，不误判", () => {
+    expect(needsReinstall({ verified: false, version: "1.0.0" } as never, { version: "1.0.0" })).toBe(true);
+    expect(needsReinstall({ verified: true, version: "1.0.0" } as never, { version: "1.0.0" })).toBe(false);
   });
 });

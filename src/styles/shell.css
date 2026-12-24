@@ -676,15 +676,13 @@
   position: relative;
   z-index: 6;
   /* 1.0.24 审计：安全区走 margin（原 padding-top），玻璃包 float 一开
-     即悬浮胶囊（demo margin 6/14、圆角 29）；默认 float=0 等高零变化。
-     social.css 覆盖层同步此口径，勿只改一处。 */
+     即悬浮胶囊；默认 float=0 等高零变化。
+     1.0.26 真机修复：玻璃面只落在 __row（标题行）上，容器本身透明——
+     原先整 header（含 __extra 搜索框/提示条）共用一张玻璃面，消息页
+     被撑成巨型圆角块（58+搜索38+提示≈180）。extra 落回环境底，
+     搜索框自带玻璃胶囊。social.css 覆盖层同步此口径，勿只改一处。 */
   margin: calc(var(--safe-top) + var(--glass-float-gap)) var(--glass-float-x) 0;
-  border-radius: var(--glass-float-radius);
-  background-color: var(--glass-topbar);
-  background-image: var(--glass-sheen);
-  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
-  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
-  box-shadow: var(--glass-rim), inset 0 0 0 1px var(--glass-edge), var(--glass-bar-shadow);
+  background: transparent;
   border-bottom: none;
 }
 
@@ -694,6 +692,12 @@
   display: flex;
   align-items: center;
   gap: var(--sp-2);
+  border-radius: var(--glass-float-radius);
+  background-color: var(--glass-topbar);
+  background-image: var(--glass-sheen);
+  -webkit-backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  backdrop-filter: blur(var(--glass-blur)) saturate(var(--glass-saturate));
+  box-shadow: var(--glass-rim), inset 0 0 0 1px var(--glass-edge), var(--glass-bar-shadow);
 }
 
 .page-header--secondary .page-header__row .icon-button[aria-label="返回"] {
@@ -722,7 +726,7 @@
 
 .page-header__extra {
   padding: 0;
-  /* 在 header 玻璃面内：透明避免半透双叠（默认同 --bg，零变化） */
+  /* 在标题行玻璃面之外：透明透出环境底（默认 ambient none+--bg，零变化） */
   background: transparent;
 }
 
@@ -1319,7 +1323,8 @@ textarea.text-input {
 
 /* —— hintbar：黄底 #f8f4ea —— */
 .app-shell .tab-panel .model-hint {
-  margin: 0 var(--page-x) var(--sp-3);
+  /* 悬浮时左右与顶栏胶囊/搜索对齐（page-x20-float 钳6=14），默认 page-x 零变化 */
+  margin: 0 calc(var(--page-x) - min(var(--glass-float-x), 6px)) var(--sp-3);
   padding: 10px var(--sp-3);
   gap: var(--sp-2);
   background: #f8f4ea;

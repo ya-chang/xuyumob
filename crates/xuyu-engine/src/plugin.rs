@@ -729,8 +729,8 @@ pub enum PluginTrust {
 /// 一键更新被受限拦截、落盘篡改无从发现。改包内容/manifest（含 variants）
 /// 必须重算 signature + 此处摘要，并同步 registry size/sha256 与 Release 附件。
 pub const OFFICIAL_SIGNATURE_PINS: &[&str] = &[
-    // liquid-glass 1.2.0
-    "7a88e040797af69e21bdc3d13a82486e71b95ffe29e3e410c279760059177e27",
+    // liquid-glass 1.2.1
+    "a96ab89d0795cd726d8dfd9b50467a91c9d94318ae637c24e6d6f4f2f189c491",
     // gold-bubbles 1.0.0
     "8cf5e13864073a1b4dbb019ee02683e26ee580c9f699ef218d02d1978dba9d22",
 ];
