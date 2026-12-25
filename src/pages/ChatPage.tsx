@@ -58,6 +58,8 @@ import { isLongFormReply, resolveModelWindow, windowSourceLabel } from "../lib/m
 import { m9Api } from "../lib/api";
 import type { ContextUsageView, MemoryEntryView, MemoryLayerStatsView, PromptPackView } from "../lib/api";
 import { compressImage } from "../lib/image";
+import { claimVoice, stopAllVoice } from "../lib/voice-bus";
+import { highlightParts } from "../lib/search-highlight";
 import { FILE_LIMITS, fileTooLarge } from "../lib/file-limit";
 
 // ---------------------------------------------------------------------------
@@ -65,8 +67,8 @@ import { FILE_LIMITS, fileTooLarge } from "../lib/file-limit";
 // ---------------------------------------------------------------------------
 
 /** 气泡朗读：与设置页试听同一口径（notify.speakWithVoice 按 tts.voice 调音调并尽量选匹配系统声音）。 */
-function speak(text: string, rate = 1, voice: TtsVoice = "default"): boolean {
-  return speakWithVoice(text, { rate, voice, lang: "zh-CN" });
+function speak(text: string, rate = 1, voice: TtsVoice = "default", onEnd?: () => void): boolean {
+  return speakWithVoice(text, { rate, voice, lang: "zh-CN", onEnd });
 }
 
 /** 定版：单条消息上限 2000 字（前端硬上限，超限截断并提示，不静默丢字）。 */
@@ -270,24 +272,7 @@ function sortRowsAsc<T extends { createdAt: number; rowId: number }>(rows: T[]):
   return [...rows].sort((a, b) => a.createdAt - b.createdAt || a.rowId - b.rowId);
 }
 
-/** 分条回复头像只在组首显示一次（组内后续行用等宽占位保持气泡对齐）。 */
-function isGroupFirst(arr: Bubble[], i: number): boolean {
-  const g = arr[i].row.replyGroupId;
-  if (!g) return true;
-  for (let j = 0; j < i; j++) {
-    if (arr[j].row.replyGroupId === g) return false;
-  }
-  return true;
-}
-
-function isGroupLast(arr: Bubble[], i: number): boolean {
-  const g = arr[i].row.replyGroupId;
-  if (!g) return true;
-  for (let j = i + 1; j < arr.length; j++) {
-    if (arr[j].row.replyGroupId === g) return false;
-  }
-  return true;
-}
+/* 组首/组尾判定已并入 displayBubbles 预计算（批次B#13），原 isGroupFirst/Last 全扫函数删除。 */
 
 /** 引用块视图态：link=可点跳原消息；pending=原消息未加载、点按先加载更早；
  *  tombstone=原消息已删除（或目标缺失且无更早可加载），不可点。 */
@@ -311,6 +296,7 @@ interface MessageBubbleProps {
   onRetry: (row: ChatMessageRow) => void;
   /** 头像点按：父级 280ms 双击守卫分流（双击拍一拍 / 单击超时进详情） */
   onAvatarTap: () => void;
+  onPat: () => void;
   onQuoteClick: (bubble: Bubble) => void;
   onTombstoneClick: () => void;
   onUsageClick: (row: ChatMessageRow) => void;
@@ -333,6 +319,7 @@ const MessageBubble = memo(function MessageBubble({
   onLongPress,
   onRetry,
   onAvatarTap,
+  onPat,
   onQuoteClick,
   onTombstoneClick,
   onUsageClick,
@@ -344,19 +331,28 @@ const MessageBubble = memo(function MessageBubble({
   // 语音气泡播放：单气泡 Audio 实例，点按播放/暂停，结束/卸载复位
   const [playing, setPlaying] = useState(false);
   const audioRef = useRef<HTMLAudioElement | null>(null);
-  useEffect(() => () => { audioRef.current?.pause(); audioRef.current = null; }, []);
+  const releaseVoice = useRef<(() => void) | null>(null);
+  const [imageOpen, setImageOpen] = useState(false);
+  useEffect(() => () => {
+    audioRef.current?.pause(); audioRef.current = null;
+    releaseVoice.current?.(); releaseVoice.current = null;
+  }, []);
   const toggleVoice = () => {
     if (!audioRef.current) {
       const audio = new Audio(row.content);
-      audio.onended = () => setPlaying(false);
-      audio.onerror = () => setPlaying(false);
+      audio.onended = () => { setPlaying(false); releaseVoice.current?.(); releaseVoice.current = null; };
+      audio.onerror = () => { setPlaying(false); releaseVoice.current?.(); releaseVoice.current = null; };
       audioRef.current = audio;
     }
     const audio = audioRef.current;
-    if (playing) { audio.pause(); setPlaying(false); return; }
-    void audio.play().then(() => setPlaying(true)).catch(() => setPlaying(false));
+    if (playing) { audio.pause(); setPlaying(false); releaseVoice.current?.(); releaseVoice.current = null; return; }
+    // 批次C-30 互斥：播这条先停其它语音/朗读，被停的那条靠 stopper 复位 UI
+    releaseVoice.current = claimVoice(`voice-${row.id}`, () => { audio.pause(); setPlaying(false); });
+    void audio.play().then(() => setPlaying(true)).catch(() => { setPlaying(false); releaseVoice.current?.(); releaseVoice.current = null; });
   };
   const pressTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const pressFiredUntil = useRef(0);
+  useEffect(() => () => { if (pressTimer.current) clearTimeout(pressTimer.current); }, []);
   const pressStart = useRef<{ x: number; y: number } | null>(null);
   const clearPress = () => { if (pressTimer.current) clearTimeout(pressTimer.current); pressTimer.current = null; };
   // 拍一拍恢复（1.0.19）：双击守卫在父级共享（跨气泡同头像也算双击）
@@ -379,7 +375,7 @@ const MessageBubble = memo(function MessageBubble({
             type="button"
             className="msg-quote"
             data-testid={`msg-quote-${row.id}`}
-            aria-label={`引用${quoteView.author}的消息，点按跳转到原消息`}
+            aria-label={`引用${quoteView.author}的消息：${plainTextPreview(quoteView.text).slice(0, 60)}，点按跳转到原消息`}
             onPointerDown={(e) => e.stopPropagation()}
             onClick={() => onQuoteClick(bubble)}
           >
@@ -399,7 +395,11 @@ const MessageBubble = memo(function MessageBubble({
         pressStart.current = { x: e.clientX, y: e.clientY };
         clearPress();
         // 1.0.16：长按 450ms 抢在原生文本选择启动前；移动超 10px（滚动）取消
-        pressTimer.current = setTimeout(() => { clearSelection(); onLongPress(row); }, 450);
+        pressTimer.current = setTimeout(() => {
+          if (Date.now() < pressFiredUntil.current) return;
+          pressFiredUntil.current = Date.now() + 700;
+          clearSelection(); onLongPress(row);
+        }, 450);
       }}
       onPointerMove={(e) => {
         const st = pressStart.current;
@@ -410,6 +410,8 @@ const MessageBubble = memo(function MessageBubble({
       onPointerLeave={clearPress}
       onContextMenu={(e) => {
         e.preventDefault();
+        if (Date.now() < pressFiredUntil.current) return; // 长按 timer 已触发，不双弹
+        pressFiredUntil.current = Date.now() + 700;
         clearSelection();
         onLongPress(row);
       }}
@@ -419,8 +421,11 @@ const MessageBubble = memo(function MessageBubble({
         type="button"
         className="msg-avatar-btn pressable"
         data-testid={`msg-avatar-${row.id}`}
-        aria-label={mine ? "我的头像：单击打开我的，双击拍一拍自己" : "朋友头像：单击看详情，双击拍一拍"}
+        aria-label={mine ? "我的头像：单击打开我的，双击拍一拍自己，或 Shift 加回车" : "朋友头像：单击看详情，双击拍一拍，或 Shift 加回车"}
         onPointerDown={(e) => e.stopPropagation()}
+        onKeyDown={(e) => {
+          if (e.key === "Enter" && e.shiftKey) { e.preventDefault(); onPat(); }
+        }}
         onClick={onAvatarTap}
       >
         {(mine ? myAvatar : friendAvatar) ? (
@@ -442,6 +447,7 @@ const MessageBubble = memo(function MessageBubble({
             <button
               type="button"
               className="msg-thinking__toggle pressable"
+              aria-expanded={thinkOpen}
               onClick={() => setThinkOpen((v) => !v)}
             >
               <Icon name={thinkOpen ? "chevron-down" : "chevron-right"} size={14} />
@@ -455,7 +461,7 @@ const MessageBubble = memo(function MessageBubble({
             className={`msg-bubble msg-bubble--emoji ${mine ? "msg-bubble--mine" : "msg-bubble--friend"}`}
             data-testid={`emoji-${row.id}`}
           >
-            <img src={row.content} alt="[表情]" onError={hideBrokenImg} />
+            <img src={row.content} alt="[表情]" loading="lazy" decoding="async" onError={hideBrokenImg} />
           </div>
         ) : row.contentType === "voice" || bubble.attach?.kind === "voice" ? (
           <>
@@ -464,7 +470,7 @@ const MessageBubble = memo(function MessageBubble({
               type="button"
               className={`msg-bubble msg-bubble--voice ${mine ? "msg-bubble--mine" : "msg-bubble--friend"}${playing ? " is-playing" : ""}`}
               data-testid={`voice-${row.id}`}
-              aria-label={playing ? "暂停语音" : "播放语音"}
+              aria-label={`${playing ? "暂停" : "播放"}语音${bubble.attach?.durationSecs ? `，${Math.round(bubble.attach.durationSecs)} 秒` : ""}`}
               aria-pressed={playing}
               onPointerDown={(e) => e.stopPropagation()}
               onClick={toggleVoice}
@@ -483,12 +489,21 @@ const MessageBubble = memo(function MessageBubble({
         ) : row.contentType === "image" || bubble.attach?.kind === "image" || bubble.attach?.kind === "camera" ? (
           <>
             {quoteEl}
-            <div
+            <button
+              type="button"
               className={`msg-bubble msg-bubble--image ${mine ? "msg-bubble--mine" : "msg-bubble--friend"}`}
               data-testid={`image-${row.id}`}
+              aria-label="图片，点按查看大图"
+              onPointerDown={(e) => e.stopPropagation()}
+              onClick={() => setImageOpen(true)}
             >
-              <img src={row.content} alt="[图片]" onError={hideBrokenImg} />
-            </div>
+              <img src={row.content} alt="" loading="lazy" decoding="async" onError={hideBrokenImg} />
+            </button>
+            {imageOpen ? (
+              <Sheet tall title={<>图片</>} testId={`image-viewer-${row.id}`} onClose={() => setImageOpen(false)}>
+                <img src={row.content} alt="消息图片大图" className="image-viewer__img" onError={hideBrokenImg} />
+              </Sheet>
+            ) : null}
           </>
         ) : bubble.attach?.kind === "file" || bubble.attach?.kind === "location" ? (
           <>
@@ -559,7 +574,7 @@ const MessageBubble = memo(function MessageBubble({
               无 usage 只显示时间，不估算；用量开关真控制本行（默认开） */}
           {!mine && isGroupLast && showUsage && row.status === "done" && row.usageTotal != null ? (
             <button type="button" className="msg-usage pressable" data-testid={`msg-usage-${row.id}`}
-              aria-label="查看本条用量明细" onClick={() => onUsageClick(row)}>
+              aria-label={`本条消耗 ${formatTokens(row.usageTotal)} Token，查看用量明细`} onClick={() => onUsageClick(row)}>
               本条消耗 <span className="num-roll">{formatTokens(row.usageTotal)}</span> Token ›
             </button>
           ) : null}
@@ -568,7 +583,7 @@ const MessageBubble = memo(function MessageBubble({
         <button
           type="button"
           className="msg-more pressable"
-          aria-label="消息操作"
+          aria-label={`消息操作：${(attachLabel(row) ?? plainTextPreview(row.content)).slice(0, 40)}`}
           data-testid={`msg-menu-${row.id}`}
           onClick={() => { clearSelection(); onLongPress(row); }}
         >
@@ -715,6 +730,7 @@ export function ChatPage({
   const [packPrompts, setPackPrompts] = useState<Array<{ packName: string; scope: string; label: string; text: string }>>([]);
   const [packEmojis, setPackEmojis] = useState<Array<{ packName: string; items: Array<[string, string]> }>>([]);
   const [menuFor, setMenuFor] = useState<ChatMessageRow | null>(null);
+  const [speaking, setSpeaking] = useState(false); // 批次C-30 朗读可停
   // 长文合并气泡的全部行 id（存量分条行合并展示时，删除须整组删不留残片）
   const [menuMergedIds, setMenuMergedIds] = useState<string[]>([]);
   // 临时提示词芯片开关态（定版 .pack-chip-on）：选中即插入输入框、取消即移除，
@@ -764,6 +780,8 @@ export function ChatPage({
   const [searchQuery, setSearchQuery] = useState("");
   const [searchHits, setSearchHits] = useState<Array<{ messageId: string; snippet: string; createdAt: number | null }>>([]);
   const [searchState, setSearchState] = useState<"idle" | "loading" | "done">("idle");
+  // 批次B#12：后端搜索失败走已加载兜底时置位，空结果不许伪装「没找到」
+  const [searchFallback, setSearchFallback] = useState(false);
   const [searchTruncated, setSearchTruncated] = useState(false);
   // 语音输入（系统识别转文字，可改再发；无识别能力时诚实提示，不伪造录音）
   const [voiceOn, setVoiceOn] = useState(false);
@@ -1316,7 +1334,8 @@ export function ChatPage({
     if (!el) return;
     const distance = el.scrollHeight - el.scrollTop - el.clientHeight;
     const near = distance < 100;
-    setNearBottom(near);
+    // 批次B#13：滚动事件高频触发，值未变不 setState，避免整页无谓重渲染
+    if (near !== nearBottomRef.current) setNearBottom(near);
     nearBottomRef.current = near;
     // 程序滚动（平滑动画途中 distance 暂大）不解除贴底；用户手动上滑才解除
     if (Date.now() > programmaticScrollUntilRef.current) {
@@ -1725,12 +1744,14 @@ export function ChatPage({
     try {
       const hits = await socialApi.searchAll(q);
       if (seq !== searchSeqRef.current) return; // 实时过滤竞态：旧结果不覆盖新输入
+      setSearchFallback(false);
       setSearchTruncated(hits.truncated ?? false);
       setSearchHits(hits.messages.filter((h) => h.friendId === friendId && h.messageId)
         .map((h) => ({ messageId: h.messageId as string, snippet: h.snippet, createdAt: h.createdAt })));
     } catch {
       if (seq !== searchSeqRef.current) return;
       // 后端搜索不可用时退回已加载消息内查找（诚实标注范围）
+      setSearchFallback(true);
       setSearchTruncated(false);
       setSearchHits(bubbles.filter((b) => b.row.content.includes(q))
         .map((b) => ({ messageId: b.row.id, snippet: plainTextPreview(b.row.content).slice(0, 80), createdAt: b.row.createdAt })));
@@ -1799,7 +1820,31 @@ export function ChatPage({
   // 前端合并为一个气泡展示（正文按原分片拼接还原，复制得全文原文）。
   // 短闲聊分条组保持逐条。合并组 meta/usage 取组末行、思考取组内任一行。
   const displayBubbles = useMemo(() => {
-    const out: Array<{ bubble: Bubble; ids: string[]; merged: boolean; index: number }> = [];
+    // 批次B#13：一遍预计算组首/组尾/组思考索引。原 isGroupFirst/Last
+    // 每气泡全扫 bubbles、渲染内再 bubbles.find，长聊天 O(n²)。
+    // 语义与原函数一致：组首=同 replyGroupId 首次出现，组尾=末次出现，
+    // 组思考=组内首个带 thinking 的行（无组时按自身 id）。
+    const firstIdx = new Map<string, number>();
+    const lastIdx = new Map<string, number>();
+    const groupThink = new Map<string, string>();
+    bubbles.forEach((x, xi) => {
+      const g = x.row.replyGroupId;
+      if (g) {
+        if (!firstIdx.has(g)) firstIdx.set(g, xi);
+        lastIdx.set(g, xi);
+        if (x.thinking && !groupThink.has(g)) groupThink.set(g, x.thinking);
+      } else if (x.thinking) groupThink.set(x.row.id, x.thinking);
+    });
+    const meta = (b: Bubble, i: number) => {
+      const g = b.row.replyGroupId;
+      return {
+        groupFirst: !g || firstIdx.get(g) === i,
+        groupLast: !g || lastIdx.get(g) === i,
+        groupThinking: groupThink.get(g ?? b.row.id) ?? null,
+      };
+    };
+    const out: Array<{ bubble: Bubble; ids: string[]; merged: boolean; index: number;
+      groupFirst: boolean; groupLast: boolean; groupThinking: string | null }> = [];
     for (let i = 0; i < bubbles.length; i++) {
       const b = bubbles[i];
       const gid = b.row.replyGroupId;
@@ -1818,6 +1863,7 @@ export function ChatPage({
           if (isLongFormReply(joined)) {
             const last = group[group.length - 1];
             out.push({
+              ...meta(b, i),
               bubble: {
                 row: { ...last.row, id: b.row.id, content: joined, createdAt: b.row.createdAt },
                 chunks: [joined],
@@ -1834,7 +1880,7 @@ export function ChatPage({
           }
         }
       }
-      out.push({ bubble: b, ids: [b.row.id], merged: false, index: i });
+      out.push({ ...meta(b, i), bubble: b, ids: [b.row.id], merged: false, index: i });
     }
     return out;
   }, [bubbles]);
@@ -1911,6 +1957,7 @@ export function ChatPage({
         <button type="button" className="icon-button pressable" aria-label="返回" onClick={() => goBack("messages")}>
           <Icon name="chevron-left" size={22} />
         </button>
+        <h1 className="chat-topbar__h1">
         <button
           type="button"
           className="chat-topbar__friend pressable"
@@ -1925,6 +1972,7 @@ export function ChatPage({
             aria-hidden="true"
           />
         </button>
+        </h1>
         <button
           type="button"
           className="icon-button pressable"
@@ -1947,6 +1995,9 @@ export function ChatPage({
         ref={scrollRef}
         onScroll={onScroll}
         data-testid="chat-scroll"
+        role="log"
+        aria-label={`与${friendDisplay}的聊天记录`}
+        aria-live="off"
       >
         {hasMore ? (
           <button type="button" className="chat-load-more pressable" disabled={loadingOlder}
@@ -1964,7 +2015,7 @@ export function ChatPage({
             )}
           </div>
         ) : null}
-        {displayBubbles.map(({ bubble: b, ids, merged, index: i }, di) => {
+        {displayBubbles.map(({ bubble: b, ids, merged, groupFirst, groupLast, groupThinking }, di) => {
           const prev = displayBubbles[di - 1]?.bubble;
           // 定版日分隔按自然日：跨天（或首条）插「今天/昨天/日期 + 时刻」，同日不插
           const showTime =
@@ -2002,20 +2053,15 @@ export function ChatPage({
                 onUsageClick={(row) => { setPanel("none"); setTurnUsageFor(row); }}
                 onTombstoneClick={() => showToast("原消息已删除")}
                 showThinking={showThinkingOn}
-                groupThinking={
-                  merged
-                    ? b.thinking
-                    : isGroupFirst(bubbles, i)
-                      ? (bubbles.find((x) => (b.row.replyGroupId ? x.row.replyGroupId === b.row.replyGroupId : x.row.id === b.row.id) && x.thinking)?.thinking ?? null)
-                      : null
-                }
-                isGroupLast={merged ? true : isGroupLast(bubbles, i)}
-                isGroupFirst={merged ? true : isGroupFirst(bubbles, i)}
+                groupThinking={merged ? b.thinking : groupFirst ? groupThinking : null}
+                isGroupLast={merged ? true : groupLast}
+                isGroupFirst={merged ? true : groupFirst}
                 timeShown={showTime}
                 quoteView={quoteView}
                 onLongPress={(row) => { setMenuFor(row); setMenuMergedIds(ids); }}
                 onRetry={(row) => void retry(row)}
                 onAvatarTap={() => handleAvatarTap(b.row.role === "user")}
+                onPat={() => doPat(b.row.role === "user")}
                 onQuoteClick={(bubble) => {
                   if (bubble.quote) {
                     void jumpToQuote(bubble.row.id, bubble.quote.text, bubble.quote.id);
@@ -2029,8 +2075,7 @@ export function ChatPage({
           <div
             className="msg-row msg-row--no-select msg-row--friend"
             data-testid={streamBubbles.length > 0 ? "stream-bubble" : "stream-thinking"}
-            aria-live="polite"
-            role="status"
+            aria-live="off"
           >
             {init.avatar ? (
               <img src={init.avatar} alt="" className="msg-avatar" onError={hideBrokenImg} />
@@ -2205,7 +2250,7 @@ export function ChatPage({
 
       {input.length >= MAX_MESSAGE_CHARS - 200 ? (
         <div className={`chat-char-count${input.length >= MAX_MESSAGE_CHARS ? " chat-char-count--full" : ""}`}
-          data-testid="chat-char-count" role="status">
+          data-testid="chat-char-count" aria-hidden="true">
           {input.length} / {MAX_MESSAGE_CHARS} 字
         </div>
       ) : null}
@@ -2229,6 +2274,7 @@ export function ChatPage({
           rows={1}
           maxLength={MAX_MESSAGE_CHARS}
           aria-label={`发消息给${friendDisplay}`}
+          enterKeyHint="send"
           value={input}
           onChange={(e) => setInputPersist(e.target.value)}
           data-testid="chat-input"
@@ -2334,19 +2380,21 @@ export function ChatPage({
         <div className="chat-emoji-panel" data-testid="emoji-panel">
           {/* 定版：顶部「默认表情 / 表情包」两段切换，临时芯片降为面板底部次级行 */}
           <div className="chat-emoji-panel__tabs" role="tablist" aria-label="表情分组">
-            <button type="button" role="tab" aria-selected={emojiTab === "default"}
+            <button type="button" role="tab" aria-selected={emojiTab === "default"} tabIndex={emojiTab === "default" ? 0 : -1}
               className={`chat-emoji-panel__tab pressable${emojiTab === "default" ? " chat-emoji-panel__tab--active" : ""}`}
-              data-testid="emoji-tab-default" onClick={() => setEmojiTab("default")}>默认表情</button>
-            <button type="button" role="tab" aria-selected={emojiTab === "packs"}
+              data-testid="emoji-tab-default" onClick={() => setEmojiTab("default")}
+              onKeyDown={(e) => { if (e.key === "ArrowRight" || e.key === "ArrowLeft") { e.preventDefault(); setEmojiTab("packs"); } }}>默认表情</button>
+            <button type="button" role="tab" aria-selected={emojiTab === "packs"} tabIndex={emojiTab === "packs" ? 0 : -1}
               className={`chat-emoji-panel__tab pressable${emojiTab === "packs" ? " chat-emoji-panel__tab--active" : ""}`}
-              data-testid="emoji-tab-packs" onClick={() => setEmojiTab("packs")}>表情包</button>
+              data-testid="emoji-tab-packs" onClick={() => setEmojiTab("packs")}
+              onKeyDown={(e) => { if (e.key === "ArrowRight" || e.key === "ArrowLeft") { e.preventDefault(); setEmojiTab("default"); } }}>表情包</button>
           </div>
           <div className="chat-emoji-panel__body">
             {emojiTab === "default" ? (
               <div className="chat-emoji-panel__grid" data-testid="emoji-grid-default">
                 {STICKERS.map((st) => (
                   <button type="button" key={st.char} className="chat-emoji-panel__item pressable"
-                    aria-label={`插入表情 ${st.name}`}
+                    aria-label={`插入表情 ${st.name.replace(/\.(gif|webp)$/, "")}`}
                     onClick={() => setInputPersist(input + st.char)}>
                     <img src={st.url} alt="" width={32} height={32} loading="lazy" decoding="async" onError={hideBrokenImg} />
                   </button>
@@ -2361,7 +2409,7 @@ export function ChatPage({
                   <div className="chat-emoji-pack__grid">
                     {STICKERS.map((st) => (
                       <button type="button" key={st.char} className="chat-emoji-pack__item pressable"
-                        aria-label={`发送表情 ${st.name.replace(/\.gif$/, "")}`}
+                        aria-label={`发送表情 ${st.name.replace(/\.(gif|webp)$/, "")}`}
                         data-testid={`builtin-sticker-${st.char}`}
                         onClick={() => void sendEmojiMessage(() => stickerDataUrl(st))}>
                         <img src={st.url} alt="" width={40} height={40} loading="lazy" decoding="async" onError={hideBrokenImg} />
@@ -2492,11 +2540,13 @@ export function ChatPage({
                 className="ghost-button pressable"
                 data-testid="msg-action-speak"
                 onClick={() => {
-                  if (!speak(plainTextPreview(menuFor.content), prefs.ttsRate, prefs.ttsVoice)) showToast("当前设备不支持朗读");
+                  if (speaking) { stopAllVoice(); setSpeaking(false); setMenuFor(null); return; }
+                  if (!speak(plainTextPreview(menuFor.content), prefs.ttsRate, prefs.ttsVoice, () => setSpeaking(false))) showToast("当前设备不支持朗读");
+                  else setSpeaking(true);
                   setMenuFor(null);
                 }}
               >
-                <span className="chat-menu-item__ic"><InlineIcon kind="volume" size={20} /></span><span>朗读<small className="menu-item__hint">本地语音合成</small></span>
+                <span className="chat-menu-item__ic"><InlineIcon kind="volume" size={20} /></span><span>{speaking ? "停止朗读" : "朗读"}<small className="menu-item__hint">本地语音合成</small></span>
               </button>
               )}
               <button
@@ -2894,10 +2944,10 @@ export function ChatPage({
         <Sheet onClose={() => setSearchOpen(false)} title={<>查找聊天记录</>} tall>
             <p className="sheet__hint">与{friendDisplay}的聊天记录 · 点按定位</p>
             <div className="chat-search-row">
-              <input className="text-input chat-search-row__input" data-testid="chat-search-input" aria-label="查找聊天记录"
+              <input className="text-input chat-search-row__input" data-testid="chat-search-input" aria-label="查找聊天记录" enterKeyHint="search"
                 value={searchQuery} placeholder={`查找与${friendDisplay}的聊天记录`} autoComplete="off"
                 onChange={(e) => setSearchQuery(e.target.value)}
-                onKeyDown={(e) => { if (e.key === "Enter") void runSearch(); }} />
+                onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) void runSearch(); }} />
               <button type="button" className="primary-button pressable" data-testid="chat-search-go"
                 disabled={searchState === "loading"} onClick={() => void runSearch()}>
                 {searchState === "loading" ? "查找中…" : "查找"}
@@ -2909,14 +2959,16 @@ export function ChatPage({
             {searchState === "idle" ? (
               <div className="chat-panel-empty" data-testid="chat-search-idle"><p>输入关键词查找与{friendDisplay}的聊天记录</p></div>
             ) : searchState === "done" && searchHits.length === 0 ? (
-              <div className="chat-panel-empty" data-testid="chat-search-empty"><p>{searchQuery.trim() ? `没有找到「${searchQuery.trim()}」` : "还没有聊天记录"}</p></div>
+              <div className="chat-panel-empty search-empty-state" data-testid="chat-search-empty"><p>{searchFallback
+                ? `后端搜索不可用，已加载消息里没有「${searchQuery.trim()}」——更早的记录还没搜`
+                : searchQuery.trim() ? `没有找到「${searchQuery.trim()}」` : "还没有聊天记录"}</p></div>
             ) : (
               <ul className="usage-list chat-search-results" data-testid="chat-search-results">
                 {searchHits.map((hit) => (
                   <li key={hit.messageId}>
                     <button type="button" className="chat-search-hit pressable" data-testid={`chat-search-hit-${hit.messageId}`}
                       onClick={() => { setSearchOpen(false); void jumpToId(hit.messageId); }}>
-                      <span className="chat-search-hit__text">{plainTextPreview(hit.snippet)}</span>
+                      <span className="chat-search-hit__text">{highlightParts(plainTextPreview(hit.snippet), searchQuery).map((p, i) => p.hit ? <mark key={i} className="search-mark">{p.text}</mark> : <span key={i}>{p.text}</span>)}</span>
                       {hit.createdAt ? <small>{fmtTime(hit.createdAt)}</small> : null}
                     </button>
                   </li>

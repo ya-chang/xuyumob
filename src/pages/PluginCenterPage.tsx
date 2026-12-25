@@ -23,6 +23,7 @@ import { PluginSlot, effectivePluginScope, loadPluginPrefs, setPluginScopeOverri
 import { displayName } from "../lib/display";
 import { autoUpdateAllowed, pluginTrust, trustDetailText, TRUST_BADGE, type PluginTrust } from "../lib/plugin-trust";
 import { FILE_LIMITS, fileTooLarge } from "../lib/file-limit";
+import { STORAGE_KEYS } from "../lib/storage-keys";
 import type { FriendListItem } from "../lib/api";
 
 /** 官方市场 registry 两源降级（强制 https，1.0.22）：
@@ -32,7 +33,12 @@ const REGISTRY_SOURCES = [
   "https://raw.githubusercontent.com/ya-chang/xuyumob/main/plugins-registry.json",
   "https://xuyu.lxi.be/plugins/registry.json",
 ];
-const CACHE_KEY = "xuyu.plugins.registryCache";
+const CACHE_KEY = STORAGE_KEYS.pluginRegistryCache;
+/** 批次D 缓存 TTL 口径：7 天内标「缓存」，超期标「过期缓存」——仍显示
+ *  （离线可用优先），但不冒充新鲜数据；刷新成功即覆盖。 */
+const REGISTRY_CACHE_TTL_MS = 7 * 24 * 60 * 60_000;
+const cacheSourceLabel = (sourceUrl: string, at: number): string =>
+  sourceUrl + (Date.now() - at >= REGISTRY_CACHE_TTL_MS ? "（过期缓存）" : "（缓存）");
 
 interface MarketItem {
   id: string;
@@ -285,7 +291,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
         } | null;
         if (cache?.items?.length) {
           setMarket(normalizeMarketItems(cache.items));
-          setMarketSource(cache.sourceUrl + "（缓存）");
+          setMarketSource(cacheSourceLabel(cache.sourceUrl, cache.at));
           setMarketAt(cache.at);
           setMarketError("市场连接失败，已显示上次缓存列表，可点重试。");
         } else {
@@ -312,7 +318,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
   useEffect(() => {
     void refreshInstalled();
     // 1.0.16 简洁/本地化：市场不自动联网，点「刷新市场」才拉 registry（缓存先显）。
-    try { const c = JSON.parse(localStorage.getItem(CACHE_KEY) ?? "null"); if (c?.items?.length) { setMarket(normalizeMarketItems(c.items)); setMarketSource(c.sourceUrl + "（缓存）"); setMarketAt(c.at); } } catch { /* 无缓存 */ }
+    try { const c = JSON.parse(localStorage.getItem(CACHE_KEY) ?? "null"); if (c?.items?.length) { setMarket(normalizeMarketItems(c.items)); setMarketSource(cacheSourceLabel(c.sourceUrl, c.at)); setMarketAt(c.at); } } catch { /* 无缓存 */ }
     void refreshOwnPacks();
     // eslint-disable-next-line react-hooks/exhaustive-deps -- 挂载时拉取一次市场/已安装/自建包，刷新走显式调用
   }, []);
@@ -512,7 +518,7 @@ export function PluginCenterPage({ parentTab }: { parentTab?: TabKey } = {}): Re
           <Icon name="search" size={18} />
           <input
             className="search-bar__input"
-            placeholder="搜索插件" aria-label="搜索插件"
+            placeholder="搜索插件" aria-label="搜索插件" enterKeyHint="search"
             value={search}
             data-testid="p11-search"
             onChange={(e) => setSearch(e.target.value)}

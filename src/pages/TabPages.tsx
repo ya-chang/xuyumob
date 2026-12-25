@@ -28,6 +28,12 @@ import { hideBrokenImg } from "../lib/img-fallback";
 import { Avatar, LongPressable } from "../components/Avatar";
 import { MomentPreview } from "../components/MomentPreview";
 import { PageSkeleton, type PageSkeletonVariant } from "../components/PageSkeleton";
+import { highlightParts } from "../lib/search-highlight";
+
+/** 批次C-30：搜索命中高亮（<mark> 分段渲染，不拼 HTML） */
+function Highlight({ text, query }: { text: string; query: string }) {
+  return <>{highlightParts(text, query).map((p, i) => p.hit ? <mark key={i} className="search-mark">{p.text}</mark> : <span key={i}>{p.text}</span>)}</>;
+}
 import {
   MomentCard,
   MomentCommentBar,
@@ -103,6 +109,8 @@ function fmtFull(ms: number | null): string {
 // ---------------------------------------------------------------------------
 // 左滑快捷操作（1.0.16）：触摸左滑露出置顶/免打扰/删除；置顶入口只在消息会话行
 // （左滑与长按菜单同一处），通讯录/详情不再重复。标为已读只留长按菜单。
+/** 只开一行注册表：任一行打开/开始左滑，先关掉其它已打开的行 */
+const swipeClosers = new Set<() => void>();
 function SwipeRow({
   children,
   actions,
@@ -114,8 +122,26 @@ function SwipeRow({
 }) {
   const [dx, setDx] = useState(0);
   const [open, setOpen] = useState(false);
-  const start = useRef<number | null>(null);
+  const start = useRef<{ x: number; y: number } | null>(null);
+  const axis = useRef<"h" | "v" | null>(null); // 方向锁定：先过 8px 的轴赢，纵滑不抢横滑
+  const baseDx = useRef(0);
+  const swipedUntil = useRef(0);
   const width = actions.length * 72;
+  const close = () => { setOpen(false); setDx(0); };
+  const closeRef = useRef(close);
+  closeRef.current = close;
+  useEffect(() => {
+    const fn = () => closeRef.current();
+    swipeClosers.add(fn);
+    return () => { swipeClosers.delete(fn); };
+  }, []);
+  const closeOthers = () => { for (const fn of swipeClosers) if (fn !== closeRef.current) fn(); };
+  const settle = () => {
+    if (dx < -width / 2) { setDx(-width); setOpen(true); closeOthers(); }
+    else close();
+    start.current = null;
+    axis.current = null;
+  };
 
   return (
     <div className={`conv-swipe swipe-row${open ? " is-open" : ""}`} data-testid={`${testId}-swipe`}
@@ -128,11 +154,7 @@ function SwipeRow({
             className={`conv-swipe__action swipe-row__action pressable ${a.danger ? "conv-swipe__action--danger swipe-row__action--danger" : ""}`}
             data-testid={a.testId}
             tabIndex={open ? 0 : -1}
-            onClick={() => {
-              setOpen(false);
-              setDx(0);
-              a.onClick();
-            }}
+            onClick={() => { close(); a.onClick(); }}
           >
             {a.label}
           </button>
@@ -141,24 +163,35 @@ function SwipeRow({
       <div
         className="conv-swipe__row swipe-row__content"
         style={{ transform: `translateX(${dx}px)` }}
+        onClickCapture={(e) => {
+          // 左滑后松手的那次 click 不导航；已打开时点行先关不导航
+          if (Date.now() < swipedUntil.current || open) { e.preventDefault(); e.stopPropagation(); if (open) close(); }
+        }}
         onTouchStart={(e) => {
-          start.current = e.touches[0]?.clientX ?? null;
+          const tc = e.touches[0];
+          start.current = tc ? { x: tc.clientX, y: tc.clientY } : null;
+          axis.current = null;
+          baseDx.current = open ? -width : 0;
         }}
         onTouchMove={(e) => {
-          if (start.current == null) return;
-          const delta = (e.touches[0]?.clientX ?? 0) - start.current;
-          if (delta < 0) setDx(Math.max(delta, -width));
+          if (!start.current) return;
+          const tc = e.touches[0];
+          if (!tc) return;
+          const ddx = tc.clientX - start.current.x;
+          const ddy = tc.clientY - start.current.y;
+          if (!axis.current) {
+            if (Math.abs(ddx) < 8 && Math.abs(ddy) < 8) return;
+            axis.current = Math.abs(ddx) >= Math.abs(ddy) ? "h" : "v";
+            if (axis.current === "h") closeOthers();
+          }
+          if (axis.current !== "h") return;
+          setDx(Math.min(0, Math.max(baseDx.current + ddx, -width)));
         }}
         onTouchEnd={() => {
-          if (dx < -width / 2) {
-            setDx(-width);
-            setOpen(true);
-          } else {
-            setDx(0);
-            setOpen(false);
-          }
-          start.current = null;
+          if (axis.current === "h") swipedUntil.current = Date.now() + 350;
+          settle();
         }}
+        onTouchCancel={() => { settle(); }}
       >
         {children}
       </div>
@@ -187,6 +220,16 @@ function MessagesTab() {
   const [loadError, setLoadError] = useState(false);
   const [searchBusy, setSearchBusy] = useState(false);
   const [deleteBusy, setDeleteBusy] = useState(false);
+  // 批次C-25 删除撤销：确认后先藏行给 5 秒撤销窗，超时才真删（后端无恢复接口，
+  // 延迟删除是唯一不丢数据的撤销）；再删另一条/卸载时先落盘上一条。
+  const [pendingDelete, setPendingDelete] = useState<ConversationOverview | null>(null);
+  const pendingTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const flushPendingDelete = (c: ConversationOverview) => {
+    void socialApi.conversationDelete(c.friendId).then(reload).catch(() => setToast("删除会话没成功，再试一次"));
+  };
+  useEffect(() => () => {
+    if (pendingTimer.current) clearTimeout(pendingTimer.current);
+  }, []);
   const [toast, setToast] = useToast();
   // 未绑模型提示（定版文案）：按朋友 modelBound 实时计数，全部绑好自动消失。
   const unboundCount = friends.filter((f) => !f.modelBound).length;
@@ -347,6 +390,7 @@ function MessagesTab() {
               placeholder="搜索消息、朋友与动态"
               aria-label="搜索消息、朋友与动态"
               data-testid="messages-search-input"
+              enterKeyHint="search"
               value={query}
               onFocus={() => setSearching(true)}
               onChange={(e) => setQuery(e.target.value)}
@@ -438,7 +482,7 @@ function MessagesTab() {
                           <Avatar src={h.avatar} name={h.friendName} size={36} />
                           <span className="search-hit__text">
                             <span className="search-hit__name">{displayName(friends.find((f) => f.id === h.friendId) ?? { name: h.friendName })}</span>
-                            <span className="search-hit__snippet">{h.snippet}</span>
+                            <span className="search-hit__snippet"><Highlight text={h.snippet} query={query} /></span>
                             <span className="search-hit__time" data-testid={`search-message-time-${h.messageId}`}>
                               {fmtFull(h.createdAt)}
                             </span>
@@ -462,7 +506,7 @@ function MessagesTab() {
                           <Avatar src={h.avatar} name={h.friendName} size={36} />
                           <span className="search-hit__text">
                             <span className="search-hit__name">{h.friendName}</span>
-                            <span className="search-hit__snippet">{h.snippet}</span>
+                            <span className="search-hit__snippet"><Highlight text={h.snippet} query={query} /></span>
                           </span>
                         </button>
                       ))}
@@ -489,10 +533,11 @@ function MessagesTab() {
             ) : null}
             {conversations.length > 0 ? (
               <div className="conversation-list stagger-in" data-testid="conversation-list">
-                {conversations.slice(0, convLimit).map((c) => {
+                {conversations.filter((c) => c.friendId !== pendingDelete?.friendId).slice(0, convLimit).map((c) => {
                   const resting = isResting(c.friendId, { wakeStart: c.wakeStart, wakeEnd: c.wakeEnd });
                   return (
                     <SwipeRow
+                      key={c.friendId}
                       testId={`conversation-${c.friendId}`}
                       actions={[
                         {
@@ -515,12 +560,21 @@ function MessagesTab() {
                     >
                     <LongPressable
                       key={c.friendId}
+                      nested
                       className={`conversation-row pressable ${c.pinned ? "conversation-row--pinned" : ""}`}
                       testId={`conversation-${c.friendId}`}
-                      ariaLabel={`${displayName(c)}${c.unread > 0 ? `，${c.unread} 条未读` : ""}${c.muted ? "，免打扰" : ""}`}
                       onClick={() => navigate(`/chat/${c.friendId}`)}
                       onLongPress={() => setActionFor(c)}
                     >
+                      {/* 批次C-28：行内含真按钮（会话操作），行本身不作 button 防嵌套；
+                          主区是真按钮，aria-label 带齐预览/时间/未读不吞正文 */}
+                      <button
+                        type="button"
+                        className="row-main pressable"
+                        data-testid={`conversation-open-${c.friendId}`}
+                        aria-label={`${displayName(c)}，${resting ? "休息中" : "在线"}，${previewOf(c)}${c.lastMessageAt ? `，${fmtWhen(c.lastMessageAt)}` : ""}${c.unread > 0 ? `，${c.unread} 条未读` : ""}${c.muted ? "，免打扰" : ""}${c.pinned ? "，已置顶" : ""}`}
+                        onClick={(e) => { e.stopPropagation(); navigate(`/chat/${c.friendId}`); }}
+                      >
                       <span className="conversation-row__avatarwrap">
                         <Avatar src={c.avatar} name={c.name} />
                         {/* 状态只用绿/灰点（定版）：关作息恒绿；无可见状态文字，无障碍名保留 */}
@@ -555,10 +609,11 @@ function MessagesTab() {
                           </span>
                         ) : null}
                       </span>
+                      </button>
                       <button
                         type="button"
                         className="icon-button row-more pressable"
-                        aria-label="会话操作"
+                        aria-label={`${displayName(c)}的会话操作`}
                         data-testid={`conversation-more-${c.friendId}`}
                         onClick={(e) => {
                           e.stopPropagation();
@@ -673,24 +728,41 @@ function MessagesTab() {
                 取消
               </button>
               <HoldConfirmButton className="danger-button pressable hold-confirm" disabled={deleteBusy} testId="conversation-delete-confirm" onConfirm={() => {
-                  if (deleteBusy) return;
                   const c = confirmDelete;
-                  setDeleteBusy(true);
-                  void socialApi
-                    .conversationDelete(c.friendId)
-                    .then(async () => {
-                      await reload();
-                      setConfirmDelete(null);
-                    })
-                    .catch(() => setToast("删除会话没成功，再试一次"))
-                    .finally(() => setDeleteBusy(false));
+                  if (pendingDelete && pendingDelete.friendId !== c.friendId) {
+                    if (pendingTimer.current) clearTimeout(pendingTimer.current);
+                    flushPendingDelete(pendingDelete);
+                  }
+                  setDeleteBusy(false);
+                  setConfirmDelete(null);
+                  setPendingDelete(c);
+                  if (pendingTimer.current) clearTimeout(pendingTimer.current);
+                  pendingTimer.current = setTimeout(() => {
+                    setPendingDelete(null);
+                    flushPendingDelete(c);
+                  }, 5000);
                 }}>
                 {deleteBusy ? "删除中…" : "确认删除"}
               </HoldConfirmButton>
             </div>
         </Sheet>
       ) : null}
-      {toast ? (
+      {pendingDelete ? (
+        <div className="toast toast--action" role="status" data-testid="conversation-undo-bar">
+          <span>已删除与「{displayName(pendingDelete)}」的会话</span>
+          <button
+            type="button"
+            className="toast__action pressable"
+            data-testid="conversation-undo"
+            onClick={() => {
+              if (pendingTimer.current) clearTimeout(pendingTimer.current);
+              setPendingDelete(null);
+            }}
+          >
+            撤销
+          </button>
+        </div>
+      ) : toast ? (
         <div className="toast" role="status" data-testid="messages-toast">
           {toast}
         </div>
@@ -919,12 +991,19 @@ function ContactsTab() {
                 return (
                     <LongPressable
                       key={f.id}
+                      nested
                       className="friend-row pressable"
                       testId={`contacts-friend-${f.id}`}
-                      ariaLabel={displayName(f)}
                       onClick={() => navigate(`/friend/${f.id}`)}
                       onLongPress={() => setActionFor(f)}
                     >
+                      <button
+                        type="button"
+                        className="row-main pressable"
+                        data-testid={`contacts-open-${f.id}`}
+                        aria-label={`${displayName(f)}，${resting ? "休息中" : "在线"}${f.signature ? `，${f.signature}` : ""}`}
+                        onClick={(e) => { e.stopPropagation(); navigate(`/friend/${f.id}`); }}
+                      >
                       {/* 状态只用绿/灰点（定版）：头像右下角点，关作息恒绿，无可见状态文字 */}
                       <span className="conversation-row__avatarwrap">
                         <Avatar src={f.avatar} name={f.name} />
@@ -945,11 +1024,12 @@ function ContactsTab() {
                           </span>
                         ) : null}
                       </span>
+                      </button>
                       {/* 长按菜单的点按替代入口（触控 ≥44dp） */}
                       <button
                         type="button"
                         className="icon-button row-more pressable"
-                        aria-label="朋友操作"
+                        aria-label={`${displayName(f)}的朋友操作`}
                         data-testid={`contacts-more-${f.id}`}
                         onClick={(e) => {
                           e.stopPropagation();
@@ -1420,7 +1500,15 @@ function MomentsTab() {
         <div
           className="moments-cover"
           data-testid="moments-cover"
+          role="button"
+          tabIndex={0}
+          aria-expanded={coverActionsOpen}
+          aria-label={`动态封面，${me?.name ?? "我"}，点按${coverActionsOpen ? "收起" : "展开"}换封面操作`}
           onClick={() => setCoverActionsOpen((v) => !v)}
+          onKeyDown={(e) => {
+            if (e.target !== e.currentTarget) return;
+            if (e.key === "Enter" || e.key === " ") { e.preventDefault(); setCoverActionsOpen((v) => !v); }
+          }}
         >
           {/* 封面用 img 绝对铺满而非 background-image：真机出现过 background
               纵向平铺重复、顶部一道接缝横带；img + object-fit:cover 完整显示无接缝，

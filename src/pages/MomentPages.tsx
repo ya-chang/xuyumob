@@ -257,7 +257,7 @@ export function MomentPublishPage(): ReactElement {
         <div className="moment-grid moment-grid--editable">
           {draft.images.map((img, i) => (
             <div className="moment-grid__cell" key={`draft-img-${i}-${img.thumb.slice(0, 32)}`}>
-              <img src={img.thumb} alt="" className="moment-grid__img" onError={hideBrokenImg} />
+              <img src={img.thumb} alt="" className="moment-grid__img" loading="lazy" decoding="async" onError={hideBrokenImg} />
               <button
                 type="button"
                 className="moment-grid__remove pressable"
@@ -415,7 +415,7 @@ export function MomentInteract({
           <div key={c.id} className="moment-interact__commentrow">
             <button type="button" className="moment-interact__comment pressable"
               data-testid={`${testIdPrefix}-comment-${c.id}`}
-              aria-label={`回复 ${name} 的评论`}
+              aria-label={`${name}${c.replyToName ? ` 回复 ${c.replyToName}` : ""}：${c.content}，点按回复`}
               onClick={() => onReply(c)}>
               <span className="moment-interact__cname">{name}</span>
               {c.replyToName ? (
@@ -428,7 +428,7 @@ export function MomentInteract({
             </button>
             {onDelete && c.authorKind === "me" ? (
               <button type="button" className="moment-interact__del pressable"
-                data-testid="moment-comment-del" aria-label="删除这条评论"
+                data-testid="moment-comment-del" aria-label={`删除评论：${c.content.slice(0, 40)}`}
                 onClick={() => onDelete(c)}>
                 删除
               </button>
@@ -520,12 +520,13 @@ export function MomentCommentBar({
           data-testid={inputTestId}
           aria-label={replyName ? `回复 ${replyName}` : "评论"}
           placeholder={replyName ? `回复 ${replyName}` : "评论"}
+          enterKeyHint="send"
           value={text}
           maxLength={200}
           autoComplete="off"
           onChange={(e) => onText(e.target.value)}
           onFocus={onFocus}
-          onKeyDown={(e) => { if (e.key === "Enter") onSend(); }}
+          onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) onSend(); }}
         />
         <button type="button" className="moment-commentbar__icon pressable"
           aria-label="表情" aria-expanded={emojiOpen} data-testid="moment-comment-emoji"
@@ -605,7 +606,7 @@ export function MomentCard({
                 onPointerDown={(e) => e.stopPropagation()}
                 onClick={(e) => { e.stopPropagation(); onPreview(i); }}
               >
-                <img src={img} alt="" className="moment-grid__img" onError={hideBrokenImg} />
+                <img src={img} alt="" className="moment-grid__img" loading="lazy" decoding="async" onError={hideBrokenImg} />
               </button>
             ))}
           </div>
@@ -655,6 +656,16 @@ export function MomentCard({
       onClick={() => onCardClick?.()}
       onLongPress={() => onLongPress?.()}
     >
+      {/* 批次C-28 键盘替代：卡本身含真按钮不作 button，给屏幕阅读器/键盘一个详情入口 */}
+      <button
+        type="button"
+        className="sr-only"
+        data-testid={`${cardTestId}-open`}
+        aria-label={`查看${authorName}的动态详情${m.content ? `：${m.content.slice(0, 60)}` : ""}，${timeText}`}
+        onClick={(e) => { e.stopPropagation(); onCardClick?.(); }}
+      >
+        查看动态详情
+      </button>
       {body}
     </LongPressable>
   );

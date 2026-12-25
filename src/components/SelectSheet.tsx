@@ -62,6 +62,7 @@ export function SelectSheet(props: {
               data-testid={testId ? `${testId}-search` : undefined}
               aria-label={`搜索${title}`}
               placeholder="搜索"
+              enterKeyHint="search"
               value={query}
               onChange={(e) => setQuery(e.target.value)}
             />

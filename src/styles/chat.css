@@ -241,7 +241,7 @@
 .chat-page .msg-avatar--placeholder {
   display: grid;
   place-items: center;
-  color: #fff;
+  color: var(--on-media);
   font-size: calc(15px * var(--font-scale, 1));
   font-weight: var(--fw-semibold);
   line-height: 1;
@@ -395,7 +395,7 @@
   /* 1.0.27：小字跟气泡字色（变体字色），opacity 区分层级；写死 ink-2
      在深纹理上对比仅 1.2–3.1。底色同理走 currentColor 淡洗。 */
   color: inherit;
-  background: rgba(127, 140, 155, 0.14);
+  background: var(--code-tint);
   background: color-mix(in srgb, currentColor 12%, transparent);
   border: none;
   border-radius: var(--r-sm);
@@ -436,7 +436,7 @@
 .chat-page .msg-inline-code {
   font-family: var(--font-mono);
   font-size: var(--fs-sub);
-  background: rgba(127, 140, 155, 0.16);
+  background: var(--code-tint-strong);
   background: color-mix(in srgb, currentColor 14%, transparent);
   border-radius: 4px;
   padding: 1px 4px;
@@ -446,7 +446,7 @@
   display: block;
   margin: var(--sp-2) 0;
   padding: var(--sp-2) var(--sp-3);
-  background: rgba(127, 140, 155, 0.14);
+  background: var(--code-tint);
   background: color-mix(in srgb, currentColor 12%, transparent);
   border-radius: var(--r-sm);
   overflow-x: auto;
@@ -683,8 +683,8 @@
 }
 
 @keyframes msg-flash {
-  0%, 55% { box-shadow: inset 0 0 0 999px rgba(71, 107, 156, 0.2); }
-  100% { box-shadow: inset 0 0 0 999px rgba(71, 107, 156, 0); }
+  0%, 55% { box-shadow: inset 0 0 0 999px var(--flash-accent); }
+  100% { box-shadow: inset 0 0 0 999px var(--flash-accent-0); }
 }
 
 /* 拍一拍系统行（Demo .patline）：居中灰字，无胶囊底 */
@@ -955,7 +955,7 @@
   display: grid;
   place-items: center;
   background: var(--accent);
-  color: #fff;
+  color: var(--accent-ink); /* 深色 accent #86a8cc 白字 2.47:1（批次B#11） */
   font-size: calc(12px * var(--font-scale, 1));
   line-height: 1;
 }
@@ -1160,7 +1160,7 @@
 
 .chat-page .send-button--stop {
   background: var(--danger);
-  color: #fff;
+  color: var(--danger-ink); /* 批次B#11 深色对比度优先于批次D字面量令牌化 --on-media */
 }
 
 .chat-page .send-button--stop:disabled {

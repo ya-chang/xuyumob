@@ -7,8 +7,9 @@
  * 卸载重装后恢复备份即可直达消息，不再被引导拦。旧版只写 localStorage，
  * 升级用户由 App 冷启动把本地标记回填进 settings（见 App.tsx）。 */
 import { api } from "./api";
+import { STORAGE_KEYS } from "./storage-keys";
 
-export const ONBOARDING_FLAG = "xuyu.onboarding.done";
+export const ONBOARDING_FLAG = STORAGE_KEYS.onboardingDone;
 
 /** 同步快路径：本地标记已完成。存储不可用时默认 true，不重复打扰。 */
 export const onboardingDone = (): boolean => {

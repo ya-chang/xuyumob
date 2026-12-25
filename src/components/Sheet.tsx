@@ -8,7 +8,8 @@
  * contain in modals/drawers/sheets」「Sticky overlays must not cover the focused element」、
  * frontend-ui-engineering「Focus Management / ARIA Labels」。
  */
-import { useEffect, useId, useRef, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState, type ReactNode } from "react";
+import { Icon } from "./Icon";
 import { registerBackInterceptor, suppressNextPopstate } from "../lib/router";
 
 /** 抽屉栈：嵌套时只有最上层响应 Esc/Tab（Demo：Esc 先关最上层）。 */
@@ -55,6 +56,24 @@ export function Sheet(props: {
   const titleId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
   const restoreRef = useRef<HTMLElement | null>(null);
+  // 批次C-26：离场动画——Sheet 自行发起的关闭（×/遮罩/Esc/抓手下拉/系统返回）
+  // 先播 160ms 下滑再真关；子按钮直接调父级 setState 的路径不受影响。
+  // prefers-reduced-motion 时立即关。重复触发只认第一次。
+  const [closing, setClosing] = useState(false);
+  const closingRef = useRef(false);
+  const requestClose = () => {
+    if (closingRef.current || closeDisabledRef.current) return;
+    closingRef.current = true;
+    const reduce = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches;
+    if (reduce) { onCloseRef.current(); return; }
+    setClosing(true);
+    window.setTimeout(() => onCloseRef.current(), 160);
+  };
+  const requestCloseRef = useRef(requestClose);
+  requestCloseRef.current = requestClose;
+  // 抓手拖拽：下拉跟手，>80px 关闭，<80 回弹
+  const [dragY, setDragY] = useState(0);
+  const dragStart = useRef<number | null>(null);
 
   const stackIdRef = useRef<symbol | null>(null);
   if (stackIdRef.current === null) stackIdRef.current = Symbol("sheet");
@@ -77,11 +96,26 @@ export function Sheet(props: {
       el.dataset.danger === "true" || /danger/.test(el.className || "");
     const target =
       focusables.find((el) => el.dataset.autofocus === "true") ??
-      focusables.find((el) => !isDanger(el)) ??
+      focusables.find((el) => !isDanger(el) && !el.classList.contains("sheet__close")) ??
       panel;
     target?.focus();
     if (sheetStack.length === 1) savedBodyOverflow = document.body.style.overflow;
     document.body.style.overflow = "hidden";
+    // 批次C-26 背景 inert：遮罩各层祖先的兄弟节点全部 inert（移出 Tab 序与无障碍树），
+    // 已 inert 的不记录、卸载只还原自己加的；toast 不 inert（队列提示仍可读，不挡点击靠 CSS）。
+    const mask = panel?.parentElement ?? null;
+    const inerted: HTMLElement[] = [];
+    let node: HTMLElement | null = mask;
+    while (node && node !== document.body) {
+      const parent: HTMLElement | null = node.parentElement;
+      if (!parent) break;
+      for (const sib of Array.from(parent.children)) {
+        if (sib === node || !(sib instanceof HTMLElement)) continue;
+        if (sib.classList.contains("toast") || sib.classList.contains("sheet-mask")) continue;
+        if (!sib.hasAttribute("inert")) { sib.setAttribute("inert", ""); inerted.push(sib); }
+      }
+      node = parent;
+    }
     return () => {
       const i = sheetStack.indexOf(id);
       if (i >= 0) sheetStack.splice(i, 1);
@@ -89,6 +123,7 @@ export function Sheet(props: {
         document.body.style.overflow = savedBodyOverflow ?? "";
         savedBodyOverflow = null;
       }
+      for (const el2 of inerted) el2.removeAttribute("inert");
       const el = restoreRef.current;
       if (el && typeof el.focus === "function" && document.contains(el) && el.getClientRects().length > 0)
         el.focus();
@@ -101,7 +136,7 @@ export function Sheet(props: {
       if (sheetStack[sheetStack.length - 1] !== stackIdRef.current) return;
       if (e.key === "Escape") {
         e.stopPropagation();
-        if (!closeDisabledRef.current) onCloseRef.current();
+        requestCloseRef.current();
       }
     };
     document.addEventListener("keydown", onKey);
@@ -115,7 +150,7 @@ export function Sheet(props: {
   useEffect(() => {
     const unregister = registerBackInterceptor(() => {
       if (closeDisabledRef.current) return true; // 异步中：吞掉返回，不关也不退页
-      onCloseRef.current();
+      requestCloseRef.current();
       return true;
     });
     let pushedId: string | null = null;
@@ -190,25 +225,54 @@ export function Sheet(props: {
     return () => document.removeEventListener("keydown", onTab);
   }, []);
 
+  const depth = Math.max(0, sheetStack.indexOf(stackIdRef.current));
   return (
     <div
-      className="sheet-mask"
+      className={`sheet-mask${closing ? " sheet-mask--closing" : ""}`}
       data-testid={testId}
-      onClick={closeOnMask && !closeDisabled ? onClose : undefined}
+      data-sheet-depth={depth}
+      onClick={closeOnMask && !closeDisabled ? requestClose : undefined}
     >
       <div
         ref={panelRef}
-        className={tall ? "sheet sheet--tall" : "sheet"}
+        className={`${tall ? "sheet sheet--tall" : "sheet"}${closing ? " sheet--closing" : ""}`}
         role="dialog"
         aria-modal="true"
         aria-labelledby={titleId}
         tabIndex={-1}
+        style={dragY > 0 ? { transform: `translateY(${dragY}px)` } : undefined}
         onClick={(e) => e.stopPropagation()}
       >
-        <div className="sheet__grab" aria-hidden="true" />
-        <h2 className="sheet__title" id={titleId}>
-          {title}
-        </h2>
+        <div
+          className="sheet__grab"
+          aria-hidden="true"
+          onPointerDown={(e) => { dragStart.current = e.clientY; }}
+          onPointerMove={(e) => {
+            if (dragStart.current == null) return;
+            setDragY(Math.max(0, e.clientY - dragStart.current));
+          }}
+          onPointerUp={() => {
+            if (dragY > 80) requestClose();
+            setDragY(0);
+            dragStart.current = null;
+          }}
+          onPointerCancel={() => { setDragY(0); dragStart.current = null; }}
+        />
+        <div className="sheet__head">
+          <h2 className="sheet__title" id={titleId}>
+            {title}
+          </h2>
+          <button
+            type="button"
+            className="icon-button sheet__close pressable"
+            aria-label="关闭"
+            data-testid={testId ? `${testId}-close` : undefined}
+            disabled={closeDisabled}
+            onClick={requestClose}
+          >
+            <Icon name="x" size={18} />
+          </button>
+        </div>
         <div className="sheet__body">{children}</div>
       </div>
     </div>

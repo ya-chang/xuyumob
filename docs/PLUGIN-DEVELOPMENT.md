@@ -165,7 +165,24 @@ moments.compose  mine.entries  settings.plugins  tabbar.slot  topbar.slot
 market.theme-packs  market.prompt-packs
 ```
 
-- `label`：1–20 字纯文本（禁 `<>&"\``）；`icon`：≤24 位 `[a-z0-9-]`，未知图标不渲染。
+- `label`：1–20 字纯文本（禁 `<>&"\``）；`icon`：≤24 位 `[a-z0-9-]`，取下表官方图标名；
+  表外名字不报错，兜底渲染 `message-circle`（不空块，但别依赖兜底当设计）。
+
+官方图标名（63 个，含 5 个旧别名；本体未用到的名字同样保证可用，不会随版本删名，
+删名视为破坏契约）：
+
+```
+aperture arrow-left arrow-up bell camera check chevron-down chevron-left
+chevron-right circle-alert circle-plus copy crop database download eye eye-off
+file folder-open globe hard-drive heart history image image-plus info key-round
+lock map-pin message-circle message-square mic monitor moon more-horizontal
+palette pencil pin plus plus-circle puzzle rotate-ccw save search send server
+settings shield smile sparkles square trash trash-2 triangle-alert user users
+volume volume-2 warning wifi-off x zoom-in alert
+```
+
+别名：`alert`/`warning`→triangle-alert 图形，`plus-circle`→circle-plus，
+`volume`→volume-2，`pin`→map-pin。新包优先用正名，别名只为兼容旧包保留。
 - `action` 只许两种动词：`open:<route>`（route 白名单：`/moments` `/me`
   `/settings` `/plugins` `/backup` `/about` `/market`）；`prompt:<文本>`
   （1–40 字纯文本，仅 `chat.*` 挂点，插入输入框）。

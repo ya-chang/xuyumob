@@ -22,6 +22,7 @@ import { Icon } from "./Icon";
 import type { IconName } from "./Icon";
 import { Sheet } from "./Sheet";
 import { api, pluginApi, type FriendListItem, type InstalledPluginInfo, type PluginUiEntry } from "../lib/api";
+import { STORAGE_KEYS } from "../lib/storage-keys";
 import { displayName } from "../lib/display";
 import { pluginTrust, slotAllowed, trustDetailText, TRUST_BADGE } from "../lib/plugin-trust";
 import { navigate } from "../lib/router";
@@ -38,8 +39,8 @@ const OPEN_ROUTES = [
   "/market",
 ];
 
-const SCOPE_KEY_PREFIX = "xuyu.plugin.scope.";
-const TABBAR_KEY_PREFIX = "xuyu.plugin.tabbar.";
+const SCOPE_KEY_PREFIX = STORAGE_KEYS.pluginScopePrefix;
+const TABBAR_KEY_PREFIX = STORAGE_KEYS.pluginTabbarPrefix;
 /** settings 表口径（随备份）：启用范围 / 底栏显示的唯一数据源。 */
 export const pluginScopeSettingKey = (pluginId: string): string => `plugin.scope.${pluginId}`;
 export const pluginTabbarSettingKey = (pluginId: string): string => `plugin.tabbar.${pluginId}`;

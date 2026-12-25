@@ -1137,8 +1137,8 @@ textarea.text-input {
   width: 24px;
   height: 24px;
   border-radius: 50%;
-  background: #fff;
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.25);
+  background: var(--switch-thumb);
+  box-shadow: var(--shadow-thumb);
   transition: left 0.2s var(--ease);
 }
 .switch-row input[type="checkbox"]:checked { background: var(--accent); }
@@ -1430,7 +1430,7 @@ input[type="range"].field__input {
   display: flex;
   align-items: flex-end;
   justify-content: center;
-  background: rgba(10, 14, 18, 0.58);
+  background: var(--scrim);
 }
 .sheet {
   display: flex;
@@ -1558,11 +1558,11 @@ input[type="range"].field__input {
   padding: 8px 16px;
   border: none;
   border-radius: 18px;
-  background: rgba(20, 24, 28, 0.92);
+  background: var(--toast-bg);
   -webkit-backdrop-filter: none;
   backdrop-filter: none;
   box-shadow: none;
-  color: #fff;
+  color: var(--on-media);
   font-size: var(--fs-sub);
   line-height: 1.4;
   text-align: center;

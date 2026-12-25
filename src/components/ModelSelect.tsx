@@ -152,7 +152,7 @@ export function ModelSelect({ value, options, onChange, testId, placeholder }: M
                     : (cur + delta + visibleCount) % visibleCount,
                 );
               }
-            } else if (e.key === "Enter" && open && filtered.length > 0) {
+            } else if (e.key === "Enter" && !e.nativeEvent.isComposing && open && filtered.length > 0) {
               e.preventDefault();
               pick(filtered[activeIdx >= 0 ? activeIdx : 0]);
             }

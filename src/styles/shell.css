@@ -12,7 +12,7 @@
   margin: var(--space-2) 0 var(--space-3);
   padding: var(--space-2) var(--space-3);
   background: var(--warning-soft);
-  border: 1px solid rgba(217, 154, 43, 0.35);
+  border: 1px solid var(--warn-border);
   border-radius: var(--radius-sm);
   color: var(--text);
   font-size: var(--font-sm);
@@ -450,7 +450,7 @@
   font-size: var(--font-lg);
   font-weight: 600;
   color: var(--text);
-  text-shadow: 0 1px 2px rgba(255, 255, 255, 0.6);
+  text-shadow: var(--cover-name-shadow);
 }
 
 .moment-list {
@@ -1266,7 +1266,7 @@ textarea.text-input {
   padding: 0 4px;
   border-radius: var(--r-pill);
   background: var(--badge-bg);
-  color: #fff;
+  color: var(--badge-ink);
   font-size: calc(10px * var(--font-scale, 1));
   line-height: 1;
   display: flex;
@@ -1401,7 +1401,7 @@ textarea.text-input {
   background: var(--rest);
 }
 .app-shell .tab-panel .conversation-row__avatarwrap .status-dot--ok {
-  background: #2e9e5b;
+  background: var(--presence-online);
 }
 
 /* 行内更多钮：Demo 无此钮（长按/左滑），保留功能与键盘可达，聚焦时显形 */
@@ -1531,7 +1531,7 @@ textarea.text-input {
   padding: 0 5px;
   border-radius: var(--r-pill);
   background: var(--badge-bg);
-  color: #fff;
+  color: var(--badge-ink);
   font-size: calc(11px * var(--font-scale, 1));
   line-height: 1;
   font-variant-numeric: tabular-nums;
@@ -1762,7 +1762,7 @@ textarea.text-input {
 }
 .app-shell .tab-panel .alpha-index__item:active {
   background: var(--accent);
-  color: #fff;
+  color: var(--accent-ink); /* 深色 accent 白字 2.47:1（批次B#11） */
 }
 
 /* —— P03 动态：封面 210 渐变 + 64 压边头像、帖子平铺 —— */
@@ -1776,7 +1776,7 @@ textarea.text-input {
 .app-shell .tab-panel .moments-cover__bg {
   position: absolute;
   inset: 0;
-  background: linear-gradient(150deg, #aebfd2, #7d93ad 55%, #5a7089);
+  background: var(--cover-grad);
   background-size: cover;
   background-position: center;
   opacity: 1;
@@ -1796,10 +1796,10 @@ textarea.text-input {
   z-index: 1;
 }
 .app-shell .tab-panel .moments-cover__name {
-  color: #fff;
+  color: var(--on-media);
   font-size: var(--fs-title);
   font-weight: 600;
-  text-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
+  text-shadow: var(--cover-title-shadow);
   padding-bottom: 30px;
   max-width: 55vw;
   overflow: hidden;
@@ -2288,4 +2288,13 @@ textarea.text-input {
   width: 20px;
   opacity: 1;
   pointer-events: auto;
+}
+
+/* —— 批次D 隐藏Tab降耗：非激活 tab-panel 保持挂载（保滚动），但其内
+   无限动画（骨架 shimmer/打字点等）在不可见时暂停，省合成与电量；
+   切回自动恢复，视觉零变化。 —— */
+.app-shell .tab-panel[data-active="false"] *,
+.app-shell .tab-panel[data-active="false"] *::before,
+.app-shell .tab-panel[data-active="false"] *::after {
+  animation-play-state: paused !important;
 }

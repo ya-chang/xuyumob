@@ -508,6 +508,13 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
               type="button"
               role="tab"
               aria-selected={tab === t}
+              tabIndex={tab === t ? 0 : -1}
+              onKeyDown={(e) => {
+                const order = ["basic", "persona", "advanced"] as const;
+                const i = order.indexOf(tab);
+                if (e.key === "ArrowRight") { e.preventDefault(); setTab(order[(i + 1) % 3]); }
+                if (e.key === "ArrowLeft") { e.preventDefault(); setTab(order[(i + 2) % 3]); }
+              }}
               className={`segmented__item ${tab === t ? "segmented__item--active" : ""}`}
               onClick={() => setTab(t)}
               data-testid={`p07-tab-${t}`}
@@ -965,16 +972,17 @@ export function FriendEditPage({ parentTab, friendId }: FriendEditPageProps) {
                         }}
                         data-testid={`p07-wb-keys-${i}`}
                         aria-invalid={parseTags(kwText[i] ?? e.keywords.join(",")).some((k) => k.length > 20)}
+                        aria-describedby={parseTags(kwText[i] ?? e.keywords.join(",")).some((k) => k.length > 20) ? `p07-wb-keys-error-${i}` : undefined}
                       />
                       {parseTags(kwText[i] ?? e.keywords.join(",")).some((k) => k.length > 20) ? (
-                        <span className="form-error" data-testid={`p07-wb-keys-error-${i}`}>有触发词超过 20 字，保存前请缩短</span>
+                        <span className="form-error" id={`p07-wb-keys-error-${i}`} role="alert" data-testid={`p07-wb-keys-error-${i}`}>有触发词超过 20 字，保存前请缩短</span>
                       ) : null}
                     </label>
                     <label className="field">
                       <span className="field__label">设定内容（{e.content.length}/500）</span>
-                      <textarea className="field__input field__input--area" rows={3} maxLength={500} value={e.content} onChange={(ev) => setLorebook((list) => list.map((x, j) => (j === i ? { ...x, content: ev.target.value } : x)))} data-testid={`p07-wb-content-${i}`} />
+                      <textarea className="field__input field__input--area" rows={3} maxLength={500} value={e.content} onChange={(ev) => setLorebook((list) => list.map((x, j) => (j === i ? { ...x, content: ev.target.value } : x)))} data-testid={`p07-wb-content-${i}`} aria-invalid={e.content.length > 500} aria-describedby={e.content.length > 500 ? `p07-wb-content-error-${i}` : undefined} />
                       {e.content.length > 500 ? (
-                        <span className="form-error" data-testid={`p07-wb-content-error-${i}`}>内容超过 500 字，保存前请缩短</span>
+                        <span className="form-error" id={`p07-wb-content-error-${i}`} role="alert" data-testid={`p07-wb-content-error-${i}`}>内容超过 500 字，保存前请缩短</span>
                       ) : null}
                     </label>
                     <div className="field__row">

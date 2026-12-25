@@ -1,6 +1,6 @@
 /** 共用头像/长按组件（审计修复 B 组自 TabPages 抽出，断 Tab↔二级页循环依赖，
  * 使动态等二级页可真正懒加载出首屏包）。 */
-import { useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 
 // 定版 Demo 头像色板（muted 蓝灰/灰紫/橄榄/灰绿）：按网名 hash 稳定取色，白字。
 const AVATAR_COLORS = ["#5f7186", "#4e5f75", "#7a6872", "#7d7461", "#64755f", "#5c6a84"] as const; // 白字均 ≥4.5:1
@@ -62,14 +62,20 @@ export function useLongPress(onLongPress: () => void) {
     timer.current = null;
     start.current = null;
   };
+  // 批次C-25：卸载清 timer，长按不泄漏到已卸载行（删行/切 Tab 后不误弹菜单）
+  useEffect(() => cancel, []);
+  const fire = () => {
+    // 双触发守卫：长按 timer 与 contextmenu（安卓长按常两者都来）只认第一次
+    if (Date.now() < firedUntil.current) return;
+    firedUntil.current = Date.now() + 700;
+    onLongPress();
+  };
   return {
     handlers: {
       onPointerDown: (e: ReactPointerEvent) => {
+        cancel();
         start.current = { x: e.clientX, y: e.clientY };
-        timer.current = window.setTimeout(() => {
-          firedUntil.current = Date.now() + 700;
-          onLongPress();
-        }, 550);
+        timer.current = window.setTimeout(fire, 550);
       },
       onPointerMove: (e: ReactPointerEvent) => {
         if (start.current && Math.hypot(e.clientX - start.current.x, e.clientY - start.current.y) > 10) cancel();
@@ -79,6 +85,7 @@ export function useLongPress(onLongPress: () => void) {
       onPointerCancel: cancel,
     },
     shouldSuppressClick: () => Date.now() < firedUntil.current,
+    fire,
   };
 }
 
@@ -122,7 +129,7 @@ export function LongPressable({
       }}
       onContextMenu={(e) => {
         e.preventDefault();
-        onLongPress();
+        lp.fire();
       }}
     >
       {children}

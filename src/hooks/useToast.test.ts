@@ -27,13 +27,17 @@ describe("useToast", () => {
     expect(result.current[0]).toBeNull();
   });
 
-  it("新文案替换旧文案并重新计时；手动 null 立即关闭", () => {
+  it("批次C队列：新文案排队不顶掉旧的，依次显示；手动 null 清空", () => {
     const { result } = renderHook(() => useToast(2200));
     act(() => result.current[1]("第一条"));
     act(() => vi.advanceTimersByTime(2000));
     act(() => result.current[1]("第二条"));
-    act(() => vi.advanceTimersByTime(2000));
+    expect(result.current[0]).toBe("第一条");
+    act(() => vi.advanceTimersByTime(800)); // 有等待条时当前条快速推进
     expect(result.current[0]).toBe("第二条");
+    act(() => vi.advanceTimersByTime(2200));
+    expect(result.current[0]).toBeNull();
+    act(() => result.current[1]("第三条"));
     act(() => result.current[1](null));
     expect(result.current[0]).toBeNull();
   });

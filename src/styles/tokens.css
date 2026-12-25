@@ -24,6 +24,7 @@
   --ok: #1f7a3d; /* 白底 5.37:1 */
   --warn: #8f5f06; /* 白底 5.52:1 */
   --danger: #bc3f3b; /* 白底 5.37:1 */
+  --danger-ink: #ffffff; /* danger 底上文字：浅色白字 5.37:1 */
   --rest: #c2c8cf;
   --badge-bg: #bf3e3a; /* 白字 5.0:1（原 #cf4b47 仅 4.42） */ --badge-ink: #ffffff; --avatar-fallback: #5f7186;
 
@@ -59,6 +60,25 @@
   --r-sheet: 24px;
   --r-pill: 999px;
 
+  /* —— 批次D令牌收口：原散落 base/chat/forms/shell 的字面量原样收编，
+     值与收编前逐字相同、只定义在 :root（深色不覆盖），视觉零变化。
+     social.css 同类字面量待其并行改动落定后同法收编。 —— */
+  --on-media: #fff; /* 媒体/危险底上的白字（头像占位、停止钮、封面名、toast） */
+  --code-tint: rgba(127, 140, 155, 0.14); /* 引用/代码块底（color-mix 不支持时回退） */
+  --code-tint-strong: rgba(127, 140, 155, 0.16);
+  --flash-accent: rgba(71, 107, 156, 0.2); /* 引用跳转闪烁（msg-flash） */
+  --flash-accent-0: rgba(71, 107, 156, 0);
+  --switch-thumb: #fff;
+  --shadow-thumb: 0 1px 3px rgba(0, 0, 0, 0.25);
+  --shadow-knob: 0 1px 3px rgba(0, 0, 0, 0.1);
+  --shadow-shell: 0 0 0 1px var(--line), 0 12px 40px rgba(20, 26, 32, 0.12);
+  --scrim: rgba(10, 14, 18, 0.58); /* sheet 遮罩 */
+  --toast-bg: rgba(20, 24, 28, 0.92);
+  --warn-border: rgba(217, 154, 43, 0.35);
+  --presence-online: #2e9e5b; /* 会话行在线绿点（与 --ok 文字绿分工） */
+  --cover-grad: linear-gradient(150deg, #aebfd2, #7d93ad 55%, #5a7089);
+  --cover-name-shadow: 0 1px 2px rgba(255, 255, 255, 0.6);
+  --cover-title-shadow: 0 1px 4px rgba(0, 0, 0, 0.35);
   --shadow-sheet: 0 -8px 32px rgba(20, 26, 32, 0.16);
   --shadow-card: 0 1px 2px rgba(20, 26, 32, 0.05);
   --ease: cubic-bezier(0.32, 0.72, 0.24, 1);
@@ -312,6 +332,7 @@
   --ok: #4cc38a; /* 深底 8.04:1 */
   --warn: #e8a93d; /* 深底 8.62:1 */
   --danger: #e07a76; /* 深底 6.12:1 */
+  --danger-ink: #10151c; /* 深色 danger 底白字仅 2.91:1，改深字 6.30:1（批次B#11） */
 
   /* --glass/--glass-strong 默认 var(--surface) 随深色 surface 自动跟随，此处不覆盖 */
   --glass-hint-bg: #3a2d10;
@@ -349,6 +370,7 @@
   --ok: #4cc38a; /* 深底 8.04:1 */
   --warn: #e8a93d; /* 深底 8.62:1 */
   --danger: #e07a76; /* 深底 6.12:1 */
+  --danger-ink: #10151c; /* 深色 danger 底白字仅 2.91:1，改深字 6.30:1（批次B#11） */
     --glass-hint-bg: #3a2d10;
     --glass-hint-ink: #e8c47a;
     --glass-cover: var(--surface-2);
@@ -476,4 +498,51 @@
 @media (prefers-reduced-motion: reduce) {
   :root { --dur-fast: 1ms; --dur-base: 1ms; --dur-sheet: 1ms; }
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
+
+/* 批次E-39：prefers-contrast 增强 + forced-colors 最小兜底。
+   落仓位置：src/styles/tokens.css 尾部。默认用户零感知，定版视觉不变；
+   仅系统开启「增强对比度 / 高对比度」时生效。纯 CSS，零 JS。 */
+
+/* —— 增强对比度：次要文字与 hairline 加深一档，accent 加深 ——
+   浅色 --ink-3 #656f79(5.12:1) → #454c54(8.70:1)；
+   深色 --ink-3 #8b939c(5.72:1) → #aeb6c0(8.69:1)。 */
+@media (prefers-contrast: more) {
+  :root {
+    --ink-2: #3d434b;
+    --ink-3: #454c54;
+    --line: #c9ced6;
+    --line-2: #aeb6c0;
+    --accent: #33567f;
+    --rest: #8b939c;
+  }
+  [data-theme="dark"] {
+    --ink-2: #c3cad2;
+    --ink-3: #aeb6c0;
+    --line: #4a5058;
+    --line-2: #5d646d;
+    --accent: #a8c4e4;
+    --rest: #9aa3ad;
+  }
+  @media (prefers-color-scheme: dark) {
+    [data-theme="system"] {
+      --ink-2: #c3cad2;
+      --ink-3: #aeb6c0;
+      --line: #4a5058;
+      --line-2: #5d646d;
+      --accent: #a8c4e4;
+      --rest: #9aa3ad;
+    }
+  }
+}
+
+/* —— forced-colors（Windows 高对比度等）：系统强制色会抹掉气泡/卡片底色，
+   补系统色边框保边界；不写 forced-color-adjust:none，不与用户系统设置对抗。 */
+@media (forced-colors: active) {
+  .bubble, .card, .row, .sheet, .tabbar, .topbar {
+    border: 1px solid ButtonText;
+  }
+  a { color: LinkText; }
+  button, [role="button"] { border: 1px solid ButtonText; }
+  :focus-visible { outline: 2px solid Highlight; outline-offset: 2px; }
 }

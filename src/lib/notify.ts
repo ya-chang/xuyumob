@@ -1,6 +1,7 @@
 // 通知声音统一口径（补齐轮 B）：提示音合成 / 振动 / 朗读音色。
 // 设置页试听与聊天页新消息、气泡朗读共用同一实现，所选即所听，不再各写一份。
 // 提示音用 WebAudio 合成（不依赖音频文件）；合成不可用时回退默认提示音文件。
+import { claimVoice } from "./voice-bus";
 import { playNotifySound } from "./api";
 
 // 1.0.14：提示音总开关（notify.sound，默认关）与音色分离；音色不再含「无声」
@@ -139,7 +140,7 @@ export function pickTtsVoice(
  */
 export function speakWithVoice(
   text: string,
-  opts: { rate?: number; voice?: TtsVoice; lang?: string } = {},
+  opts: { rate?: number; voice?: TtsVoice; lang?: string; onEnd?: () => void } = {},
 ): boolean {
   try {
     const synth = (globalThis as unknown as { speechSynthesis?: SpeechSynthesis }).speechSynthesis;
@@ -147,7 +148,11 @@ export function speakWithVoice(
     const voice = opts.voice ?? "default";
     const lang = opts.lang ?? "zh-CN";
     synth.cancel();
+    // 批次C-30：朗读与语音气泡互斥，新朗读停旧语音；结束释放总线
+    const release = claimVoice("tts", () => { try { synth.cancel(); } catch { /* ignore */ } opts.onEnd?.(); });
     const u = new SpeechSynthesisUtterance(text);
+    u.onend = () => { release(); opts.onEnd?.(); };
+    u.onerror = () => { release(); opts.onEnd?.(); };
     u.lang = lang;
     u.rate = Math.min(2, Math.max(0.5, opts.rate ?? 1));
     u.pitch = ttsPitch(voice);

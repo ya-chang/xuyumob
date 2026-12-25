@@ -86,7 +86,7 @@ img {
 }
 @media (min-width: 600px) {
   body { background: var(--surface-2); }
-  .app-shell { box-shadow: 0 0 0 1px var(--line), 0 12px 40px rgba(20, 26, 32, 0.12); }
+  .app-shell { box-shadow: var(--shadow-shell); }
 }
 
 .stage {
@@ -541,7 +541,7 @@ img {
 .segmented__item.is-active {
   background: var(--surface);
   color: var(--text);
-  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.1);
+  box-shadow: var(--shadow-knob);
 }
 
 /* —— 胶囊 chips（06 Demo .chip）—— */

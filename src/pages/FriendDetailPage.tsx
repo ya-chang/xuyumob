@@ -621,7 +621,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                     {view.full.name.slice(0, 1)}
                   </span>
                 )}
-                <h2 className="detail-cover__name" data-testid="p06-name">
+                <h1 className="detail-cover__name" data-testid="p06-name">
                   {displayName(view.full)}
                   <span
                     className={`status-dot ${resting ? "" : "status-dot--ok"}`}
@@ -629,7 +629,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                     role="img"
                     aria-label={resting ? "休息中" : "在线"}
                   />
-                </h2>
+                </h1>
                 {view.full.remark?.trim() && view.full.remark.trim() !== view.full.name ? (
                   <p className="detail-cover__sign" data-testid="p06-net-name">网名 · {view.full.name}</p>
                 ) : null}

@@ -4,43 +4,12 @@
 // 状态栏/导航栏图标明暗随深色。
 import { api, pluginApi, systemSetAppearance, themeBgLoad, themeBgRemove, themeBgSave } from "./api";
 import { compressImage } from "./image";
+import { STORAGE_KEYS } from "./storage-keys";
+import { DEFAULT_THEME, type ThemeConfig } from "./theme-config";
+export { ACCENT_PRESETS, DEFAULT_THEME, type ThemeConfig } from "./theme-config";
 
-export interface ThemeConfig {
-  dark: "system" | "light" | "dark";
-  accent: string; // 预设色板 hex
-  smooth: number; // 0-100 圆滑程度（全局含导航栏/弹窗/输入栏）
-  fontScale: number; // 85-130 应用字号（%）：唯一倍率 --font-scale，tokens --fs-* 阶梯同源乘算；系统字号（textZoom）在其外叠加
-  chatBg: string | null; // 全局聊天背景（压缩后 data URL）
-  /** P11 主题包叠加变量（白名单已在 Rust 侧校验，含 1.0.22 玻璃/气泡/基础色变量）；空对象=未启用主题包 */
-  cssVars?: Record<string, string>;
-  /** 1.0.27 链路修复：手调变量子集（cssVars 里属于用户而非主题包的键）。
-   *  随主题镜像进 settings/备份，是恢复后区分「手调」与「包变量」的溯源；
-   *  缺失（旧备份）时对账按手调键白名单保守保留，其余无包对应键清除。 */
-  cssUserVars?: Record<string, string>;
-  /** 1.0.27：已启用主题包叠加顺序（后者覆盖同名变量）。随主题进备份，
-   *  恢复/换机后冲突赢家不翻转；localStorage packOrder 为运行时副本。 */
-  packOrder?: string[];
-}
-
-/** 定版强调色五色（06 Demo）：蓝灰 / 松绿 / 陶土 / 黛紫 / 墨灰，全 App 唯一强调。 */
-export const ACCENT_PRESETS: Array<[string, string]> = [
-  ["#476b9c", "蓝灰"],
-  ["#5f7d6a", "松绿"],
-  ["#8d6a5f", "陶土"],
-  ["#6a5f8d", "黛紫"],
-  ["#4a4f55", "墨灰"],
-];
-
-export const DEFAULT_THEME: ThemeConfig = {
-  dark: "system",
-  accent: "#476b9c",
-  smooth: 50,
-  fontScale: 100,
-  chatBg: null,
-};
-
-const KEY = "xuyu.theme";
-const CHAT_BG_PREFIX = "xuyu.theme.chatBg.";
+const KEY = STORAGE_KEYS.theme;
+const CHAT_BG_PREFIX = STORAGE_KEYS.chatBgPrefix;
 
 function readJson<T>(key: string, fallback: T): T {
   try {
@@ -272,6 +241,10 @@ export function applyTheme(cfg: ThemeConfig): void {
 
   // M4 审计④：状态栏 / 导航栏图标明暗随深色（失败不阻塞外观）；同值不重复 invoke。
   const dark = isDarkNow(cfg);
+  // 批次C-27：meta theme-color 跟深色（原生状态栏走 systemSetAppearance，此为 WebView 兜底同源）
+  try {
+    document.querySelector('meta[name="theme-color"]')?.setAttribute("content", dark ? "#16181a" : "#f2f3f5");
+  } catch { /* 无 meta 环境忽略 */ }
   if (dark !== lastAppearanceDark) {
     lastAppearanceDark = dark;
     void systemSetAppearance(dark).catch(() => undefined);
@@ -512,10 +485,10 @@ export function resetTheme(): ThemeConfig {
  * 挂载时补加缺失的已启用包，不删幽灵、不刷新已在 order 的包。
  * 现在：启动（App）与插件中心刷新都跑 reconcileThemePacks，以后端登记
  * 为准重建 order/packVars/cssVars；列表读取失败时不动现状（防误清）。 */
-const PACK_VARS_PREFIX = "xuyu.theme.packVars.";
-const PACK_ORDER_KEY = "xuyu.theme.packOrder";
-const PACK_KEY = "xuyu.theme.packId";
-export const packVariantKey = (id: string) => "xuyu.theme.variant." + id;
+const PACK_VARS_PREFIX = STORAGE_KEYS.packVarsPrefix;
+const PACK_ORDER_KEY = STORAGE_KEYS.packOrder;
+const PACK_KEY = STORAGE_KEYS.packId;
+export const packVariantKey = (id: string) => STORAGE_KEYS.packVariantPrefix + id;
 
 export function packOrder(): string[] {
   try {

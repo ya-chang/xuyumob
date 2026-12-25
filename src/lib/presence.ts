@@ -11,6 +11,8 @@
 //! 同步写镜像；②存量迁移——旧版只写 localStorage 的值在首次读到时优先于
 //! 后端缺省并回写后端，之后双源收敛。
 
+import { STORAGE_KEYS } from "./storage-keys";
+
 export interface WakeSchedule {
   /** "HH:mm" 清醒开始 */
   wakeStart: string;
@@ -21,8 +23,8 @@ export interface WakeSchedule {
 /** 休息时回复子设置：正常回复 / 困倦简短 / 不回（等在线再回）。 */
 export type RestReplyMode = "normal" | "sleepy" | "offline";
 
-const SCHEDULE_ON_PREFIX = "xuyu.presence.scheduleOn.";
-const REST_REPLY_PREFIX = "xuyu.presence.restReply.";
+const SCHEDULE_ON_PREFIX = STORAGE_KEYS.presenceScheduleOnPrefix;
+const REST_REPLY_PREFIX = STORAGE_KEYS.presenceRestReplyPrefix;
 
 function storageGet(key: string): string | null {
   try {

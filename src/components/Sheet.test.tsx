@@ -59,7 +59,7 @@ describe("Sheet 关闭路径（审计修复 B 组）", () => {
     expect(screen.getByTestId("test-sheet")).toBeInTheDocument();
   });
 
-  it("嵌套抽屉 Esc 只关最上层", () => {
+  it("嵌套抽屉 Esc 只关最上层", async () => {
     boot("/");
     function Nested() {
       const [outer, setOuter] = useState(true);
@@ -81,9 +81,9 @@ describe("Sheet 关闭路径（审计修复 B 组）", () => {
     }
     render(<Nested />);
     fireEvent.keyDown(document, { key: "Escape" });
-    expect(screen.queryByTestId("inner-sheet")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByTestId("inner-sheet")).not.toBeInTheDocument());
     expect(screen.getByTestId("outer-sheet")).toBeInTheDocument();
     fireEvent.keyDown(document, { key: "Escape" });
-    expect(screen.queryByTestId("outer-sheet")).not.toBeInTheDocument();
+    await waitFor(() => expect(screen.queryByTestId("outer-sheet")).not.toBeInTheDocument());
   });
 });

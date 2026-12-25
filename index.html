@@ -9,6 +9,17 @@
     <meta name="color-scheme" content="light dark" />
     <meta name="theme-color" content="#f2f3f5" />
     <title>絮语</title>
+    <!-- 冷启动防闪白（批次B#11）：主包/CSS 到达前先按已存外观定底色。
+         只读 xuyu.theme 的 dark 三档（与 theme.ts 同键同口径），坏值回 system；
+         applyTheme 启动后会以同一口径复写 data-theme，不冲突。 -->
+    <style>html{background:#fff}html[data-theme="dark"]{background:#16181a}@media(prefers-color-scheme:dark){html[data-theme="system"]{background:#16181a}}</style>
+    <script>
+      try {
+        var d = (JSON.parse(localStorage.getItem("xuyu.theme") || "{}") || {}).dark;
+        if (d === "dark" || d === "light" || d === "system")
+          document.documentElement.dataset.theme = d;
+      } catch (e) { /* 存储不可用：保持 system，由 CSS 媒体查询定底色 */ }
+    </script>
   </head>
   <body>
     <div id="root"></div>

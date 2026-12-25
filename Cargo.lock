@@ -4743,7 +4743,7 @@ dependencies = [
 
 [[package]]
 name = "xuyu-engine"
-version = "1.0.29"
+version = "1.0.30"
 dependencies = [
  "aes-gcm",
  "base64 0.22.1",
@@ -4769,7 +4769,7 @@ dependencies = [
 
 [[package]]
 name = "xuyumob"
-version = "1.0.29"
+version = "1.0.30"
 dependencies = [
  "base64 0.22.1",
  "chrono",
