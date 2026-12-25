@@ -1079,6 +1079,10 @@ export interface MemoryEntryView {
   srcIds?: number[];
   /** 来源摘要（仍可解析到原文的部分） */
   sources?: MemorySourceView[];
+  /** 1.0.31 B 融入：本地规则标题卡（旧后端/旧数据缺失时为空） */
+  title?: string;
+  /** 1.0.31 B 融入：已被同槽位新值替代，保留可查、不注入 */
+  superseded?: boolean;
 }
 
 /** M9⑤：上下文分层用量（全部为本地粗估，只作占比参考、不计量）。

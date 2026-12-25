@@ -23,6 +23,45 @@ impl SqliteMemoryStore {
         Self { db }
     }
 
+    /// 1.0.31 B 融入：标题卡/superseded 标记落 memories.meta JSON
+    /// （{"title":..,"state":..}，保留 meta 里其他键，不加迁移）。
+    fn meta_for(entry: &Entry, existing_meta: &str) -> String {
+        let mut map: serde_json::Map<String, serde_json::Value> =
+            serde_json::from_str(existing_meta).unwrap_or_default();
+        if entry.title.trim().is_empty() {
+            map.remove("title");
+        } else {
+            map.insert(
+                "title".to_string(),
+                serde_json::Value::String(entry.title.clone()),
+            );
+        }
+        if entry.is_superseded() {
+            map.insert(
+                "state".to_string(),
+                serde_json::Value::String("superseded".to_string()),
+            );
+        } else {
+            map.remove("state");
+        }
+        serde_json::Value::Object(map).to_string()
+    }
+
+    fn parse_meta(meta: &str) -> (String, String) {
+        let value: serde_json::Value = serde_json::from_str(meta).unwrap_or_default();
+        let title = value
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let state = if value.get("state").and_then(|v| v.as_str()) == Some("superseded") {
+            "superseded".to_string()
+        } else {
+            String::new()
+        };
+        (title, state)
+    }
+
     /// 粗略 token 估算（M2 审计⑤修正口径）：中文约 1 字 1 token，非 CJK 约 4 字符 1 token。
     /// 原 chars/2 对中文低估一半。仅用于无真实 usage 的摘要行参考值。
     fn est_tokens(text: &str) -> i64 {
@@ -65,7 +104,7 @@ impl SqliteMemoryStore {
         }
 
         let mut stmt = conn.prepare(
-            "SELECT content, category, use_count, layer, last_turn, importance, last_used, created_at, source_message_ids
+            "SELECT content, category, use_count, layer, last_turn, importance, last_used, created_at, source_message_ids, meta
              FROM memories WHERE friend_id = ?1 AND deleted_at IS NULL ORDER BY created_at, id",
         )?;
         let rows = stmt.query_map(params![friend_id], |row| {
@@ -79,10 +118,12 @@ impl SqliteMemoryStore {
                 row.get::<_, i64>(6)?,
                 row.get::<_, i64>(7)?,
                 row.get::<_, String>(8)?,
+                row.get::<_, String>(9)?,
             ))
         })?;
         for row in rows {
-            let (content, category, use_count, layer, last_turn, importance, last_used, created_at, src_json) = row?;
+            let (content, category, use_count, layer, last_turn, importance, last_used, created_at, src_json, meta) = row?;
+            let (title, state) = Self::parse_meta(&meta);
             let tau = layer as u8;
             sess.mem.push(Entry {
                 c: content,
@@ -99,9 +140,10 @@ impl SqliteMemoryStore {
                 lr: last_turn,
                 imp: importance as i32,
                 lu: last_used,
-                state: String::new(),
+                state,
                 method: String::new(),
                 tokens: None,
+                title,
             });
         }
 
@@ -150,6 +192,7 @@ impl SqliteMemoryStore {
                 state,
                 method,
                 tokens: token_count,
+                title: String::new(),
             });
         }
 
@@ -165,12 +208,12 @@ impl SqliteMemoryStore {
             // 元组末两项：category / 是否已软删——锚点合并保护用（见下方删除循环）。
             let mut existing_mem: std::collections::HashMap<
                 String,
-                (String, f64, f64, i64, i64, i64, i64, String, bool, String),
+                (String, f64, f64, i64, i64, i64, i64, String, bool, String, String),
             > = std::collections::HashMap::new();
             {
                 let mut stmt = tx.prepare(
                     "SELECT id, content, weight, importance, last_turn, use_count, last_used, layer,
-                            category, deleted_at, source_message_ids
+                            category, deleted_at, source_message_ids, meta
                      FROM memories WHERE friend_id = ?1",
                 )?;
                 let rows = stmt.query_map(params![friend_id], |row| {
@@ -186,13 +229,14 @@ impl SqliteMemoryStore {
                         row.get::<_, String>(8)?,
                         row.get::<_, Option<i64>>(9)?.is_some(),
                         row.get::<_, String>(10)?,
+                        row.get::<_, String>(11)?,
                     ))
                 })?;
                 for row in rows {
-                    let (id, content, w, imp, lr, k, lu, tau, cat, deleted, src) = row?;
+                    let (id, content, w, imp, lr, k, lu, tau, cat, deleted, src, meta) = row?;
                     existing_mem.insert(
                         content,
-                        (id, w, imp, lr, k, lu, tau, cat, deleted, src),
+                        (id, w, imp, lr, k, lu, tau, cat, deleted, src, meta),
                     );
                 }
             }
@@ -202,7 +246,7 @@ impl SqliteMemoryStore {
                 match existing_mem.get(&entry.c) {
                     // 锚点行元数据归 m9_ops 管理：引擎会话里的同内容条目不得
                     // 把锚点降层/改权重（category='anchor' 且未软删时跳过 UPDATE）。
-                    Some((id, _, _, _, _, _, _, cat, deleted, src))
+                    Some((id, _, _, _, _, _, _, cat, deleted, src, _))
                         if cat == "anchor" && !deleted =>
                     {
                         // 锚点元数据仍归 m9_ops；仅溯源回填例外（压测 B10）：
@@ -218,24 +262,28 @@ impl SqliteMemoryStore {
                             )?;
                         }
                     }
-                    Some((id, w, imp, lr, k, lu, tau, _, _, src)) => {
+                    Some((id, w, imp, lr, k, lu, tau, _, _, src, meta)) => {
                         // 压测 B10：src_ids 变化也须落库——旧实现 UPDATE 不含
                         // source_message_ids，已有行溯源永远停在 '[]'。
                         let src_json = serde_json::to_string(&entry.src_ids)
                             .unwrap_or_else(|_| "[]".to_string());
+                        // B 融入：title/state 变化（新标 superseded、复活、
+                        // 标题回填）也须落 meta，否则重载旧值复活注入。
+                        let new_meta = Self::meta_for(entry, meta);
                         let changed = *w != entry.w
                             || *imp != entry.imp as f64
                             || *lr != entry.lr
                             || *k != entry.k as i64
                             || *lu != entry.lu
                             || *tau != entry.tau as i64
-                            || *src != src_json;
+                            || *src != src_json
+                            || *meta != new_meta;
                         if changed {
                             tx.execute(
                                 "UPDATE memories SET weight = ?1, importance = ?2, last_turn = ?3,
                                         use_count = ?4, last_used = ?5, layer = ?6, updated_at = ?7,
-                                        source_message_ids = ?8
-                                 WHERE id = ?9",
+                                        source_message_ids = ?8, meta = ?9
+                                 WHERE id = ?10",
                                 params![
                                     entry.w,
                                     entry.imp as f64,
@@ -245,6 +293,7 @@ impl SqliteMemoryStore {
                                     entry.tau as i64,
                                     now,
                                     src_json,
+                                    new_meta,
                                     id
                                 ],
                             )?;
@@ -252,8 +301,8 @@ impl SqliteMemoryStore {
                     }
                     None => {
                         tx.execute(
-                            "INSERT INTO memories (id, friend_id, content, layer, weight, importance, last_turn, source_message_ids, created_at, updated_at, category, use_count, last_used)
-                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                            "INSERT INTO memories (id, friend_id, content, layer, weight, importance, last_turn, source_message_ids, created_at, updated_at, category, use_count, last_used, meta)
+                             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14)",
                             params![
                                 uuid_v4(),
                                 friend_id,
@@ -268,12 +317,13 @@ impl SqliteMemoryStore {
                                 entry.cat,
                                 entry.k as i64,
                                 entry.lu,
+                                Self::meta_for(entry, "{}"),
                             ],
                         )?;
                     }
                 }
             }
-            for (content, (id, _, _, _, _, _, _, cat, deleted, _)) in &existing_mem {
+            for (content, (id, _, _, _, _, _, _, cat, deleted, _, _)) in &existing_mem {
                 if keep_mem.contains(content) {
                     continue;
                 }
@@ -500,5 +550,35 @@ mod tests {
         }
         store.save_session("f1", &loaded);
         assert!(anchor_rows(&db).is_empty(), "已删锚点不得被旧会话复活");
+    }
+
+    /// 1.0.31 B 融入：title/superseded 经 memories.meta 落库往返，
+    /// 重载后旧值仍标 superseded（不复活注入）；复活后标记清除。
+    #[test]
+    fn title_and_superseded_meta_roundtrip() {
+        let (_dir, _db, store) = setup();
+        let mut sess = SessionMemory::default();
+        let mut old = Entry::new_memory("生日", "生日：3月7日", 9, 1);
+        old.tau = 0;
+        old.state = "superseded".to_string();
+        let mut new = Entry::new_memory("生日", "生日：4月1日", 9, 2);
+        new.tau = 0;
+        sess.mem.push(old);
+        sess.mem.push(new);
+        store.save_session("f1", &sess);
+        let loaded = store.load_session("f1");
+        let old = loaded.mem.iter().find(|e| e.c.contains("3月7日")).unwrap();
+        assert!(old.is_superseded(), "重载旧值仍 superseded");
+        assert_eq!(old.title, "生日：3月7日");
+        let new = loaded.mem.iter().find(|e| e.c.contains("4月1日")).unwrap();
+        assert!(!new.is_superseded());
+        // 复活：清标记再存，重载不再 superseded。
+        let mut sess = loaded;
+        for e in sess.mem.iter_mut() {
+            e.state = String::new();
+        }
+        store.save_session("f1", &sess);
+        let loaded = store.load_session("f1");
+        assert!(loaded.mem.iter().all(|e| !e.is_superseded()));
     }
 }

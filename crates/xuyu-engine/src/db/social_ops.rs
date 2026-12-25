@@ -1078,7 +1078,7 @@ pub fn relation_stats(conn: &Connection, friend_id: &str) -> Result<RelationStat
         |row| row.get(0),
     )?;
     let memory_count: i64 = conn.query_row(
-        "SELECT (SELECT COUNT(*) FROM memories WHERE friend_id = ?1 AND deleted_at IS NULL)
+        "SELECT (SELECT COUNT(*) FROM memories WHERE friend_id = ?1 AND deleted_at IS NULL AND meta NOT LIKE '%superseded%')
               + (SELECT COUNT(*) FROM summaries WHERE friend_id = ?1 AND deleted_at IS NULL)",
         params![friend_id],
         |row| row.get(0),

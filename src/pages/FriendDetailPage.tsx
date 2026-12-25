@@ -1184,11 +1184,12 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
           ) : (
             ([0, 1, 2] as const).map((layer) => {
               const rows = memEntries.filter((e) => e.layer === layer);
+              const activeRows = rows.filter((e) => !e.superseded).length;
               const layerName = ["核心锚点", "活跃上下文", "临时状态"][layer];
               return (
                 <div className="memory-layer" key={layer} data-testid={`p06-memory-layer-${layer}`}>
                   <div className="memory-layer__head">
-                    <span>{layerName} · {rows.length} 条</span>
+                    <span>{layerName} · {activeRows} 条{rows.length > activeRows ? `（另有 ${rows.length - activeRows} 条已被替代）` : ""}</span>
                   </div>
                   {rows.length === 0 ? (
                     <p className="hint-line">这一层暂无条目。</p>
@@ -1246,7 +1247,10 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
                             </>
                           ) : (
                             <>
-                              <span className="memory-entry__text">{e.content}</span>
+                              <span className="memory-entry__text">{e.superseded ? `（已被新值替代，不注入）${e.content}` : e.content}</span>
+                              {e.title && e.title !== e.content ? (
+                                <span className="memory-entry__src" data-testid={`p06-memory-title-${e.id}`}>标题卡：{e.title}</span>
+                              ) : null}
                               {sourceLabel ? (
                                 <span className="memory-entry__src" data-testid={`p06-memory-src-${e.id}`}>{sourceLabel}</span>
                               ) : null}

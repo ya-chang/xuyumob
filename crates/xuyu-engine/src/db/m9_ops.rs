@@ -818,9 +818,9 @@ fn inject_tokens_cap(conn: &Connection) -> Result<i64> {
 pub fn memory_stats(conn: &Connection, friend_id: &str) -> Result<MemoryLayerStats> {
     let (anchor_count, active_count, ephemeral_count, summary_count) = conn.query_row(
         "SELECT
-           (SELECT COUNT(*) FROM memories WHERE friend_id=?1 AND layer=0 AND deleted_at IS NULL),
-           (SELECT COUNT(*) FROM memories WHERE friend_id=?1 AND layer=1 AND deleted_at IS NULL),
-           (SELECT COUNT(*) FROM memories WHERE friend_id=?1 AND layer=2 AND deleted_at IS NULL),
+           (SELECT COUNT(*) FROM memories WHERE friend_id=?1 AND layer=0 AND deleted_at IS NULL AND meta NOT LIKE '%superseded%'),
+           (SELECT COUNT(*) FROM memories WHERE friend_id=?1 AND layer=1 AND deleted_at IS NULL AND meta NOT LIKE '%superseded%'),
+           (SELECT COUNT(*) FROM memories WHERE friend_id=?1 AND layer=2 AND deleted_at IS NULL AND meta NOT LIKE '%superseded%'),
            (SELECT COUNT(*) FROM summaries WHERE friend_id=?1 AND deleted_at IS NULL)",
         params![friend_id],
         |r| Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?, r.get::<_, i64>(2)?, r.get::<_, i64>(3)?)),
@@ -922,6 +922,10 @@ pub struct MemoryEntryView {
     pub src_ids: Vec<i64>,
     /// 来源摘要（src_ids 在 memory_raw 中仍可解析到的部分，按 src_ids 顺序）
     pub sources: Vec<MemorySourceView>,
+    /// 1.0.31 B 融入 S1/S4：本地规则标题卡（旧数据为空，前端回退 content）。
+    pub title: String,
+    /// 1.0.31 B 融入 S3：已被同槽位新值替代（保留可查、不注入）。
+    pub superseded: bool,
 }
 
 fn source_snippet(raw: &str) -> String {
@@ -974,7 +978,7 @@ pub fn list_memory_entries(
         })
         .unwrap_or_default();
     let mut stmt = conn.prepare(
-        "SELECT id, layer, content, category, importance, created_at, source_message_ids
+        "SELECT id, layer, content, category, importance, created_at, source_message_ids, meta
          FROM memories
          WHERE friend_id = ?1 AND deleted_at IS NULL AND (?2 IS NULL OR layer = ?2)
          ORDER BY layer ASC, created_at DESC LIMIT 1000",
@@ -988,11 +992,20 @@ pub fn list_memory_entries(
             row.get::<_, f64>(4)?,
             row.get::<_, i64>(5)?,
             row.get::<_, String>(6)?,
+            row.get::<_, String>(7)?,
         ))
     })?;
     let mut entries = Vec::new();
     for row in rows {
-        let (id, layer, content, category, importance, created_at, src_json) = row?;
+        let (id, layer, content, category, importance, created_at, src_json, meta) = row?;
+        let meta_value: serde_json::Value = serde_json::from_str(&meta).unwrap_or_default();
+        let title = meta_value
+            .get("title")
+            .and_then(|v| v.as_str())
+            .unwrap_or_default()
+            .to_string();
+        let superseded =
+            meta_value.get("state").and_then(|v| v.as_str()) == Some("superseded");
         let src_ids: Vec<i64> = serde_json::from_str(&src_json).unwrap_or_default();
         let sources = src_ids
             .iter()
@@ -1007,6 +1020,8 @@ pub fn list_memory_entries(
             created_at,
             src_ids,
             sources,
+            title,
+            superseded,
         });
     }
     Ok(entries)
@@ -1042,10 +1057,32 @@ pub fn update_memory_entry(
             "已有相同内容的记忆".into(),
         ));
     }
+    // 1.0.31 B 融入：手动编辑 = 复活——清 meta 的 superseded/title
+    // （标题下轮懒生成），否则改完仍不注入、标题还是旧值。
+    let meta: Option<String> = conn
+        .query_row(
+            "SELECT meta FROM memories WHERE id = ?1 AND friend_id = ?2 AND deleted_at IS NULL",
+            params![id, friend_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    let Some(meta) = meta else {
+        return Ok(false);
+    };
+    let mut map: serde_json::Map<String, serde_json::Value> =
+        serde_json::from_str(&meta).unwrap_or_default();
+    map.remove("state");
+    map.remove("title");
     let n = conn.execute(
-        "UPDATE memories SET content = ?3, updated_at = ?4
+        "UPDATE memories SET content = ?3, updated_at = ?4, meta = ?5
          WHERE id = ?1 AND friend_id = ?2 AND deleted_at IS NULL",
-        params![id, friend_id, content, now_ms()],
+        params![
+            id,
+            friend_id,
+            content,
+            now_ms(),
+            serde_json::Value::Object(map).to_string()
+        ],
     )?;
     Ok(n > 0)
 }

@@ -821,6 +821,7 @@ fn memory_save_with_summaries_persists_and_wipe_respects_fk() {
         state: String::new(),
         method: "local".to_string(),
         tokens: Some(10),
+        title: String::new(),
     });
     store.save_session(&fid, &sess);
     let loaded = store.load_session(&fid);
