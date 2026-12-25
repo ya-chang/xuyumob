@@ -1,5 +1,8 @@
 // Tauri 命令封装层：前端只经这里与 Rust 通信（不直连模型 API / 数据库 / Key 明文）。
 import { invoke } from "@tauri-apps/api/core";
+import type { ExportScanReport } from "./export-scan";
+
+export type { ExportScanFinding, ExportScanReport } from "./export-scan";
 
 export interface SecretStatus {
   keyRef: string;
@@ -517,7 +520,11 @@ export const api = {
     invoke<number>("friend_set_group", { friendId, groupName }),
   dataWipeAll: () => invoke<void>("data_wipe_all"),
   charaParse: (fileBase64: string) => invoke<CharaCard>("chara_parse", { fileBase64 }),
-  charaExport: (friendId: string) => invoke<string>("chara_export", { friendId }),
+  /** 导出前扫描角色卡文本：有命中前端弹确认抽屉，无命中直出（不删改）。 */
+  charaExportScan: (friendId: string) =>
+    invoke<ExportScanReport>("chara_export_scan", { friendId }),
+  charaExport: (friendId: string, scanConfirmed = false) =>
+    invoke<string>("chara_export", { friendId, scanConfirmed }),
 };
 
 // ---------------------------------------------------------------------------
@@ -1262,8 +1269,11 @@ export const m9Api = {
   // ⑩ 单朋友 .xuyu 包：预计大小 / 导出（可密码加密）/ 预览 / 导入恢复
   friendPackEstimate: (friendId: string, sections: FriendPackSectionsInput) =>
     invoke<FriendPackEstimateView>("friend_pack_estimate", { friendId, sections }),
-  friendPackExport: (friendId: string, sections: FriendPackSectionsInput, password?: string | null, format?: "xuyu" | "json") =>
-    invoke<FriendPackExportResult>("friend_pack_export", { friendId, sections, password: password ?? null, format: format ?? null }),
+  /** 导出前扫描单朋友包文本：有命中前端弹确认抽屉，无命中直出（不删改）。 */
+  friendPackScan: (friendId: string, sections: FriendPackSectionsInput, includeFiles = true) =>
+    invoke<ExportScanReport>("friend_pack_scan", { friendId, sections, includeFiles }),
+  friendPackExport: (friendId: string, sections: FriendPackSectionsInput, password?: string | null, format?: "xuyu" | "json", scanConfirmed = false) =>
+    invoke<FriendPackExportResult>("friend_pack_export", { friendId, sections, password: password ?? null, format: format ?? null, scanConfirmed }),
   friendPackPreview: (b64: string, password?: string | null) =>
     invoke<FriendPackPreviewView>("friend_pack_preview", { b64, password: password ?? null }),
   friendPackImport: (b64: string, password: string | null, mode: "merge" | "overwrite") =>
@@ -1333,12 +1343,21 @@ export interface SnapshotItem {
 
 export const backupApi = {
   stats: () => invoke<BackupStats>("backup_stats"),
-  exportZip: (s: BackupSectionsInput, password?: string | null) =>
+  /** 导出前扫描全量备份文本：有命中前端弹确认抽屉，无命中直出（不删改）。 */
+  backupScan: (s: BackupSectionsInput) =>
+    invoke<ExportScanReport>("backup_scan", {
+      friends: s.friends,
+      messages: s.messages,
+      momentsImages: s.momentsImages,
+      plugins: s.plugins,
+    }),
+  exportZip: (s: BackupSectionsInput, password?: string | null, scanConfirmed = false) =>
     invoke<BackupExportResult>("backup_export", {
       friends: s.friends,
       messages: s.messages,
       momentsImages: s.momentsImages,
       plugins: s.plugins,
+      scanConfirmed,
       password: password ?? null,
     }),
   preview: (b64: string, password?: string | null) =>

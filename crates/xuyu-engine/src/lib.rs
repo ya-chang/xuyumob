@@ -9,6 +9,7 @@ pub mod db;
 pub mod desktop;
 pub mod engine;
 pub mod error;
+pub mod export_scan;
 pub mod keystore;
 pub mod paths;
 pub mod plugin;

@@ -1,4 +1,13 @@
 import { useSyncExternalStore } from "react";
+import {
+  PAGE_EXIT_MS,
+  isExitActive,
+  pageInstanceKey,
+  reducedMotion,
+  shouldExitPage,
+  type NavDirection,
+  type PageExit,
+} from "./page-exit";
 
 export type TabKey = "messages" | "contacts" | "moments" | "me";
 
@@ -59,6 +68,15 @@ export type Route =
 export interface NavState {
   route: Route;
   activeTab: TabKey;
+  /** 历史栈深度（与 history.state.depth 同口径），popstate 判方向用。 */
+  depth: number;
+  /** 导航序号：每次 emit +1，页面实例 key 的组成部分。 */
+  seq: number;
+  /** 本次导航方向：pop 为返回语义；入场动画只挂非 pop。 */
+  direction: NavDirection;
+  /** 进行中的退出滑出（emit 时一次判定，锁与离场宿主共用 until）；无则 null。
+   *  滑出期内前进导航时原样携带（同一对象引用），到期后下一次 emit 清掉。 */
+  exit: PageExit<Extract<Route, { kind: "secondary" }>> | null;
 }
 
 export const HOME_PATH = "/messages";
@@ -117,6 +135,10 @@ export function pathForTab(tab: TabKey): string {
 let state: NavState = {
   route: { kind: "tab", tab: "messages" },
   activeTab: "messages",
+  depth: 0,
+  seq: 0,
+  direction: "init",
+  exit: null,
 };
 const listeners = new Set<() => void>();
 let inited = false;
@@ -126,7 +148,7 @@ let popHandler: (() => void) | null = null;
 export type LeaveIntent = { kind: "back" } | { kind: "nav"; path: string };
 /** 返回 true 放行；返回 false 拦截（弹窗由页面自己渲染，选完调 forceLeave）。 */
 export type LeaveGuard = (intent: LeaveIntent) => boolean;
-let leaveGuard: LeaveGuard | null = null;
+let leaveGuard: { fn: LeaveGuard; seq: number } | null = null;
 let bypassGuardOnce = false;
 let bypassTimer: ReturnType<typeof setTimeout> | null = null;
 /** 程序化返回已获准的一次性旁路：带超时失效，history.back() 若没产生
@@ -152,7 +174,9 @@ function consumeBypassGuardOnce(): boolean {
 // Tab 层弹层自压历史条目（见 Sheet），弹出后落点与当前路由同路径、无需补条目；
 // 二级页弹层弹出落点是上一页，需把当前页条目补回，后续返回仍逐级退。----
 export type BackInterceptor = () => boolean;
-const backInterceptors: BackInterceptor[] = [];
+/** seq = 注册时的导航序号：退出滑出期据此区分拦截器属于离场页
+ *  （seq < exit.startedSeq，吞）还是落点页新开弹层（>=，放行关闭）。 */
+const backInterceptors: { fn: BackInterceptor; seq: number }[] = [];
 let suppressPopstateOnce = false;
 let suppressTimer: ReturnType<typeof setTimeout> | null = null;
 /** history.back() traversal 在途锁：页内返回连点/系统返回连滑不排队两次
@@ -166,11 +190,38 @@ function endBackTraversal(): void {
 }
 
 export function registerBackInterceptor(fn: BackInterceptor): () => void {
-  backInterceptors.push(fn);
+  const entry = { fn, seq: state.seq };
+  backInterceptors.push(entry);
   return () => {
-    const i = backInterceptors.indexOf(fn);
+    const i = backInterceptors.indexOf(entry);
     if (i >= 0) backInterceptors.splice(i, 1);
   };
+}
+
+/** 退出滑出吞没锁 = state.exit 是否未到期（与离场宿主卸载同一截止时刻，
+ *  单调时钟 performance.now，不受系统时钟调整影响）。 */
+function exitLocked(): boolean {
+  return isExitActive(state.exit);
+}
+
+/** 滑出期内顶层拦截器若是落点页新开弹层，返回它（放行关闭）；离场页的返回 null（吞）。 */
+function landingInterceptor(): BackInterceptor | null {
+  const top = backInterceptors[backInterceptors.length - 1];
+  if (!top || !state.exit) return null;
+  return top.seq >= state.exit.startedSeq ? top.fn : null;
+}
+
+/** 把当前落点条目补回历史（popstate 已退一格但本次遍历被吞/被拦截时）。 */
+function restoreCurrentEntry(): void {
+  const currentPath =
+    state.route.kind === "secondary" ? state.route.path : pathForTab(state.route.tab);
+  if (window.location.pathname !== currentPath) {
+    window.history.pushState(
+      { xuyu: true, depth: depthOf(window.history.state) + 1 },
+      "",
+      currentPath,
+    );
+  }
 }
 
 /** 弹层 UI 关闭时消费自压历史条目的 history.back()：下一次 popstate 静默吞掉，
@@ -185,18 +236,35 @@ export function suppressNextPopstate(): void {
 }
 
 export function setLeaveGuard(guard: LeaveGuard | null): void {
-  leaveGuard = guard;
+  leaveGuard = guard ? { fn: guard, seq: state.seq } : null;
 }
 
 function allowLeave(intent: LeaveIntent): boolean {
+  // 先消费一次性旁路再谈滑出期放行：原顺序会在滑出期把旁路残留下来，
+  // 误放行 1s 内的下一次真实返回（跳过未保存守卫）。
   if (consumeBypassGuardOnce()) return true;
-  return leaveGuard ? leaveGuard(intent) : true;
+  // 滑出期：离场页残留守卫不再拦前进导航（弹窗会渲染进 inert 离场页）；
+  // 落点页新设的守卫（seq >= startedSeq）照常咨询。返回意图已被吞没锁
+  // 在此之前挡下，不经这里。
+  if (
+    exitLocked() &&
+    (!leaveGuard || leaveGuard.seq < (state.exit?.startedSeq ?? 0))
+  ) {
+    return true;
+  }
+  return leaveGuard ? leaveGuard.fn(intent) : true;
 }
 
 /** 弹窗三选一后「保存并退出 / 不保存退出」的强制出口（跳过守卫执行原意图）。
  *  审计⑪：不在此预置旁路——导航路径不经过 allowLeave，预置会残留误放行下一次返回；
  *  走 History 的返回由 goBackInternal 在 popstate 前自行置一次性旁路。 */
 export function forceLeave(intent: LeaveIntent, fallbackTab?: TabKey): void {
+  // 滑出期内强制返回同口径吞掉（防定时 forceLeave 二次退栈），并清掉
+  // 可能已武装的一次性旁路，防残留误放行。
+  if (intent.kind === "back" && exitLocked()) {
+    consumeBypassGuardOnce();
+    return;
+  }
   if (intent.kind === "back") {
     goBackInternal(fallbackTab);
   } else {
@@ -204,8 +272,26 @@ export function forceLeave(intent: LeaveIntent, fallbackTab?: TabKey): void {
   }
 }
 
-function emit(next: NavState) {
-  state = next;
+function emit(
+  next: { route: Route; activeTab: TabKey; depth: number },
+  direction: NavDirection,
+) {
+  const from = state.route;
+  const seq = state.seq + 1;
+  // 退出判定全仓只做这一次（短路：非候选不查 reduced-motion）；
+  // 结果随 NavState 下发，锁与离场宿主共用同一 until，不再双算双计时。
+  const exit: NavState["exit"] =
+    shouldExitPage(from, next.route, direction) && !reducedMotion()
+      ? {
+          route: from as Extract<Route, { kind: "secondary" }>,
+          key: pageInstanceKey(from, state.seq),
+          until: performance.now() + PAGE_EXIT_MS,
+          startedSeq: seq,
+        }
+      : isExitActive(state.exit)
+        ? state.exit // 滑出未完时前进：离场页照常滑出到期卸载
+        : null;
+  state = { ...next, seq, direction, exit };
   listeners.forEach((l) => l());
 }
 
@@ -221,13 +307,16 @@ function syncFromLocation() {
   const route = matchRoute(window.location.pathname);
   if (!route) {
     window.history.replaceState({ xuyu: true, depth: 0 }, "", HOME_PATH);
-    emit({ route: { kind: "tab", tab: "messages" }, activeTab: "messages" });
+    emit({ route: { kind: "tab", tab: "messages" }, activeTab: "messages", depth: 0 }, "pop");
     return;
   }
+  const depth = depthOf(window.history.state);
+  // popstate 多为返回；浏览器前进键 depth 变大，按 push 只播入场。
+  const direction: NavDirection = depth > state.depth ? "push" : "pop";
   if (route.kind === "tab") {
-    emit({ route, activeTab: route.tab });
+    emit({ route, activeTab: route.tab, depth }, direction);
   } else {
-    emit({ route, activeTab: state.activeTab });
+    emit({ route, activeTab: state.activeTab, depth }, direction);
   }
 }
 
@@ -239,14 +328,14 @@ export function initRouter(): void {
   const route = matchRoute(raw);
   if (!route) {
     window.history.replaceState({ xuyu: true, depth: 0 }, "", HOME_PATH);
-    emit({ route: { kind: "tab", tab: "messages" }, activeTab: "messages" });
+    emit({ route: { kind: "tab", tab: "messages" }, activeTab: "messages", depth: 0 }, "init");
   } else if (route.kind === "tab") {
     window.history.replaceState({ xuyu: true, depth: 0 }, "", pathForTab(route.tab));
-    emit({ route, activeTab: route.tab });
+    emit({ route, activeTab: route.tab, depth: 0 }, "init");
   } else {
     window.history.replaceState({ xuyu: true, depth: 0, sentinel: true }, "", HOME_PATH);
     window.history.pushState({ xuyu: true, depth: 1 }, "", route.path);
-    emit({ route, activeTab: route.parentTab });
+    emit({ route, activeTab: route.parentTab, depth: 1 }, "init");
   }
   popHandler = () => {
     endBackTraversal();
@@ -256,25 +345,26 @@ export function initRouter(): void {
       suppressTimer = null;
       return;
     }
+    // 退出滑出期内的再次 popstate：历史已退一格。落点页新开弹层的拦截器
+    // 放行关闭；其余一律吞并补回落点条目，栈与路由保持滑出落点不变。
+    // suppress（弹层自压条目消费）已在上方先行，不受影响。
+    if (exitLocked()) {
+      landingInterceptor()?.();
+      restoreCurrentEntry();
+      return;
+    }
     // 弹层优先于离开守卫：顶层抽屉/预览先关（离开确认抽屉本身也在栈内，
     // 其关闭即「继续编辑」）。程序化已获准的返回（bypass）不拦截。
     if (!bypassGuardOnce && backInterceptors.length > 0) {
       const top = backInterceptors[backInterceptors.length - 1];
-      if (top()) {
-        const currentPath =
-          state.route.kind === "secondary" ? state.route.path : pathForTab(state.route.tab);
-        if (window.location.pathname !== currentPath) {
-          const depth = depthOf(window.history.state) + 1;
-          window.history.pushState({ xuyu: true, depth }, "", currentPath);
-        }
+      if (top.fn()) {
+        restoreCurrentEntry();
         return;
       }
     }
     if (!allowLeave({ kind: "back" })) {
       // 守卫拦截（弹窗由页面渲染）：把刚弹出的历史条目补回，页面原地不动
-      const depth = depthOf(window.history.state) + 1;
-      const currentPath = state.route.kind === "secondary" ? state.route.path : pathForTab(state.route.tab);
-      window.history.pushState({ xuyu: true, depth }, "", currentPath);
+      restoreCurrentEntry();
       return;
     }
     syncFromLocation();
@@ -287,13 +377,17 @@ function navigateInternal(path: string): void {
   if (!route) return;
   if (route.kind === "tab") {
     window.history.replaceState({ xuyu: true, depth: 0 }, "", pathForTab(route.tab));
-    emit({ route, activeTab: route.tab });
+    // 二级页离开到 Tab 一律返回语义（goBack 栈底回落亦经此），播退出滑出。
+    emit(
+      { route, activeTab: route.tab, depth: 0 },
+      state.route.kind === "secondary" ? "pop" : "tab",
+    );
     return;
   }
   if (state.route.kind === "secondary" && state.route.path === route.path) return;
   const depth = depthOf(window.history.state);
   window.history.pushState({ xuyu: true, depth: depth + 1 }, "", route.path);
-  emit({ route, activeTab: state.activeTab });
+  emit({ route, activeTab: state.activeTab, depth: depth + 1 }, "push");
 }
 
 /** 前往某个路由：一级 Tab 用 replaceState（不堆栈），二级页 pushState（可返回）。
@@ -311,11 +405,17 @@ export function replaceRoute(path: string): void {
   if (!route) return;
   if (route.kind === "tab") {
     window.history.replaceState({ xuyu: true, depth: 0 }, "", pathForTab(route.tab));
-    emit({ route, activeTab: route.tab });
+    emit(
+      { route, activeTab: route.tab, depth: 0 },
+      state.route.kind === "secondary" ? "pop" : "tab",
+    );
     return;
   }
   window.history.replaceState({ xuyu: true, depth: depthOf(window.history.state) }, "", route.path);
-  emit({ route, activeTab: state.activeTab });
+  emit(
+    { route, activeTab: state.activeTab, depth: depthOf(window.history.state) },
+    "replace",
+  );
 }
 
 function goBackInternal(fallbackTab?: TabKey): void {
@@ -353,9 +453,19 @@ export function handleSystemBack(deps: SystemBackDeps = {}): SystemBackOutcome {
   const now = deps.now ?? Date.now();
   // 退栈 traversal 在途时连滑直接忽略，防跳级/防误触双击退出计时
   if (backTraversalInFlight) return "back";
+  // 退出滑出期连滑吞掉（不落 Tab 语义防误触双击退出、不触发离场页残留
+  // 拦截器/守卫）；但落点页新开弹层的拦截器放行，先关弹层。
+  if (exitLocked()) {
+    const landing = landingInterceptor();
+    if (landing && landing()) {
+      lastExitHintAt = 0;
+      return "layer";
+    }
+    return "back";
+  }
   if (backInterceptors.length > 0) {
     const top = backInterceptors[backInterceptors.length - 1];
-    if (top()) {
+    if (top.fn()) {
       lastExitHintAt = 0;
       return "layer";
     }
@@ -383,6 +493,12 @@ export function handleSystemBack(deps: SystemBackDeps = {}): SystemBackOutcome {
 
 /** 返回上一级：优先走浏览器 History（Android 系统返回同路径），栈底则回落到一级 Tab。 */
 export function goBack(fallbackTab?: TabKey): void {
+  // 滑出期连点返回先吞（离场返回键已 inert，落点程序化调用同口径），
+  // 并清一次性旁路防残留。
+  if (exitLocked()) {
+    consumeBypassGuardOnce();
+    return;
+  }
   if (!allowLeave({ kind: "back" })) return;
   goBackInternal(fallbackTab);
 }
@@ -415,5 +531,12 @@ export function resetRouterForTests(): void {
   suppressTimer = null;
   endBackTraversal();
   lastExitHintAt = 0;
-  state = { route: { kind: "tab", tab: "messages" }, activeTab: "messages" };
+  state = {
+    route: { kind: "tab", tab: "messages" },
+    activeTab: "messages",
+    depth: 0,
+    seq: 0,
+    direction: "init",
+    exit: null,
+  };
 }

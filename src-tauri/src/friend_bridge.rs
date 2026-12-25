@@ -560,16 +560,16 @@ pub fn chara_parse(file_base64: String) -> Result<CharaCard, String> {
     parse_chara_bytes(&bytes).map_err(|e| e.message())
 }
 
-/// 角色卡 V2 导出（M4）：朋友 → 标准 chara_card_v2 JSON。
-/// 硬规则：默认不含 API Key、不含聊天记录；世界书/开场白/示例对话/标签全保留。
-#[tauri::command]
-pub fn chara_export(state: State<'_, AppState>, friend_id: String) -> Result<String, String> {
-    let db = crate::state::lock_recover(&state.db);
-    let conn = db.conn();
+/// 组装角色卡（导出与导出前扫描共用同一份将要写出的内容）。
+fn build_chara_card(
+    conn: &rusqlite::Connection,
+    data_dir: &std::path::Path,
+    friend_id: &str,
+) -> Result<CharaCard, String> {
     let (name, remark, tags_json, persona_json, avatar_path): (String, String, String, String, String) = conn
         .query_row(
             "SELECT name, remark, tags, persona, avatar_path FROM friends WHERE id = ?1 AND deleted_at IS NULL",
-            [&friend_id],
+            [friend_id],
             |r| {
                 Ok((
                     r.get(0)?,
@@ -601,7 +601,7 @@ pub fn chara_export(state: State<'_, AppState>, friend_id: String) -> Result<Str
         "SELECT title, keywords, content, is_constant, priority, enabled FROM lorebook_entries
          WHERE friend_id = ?1 AND deleted_at IS NULL ORDER BY order_index, priority",
     ) {
-        if let Ok(rows) = stmt.query_map([&friend_id], |r| {
+        if let Ok(rows) = stmt.query_map([friend_id], |r| {
             Ok((
                 r.get::<_, String>(0)?,
                 r.get::<_, String>(1)?,
@@ -629,7 +629,7 @@ pub fn chara_export(state: State<'_, AppState>, friend_id: String) -> Result<Str
     let avatar = if avatar_path.starts_with("data:image/") {
         Some(avatar_path)
     } else if !avatar_path.is_empty() {
-        xuyu_engine::paths::safe_join_rel(&state.data_dir, &avatar_path)
+        xuyu_engine::paths::safe_join_rel(data_dir, &avatar_path)
             .and_then(|p| std::fs::read(p).ok())
             .filter(|bytes| bytes.len() <= 3 * 1024 * 1024)
             .map(|bytes| {
@@ -755,7 +755,49 @@ pub fn chara_export(state: State<'_, AppState>, friend_id: String) -> Result<Str
             .unwrap_or("")
             .to_string(),
     };
-    Ok(xuyu_engine::chara::to_chara_v2_json(&card))
+    Ok(card)
+}
+
+/// 导出前扫描角色卡将要写出的 JSON 文本（不删改）：前端据此决定
+/// 直出还是弹确认抽屉。角色卡不含头像字节，扫最终 JSON 即全覆盖。
+#[tauri::command]
+pub fn chara_export_scan(
+    state: State<'_, AppState>,
+    friend_id: String,
+) -> Result<crate::m9_bridge::ExportScanReportView, String> {
+    let db = crate::state::lock_recover(&state.db);
+    let card = build_chara_card(db.conn(), &state.data_dir, &friend_id)?;
+    let json = xuyu_engine::chara::to_chara_v2_json(&card);
+    let mut report = xuyu_engine::export_scan::ExportScanReport::default();
+    xuyu_engine::export_scan::scan_text("角色卡（人设/开场白/世界书）", &json, &mut report);
+    report.finish();
+    Ok(report.into())
+}
+
+/// 角色卡 V2 导出（M4）：朋友 → 标准 chara_card_v2 JSON。
+/// 硬规则：默认不含 API Key、不含聊天记录；世界书/开场白/示例对话/标签全保留。
+/// 导出前扫描兜底：文本里疑似密钥/路径且未确认时拒绝，绝不静默删改。
+#[tauri::command]
+pub fn chara_export(
+    state: State<'_, AppState>,
+    friend_id: String,
+    scan_confirmed: Option<bool>,
+) -> Result<String, String> {
+    let db = crate::state::lock_recover(&state.db);
+    let card = build_chara_card(db.conn(), &state.data_dir, &friend_id)?;
+    let json = xuyu_engine::chara::to_chara_v2_json(&card);
+    if !scan_confirmed.unwrap_or(false) {
+        // 后端兜底只判有无命中：gate 报告首命中即停，不报具体处数。
+        let mut report = xuyu_engine::export_scan::ExportScanReport::gate();
+        xuyu_engine::export_scan::scan_text("角色卡（人设/开场白/世界书）", &json, &mut report);
+        if report.has_hits() {
+            return Err(
+                "导出前扫描发现疑似密钥或本机路径，已暂停导出：请在确认抽屉里核对（不会自动删改）"
+                    .to_string(),
+            );
+        }
+    }
+    Ok(json)
 }
 
 #[cfg(test)]

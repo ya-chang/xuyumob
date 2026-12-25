@@ -12,6 +12,7 @@ const mocks = vi.hoisted(() => ({
   friendSetGroup: vi.fn(),
   friendList: vi.fn(),
   charaExport: vi.fn(),
+  charaExportScan: vi.fn(),
   settingGet: vi.fn(),
   memoryEntryUpdate: vi.fn(),
   memoryEntryDelete: vi.fn(),
@@ -42,6 +43,7 @@ vi.mock("../lib/api", async (importOriginal) => {
       memoryEntryDelete: mocks.memoryEntryDelete,
       memoryAnchorClear: vi.fn().mockResolvedValue(1),
       friendPackEstimate: vi.fn().mockResolvedValue(null),
+      friendPackScan: vi.fn().mockResolvedValue({ findings: [], total: 0, truncated: false }),
     },
     socialApi: {
       ...orig.socialApi,
@@ -85,6 +87,7 @@ beforeEach(() => {
   mocks.friendGet.mockResolvedValue({ full: FULL, lorebook: [], modelBinding: null });
   mocks.providerList.mockResolvedValue([]);
   mocks.charaExport.mockResolvedValue('{"spec":"chara_card_v2"}');
+  mocks.charaExportScan.mockResolvedValue({ findings: [], total: 0, truncated: false });
   mocks.settingGet.mockResolvedValue(null); // memory.token_budget 未设置 → 默认 600
   mocks.memoryEntryUpdate.mockResolvedValue(true);
   mocks.memoryEntryDelete.mockResolvedValue(true);

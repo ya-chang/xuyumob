@@ -337,6 +337,15 @@ impl Entry {
 #[derive(Debug, Clone, Default)]
 pub struct SessionMemory {
     pub persona: String,
+    /// 摘要方式（local/llm，空=local）。不落库：壳层每轮发送前由
+    /// chat_engine 写入（同 persona 路径）。llm 档时 add_text 不跑本地
+    /// 摘要、不推进摘要水位，否则本地摘要先把水位推到 cur，
+    /// maybe_llm_summary 的水位差恒为 0、LLM 摘要永不触发。
+    pub summary_mode: String,
+    /// llm 摘要连续失败次数 / 下次允许重试的轮次水位（不落库，重启重置可接受）。
+    /// 退避 10/30/90 条消息，3 次后本地摘要兜底推进水位（见 chat_engine）。
+    pub llm_summary_attempts: u32,
+    pub llm_summary_retry_at: i64,
     pub raw: Vec<RawMessage>,
     pub sum: Vec<Entry>,
     pub mem: Vec<Entry>,
@@ -572,6 +581,355 @@ pub fn compress_anchor_text(text: &str, cap: usize) -> String {
 /// 「AI·生日：3月7日」语义余弦极高，混池去重会把一方事实吞掉。
 pub fn fact_is_ai_subject(category: &str, content: &str) -> bool {
     category == "AI自述" || content.trim_start().starts_with("AI·")
+}
+
+/// 冲突替换槽位键（记忆验收 + 再优化 P0/P1 槽位修正）：同主体（用户/AI
+/// 分开）+ 同槽位的单值事实，新值替换旧值。旧实现只有语义去重
+/// （cos≥0.80）：「生日：3月7日」与「生日：4月1日」cos≈0.33 双双进锚点
+/// 每轮同注；「AI·现状：住在杭州」与「住在成都」cos≈0.80 反被去重吞掉
+/// 新值。两头都错，故冲突判定必须先于语义去重、按槽位裁决。
+///
+/// 槽位表按 v2 收窄误杀、补漏替换：
+/// - 关系：已怀孕/怀孕中独立妊娠槽（不顶已结婚）；关系状态补已订婚/未婚/
+///   离异/同居中/暧昧中；只有唯一称谓（妈妈/爸爸/伴侣类，母亲→妈妈、
+///   对象/女朋友→伴侣同义归一）占关系人槽，朋友/同事/同学多值不占槽。
+/// - 现状：泛现状不占槽（备考/入职等多维共存），只分就业/学习小闭集；
+///   住酒店/医院/朋友家等临时住宿进现住临时槽（强制临时层，不顶常住地）。
+/// - 工作：兼职/副业、实习分槽，辞职只替主业。
+/// - 设定：去 imp 门槛改形态判定——只有名字形态/「名字是·叫我」占身份
+///   名字槽，特质词（素食主义者/学生等）不占槽；中国人/外国人独立国籍槽
+///   与北京人等籍贯（≥3 字「X人」）共存；老家/年龄/属相各自成槽。
+/// - 偏好极性：同对象喜好·不喜欢·不再喜欢·不太喜欢·曾经喜欢·讨厌·爱
+///   互斥，对象循环剥「颜色是/吃/喝/是」+ 剥尾标点语气 + 同义（芫荽→香菜）。
+/// - 过敏：健康：对X过敏 进过敏槽，与同对象偏好单向压制（见 store）。
+/// 多值事实不入槽：不同对象喜好、忌口、习惯、约定、宠物、事件仍共存。
+/// 手动锚点自由文本（无「标签：值」骨架）不入槽；恰写成标签格式的
+/// 手动锚点（cat=anchor）由 store 层保护，抽取事实不得顶掉。
+pub fn fact_conflict_key(category: &str, content: &str, _importance: i32) -> Option<String> {
+    let text = content.trim();
+    let subject = if fact_is_ai_subject(category, text) {
+        "ai"
+    } else {
+        "user"
+    };
+    let body = text.strip_prefix("AI·").unwrap_or(text);
+    let (label, value) = body.split_once('：')?;
+    let (label, value) = (label.trim(), strip_fact_tail(value.trim()));
+    if value.is_empty() {
+        return None;
+    }
+    const TRAIT_WORDS: &[&str] = &[
+        "学生", "老师", "医生", "素食主义者", "左撇子", "独生子女", "夜猫子",
+        "好人", "坏人", "新人", "老人", "年轻人", "成年人", "军人", "工人",
+        "商人", "诗人", "艺人", "匠人", "猎人",
+    ];
+    let slot: String = match label {
+        "生日" => "生日".to_string(),
+        "现状" => {
+            const TEMP_RES: &[&str] = &[
+                "酒店", "宾馆", "医院", "朋友家", "亲戚家", "民宿", "宿舍临时",
+            ];
+            if value.starts_with("暂住")
+                || value.starts_with("临时住")
+                || value.starts_with("出差住")
+                || (value.starts_with("住在") && TEMP_RES.iter().any(|w| value.contains(w)))
+            {
+                "现住临时".to_string()
+            } else if value.starts_with("住在") {
+                "现住".to_string()
+            } else if matches!(value, "待业" | "刚入职" | "已入职" | "在职" | "退休")
+                || value.starts_with("入职")
+            {
+                "就业状态".to_string()
+            } else if matches!(value, "备考中" | "在读研" | "在读本科" | "休学" | "已毕业") {
+                "学习状态".to_string()
+            } else {
+                return None;
+            }
+        }
+        "工作" => {
+            if value.starts_with("兼职") || value.starts_with("副业") {
+                "工作副业".to_string()
+            } else if value.starts_with("实习") {
+                "工作实习".to_string()
+            } else {
+                "工作".to_string()
+            }
+        }
+        "设定" => {
+            if value.starts_with("老家") {
+                "老家".to_string()
+            } else if value.starts_with("今年") && value.ends_with('岁') {
+                "年龄".to_string()
+            } else if value.starts_with('属') {
+                "属相".to_string()
+            } else if matches!(value, "中国人" | "外国人") {
+                "国籍".to_string()
+            } else if value.ends_with('人')
+                && value.chars().count() >= 3
+                && !TRAIT_WORDS.contains(&value)
+            {
+                "籍贯".to_string()
+            } else if value.starts_with("名字是") || value.starts_with("叫我") {
+                "身份名字".to_string()
+            } else if (2..=4).contains(&value.chars().count())
+                && !TRAIT_WORDS.contains(&value)
+                && !value.ends_with(['者', '员', '师', '生', '子'])
+                && value.chars().all(is_cjk)
+            {
+                "身份名字".to_string()
+            } else {
+                return None;
+            }
+        }
+        "关系" => {
+            if matches!(value, "已怀孕" | "怀孕中") {
+                "妊娠状态".to_string()
+            } else if matches!(
+                value,
+                "单身" | "有对象" | "有女朋友" | "有男朋友" | "恋爱中" | "已结婚"
+                    | "已离婚" | "已分手" | "已订婚" | "未婚" | "离异" | "同居中" | "暧昧中"
+            ) {
+                "关系状态".to_string()
+            } else if value.starts_with("在一起") {
+                "在一起时长".to_string()
+            } else if let Some((noun, _name)) = value.split_once('叫') {
+                let canon = match noun {
+                    "母亲" | "妈妈" | "妈" => "妈妈",
+                    "父亲" | "爸爸" | "爸" => "爸爸",
+                    "女友" | "女朋友" | "男友" | "男朋友" | "对象" | "老婆" | "老公"
+                    | "妻子" | "丈夫" | "媳妇" | "未婚妻" | "未婚夫" => "伴侣",
+                    "哥哥" | "哥" => "哥哥",
+                    "姐姐" | "姐" => "姐姐",
+                    "弟弟" | "弟" => "弟弟",
+                    "妹妹" | "妹" => "妹妹",
+                    "爷爷" => "爷爷",
+                    "奶奶" => "奶奶",
+                    "外公" | "姥爷" => "外公",
+                    "外婆" | "姥姥" => "外婆",
+                    "儿子" => "儿子",
+                    "女儿" => "女儿",
+                    _ => return None,
+                };
+                format!("关系人:{canon}")
+            } else {
+                return None;
+            }
+        }
+        "喜好" | "不喜欢" | "不再喜欢" | "不太喜欢" | "曾经喜欢" | "讨厌" | "爱" => {
+            format!("偏好:{}", pref_object(value))
+        }
+        "健康" => match allergy_object(value) {
+            Some(object) => format!("过敏:{object}"),
+            None => return None,
+        },
+        _ => return None,
+    };
+    Some(format!("{subject}:{slot}"))
+}
+
+/// 剥值尾标点/语气词（「蓝色。」与「蓝色」同槽位对象）。
+fn strip_fact_tail(value: &str) -> &str {
+    value.trim_end_matches(['。', '！', '？', '；', '，', '、', '了', '啊', '呢', '吧', '的'])
+}
+
+/// 偏好对象归一：循环剥前缀 + 同义小表。
+fn pref_object(value: &str) -> String {
+    let mut object = strip_fact_tail(value);
+    loop {
+        let mut stripped = None;
+        for prefix in ["颜色是", "吃", "喝", "是"] {
+            if let Some(rest) = object.strip_prefix(prefix) {
+                if !rest.is_empty() {
+                    stripped = Some(rest);
+                }
+                break;
+            }
+        }
+        match stripped {
+            Some(rest) => object = rest,
+            None => break,
+        }
+    }
+    match object {
+        "芫荽" | "香菜叶" => "香菜".to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// 「对X过敏」→ 过敏对象 X（同偏好归一口径）。
+fn allergy_object(value: &str) -> Option<String> {
+    let inner = value.strip_prefix('对')?.strip_suffix("过敏")?;
+    if inner.is_empty() {
+        None
+    } else {
+        Some(pref_object(inner))
+    }
+}
+
+/// 去重判别词：仅差名字（叫X）/数字/星期/极性的近似句 cos 常 ≥0.80
+/// （朋友叫阿强/阿珍、约定周六/周日、猫叫团团/圆圆），语义去重不得
+/// 把它们合并吞掉一条。判别词集不同即跳过合并。
+fn discriminators(text: &str) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    let mut digits = String::new();
+    for ch in text.chars() {
+        if ch.is_ascii_digit() {
+            digits.push(ch);
+        } else if !digits.is_empty() {
+            out.insert(std::mem::take(&mut digits));
+        }
+    }
+    if !digits.is_empty() {
+        out.insert(digits);
+    }
+    if let Some(pos) = text.find('叫') {
+        out.insert(format!("叫{}", strip_fact_tail(&text[pos + '叫'.len_utf8()..])));
+    }
+    let chars: Vec<char> = text.chars().collect();
+    for pair in chars.windows(2) {
+        if pair[0] == '周' && "一二三四五六日天".contains(pair[1]) {
+            out.insert(format!("周{}", pair[1]));
+        }
+    }
+    if ["不喜欢", "不再", "讨厌", "没", "未"]
+        .iter()
+        .any(|w| text.contains(w))
+    {
+        out.insert("NEG".to_string());
+    }
+    out
+}
+
+/// 冲突替换后摘要旧值清理（零 API）：已生成摘要仍写旧生日会继续注入。
+/// 段内把旧值核心替换为新值核心（不整段删，免连带丢同段其他事实）；
+/// 含历史标记（去年/曾经/以前/当时）的叙述段保留原样。
+fn scrub_stale_summaries(sess: &mut SessionMemory, old_contents: &[String], new_content: &str) {
+    let core = |c: &str| -> String {
+        let body = c.trim().strip_prefix("AI·").unwrap_or(c.trim());
+        match body.split_once('：') {
+            Some((_, v)) => strip_fact_tail(v.trim()).to_string(),
+            None => body.to_string(),
+        }
+    };
+    let new_core = core(new_content);
+    if new_core.chars().count() < 2 {
+        return;
+    }
+    for old in old_contents {
+        let old_core = core(old);
+        if old_core.chars().count() < 2
+            || old_core == new_core
+            || new_core.contains(&old_core)
+            || old_core.contains(&new_core)
+        {
+            continue;
+        }
+        for sum in sess.sum.iter_mut() {
+            if !sum.c.contains(&old_core) {
+                continue;
+            }
+            sum.c = sum
+                .c
+                .split('；')
+                .map(|seg| {
+                    if seg.contains(&old_core)
+                        && !["去年", "曾经", "以前", "当时"]
+                            .iter()
+                            .any(|w| seg.contains(w))
+                    {
+                        seg.replace(&old_core, &new_core)
+                    } else {
+                        seg.to_string()
+                    }
+                })
+                .collect::<Vec<_>>()
+                .join("；");
+        }
+    }
+}
+
+/// llm 摘要失败退避：第 1/2 次失败后隔 10/30 条消息再试，第 3 次失败
+/// 返回 None——调用方改走本地摘要兜底推进水位，不再每条消息重试烧 API。
+pub fn llm_summary_retry_delay(attempts_after_failure: u32) -> Option<i64> {
+    match attempts_after_failure {
+        1 => Some(10),
+        2 => Some(30),
+        _ => None,
+    }
+}
+
+/// 摘要落库前密钥形态扫描：含密钥形态的摘要拒入（防对话里的 Key 被
+/// 摘要长期保存并反复注入）。
+pub fn summary_has_secret_shape(text: &str) -> bool {
+    let lower = text.to_lowercase();
+    if lower.contains("bearer ") || lower.contains("api_key") || lower.contains("api-key") {
+        return true;
+    }
+    // sk- 后跟 ≥8 位字母数字
+    let bytes = text.as_bytes();
+    let mut i = 0;
+    while i + 3 < bytes.len() {
+        if &bytes[i..i + 3] == b"sk-" {
+            let run = bytes[i + 3..]
+                .iter()
+                .take_while(|b| b.is_ascii_alphanumeric())
+                .count();
+            if run >= 8 {
+                return true;
+            }
+        }
+        i += 1;
+    }
+    false
+}
+
+/// llm 摘要输入：全窗口（水位后全部消息）本地抽取 ≤120 字 + 最近 20 条
+/// 原文。旧实现只喂最近 50 条、触发间隔 100 条，前半窗口永远进不了
+/// 摘要水位却推进标记全覆盖。本地抽取质量决定上限，真实增益未验。
+pub fn llm_summary_input(sess: &SessionMemory, last_summary_to: i64) -> String {
+    let window: Vec<String> = sess
+        .raw
+        .iter()
+        .filter(|m| m.id > last_summary_to)
+        .map(|m| format!("{}: {}", m.r, truncate_chars(&m.c, 120)))
+        .collect();
+    if window.is_empty() {
+        return String::new();
+    }
+    let extract = truncate_chars(&local_summary(&window), LOCAL_SUMMARY_MAX_CHARS);
+    let recent: Vec<&String> = window.iter().rev().take(20).collect();
+    let mut input = String::new();
+    if !extract.trim().is_empty() {
+        input.push_str("窗口要点：");
+        input.push_str(extract.trim());
+        input.push('\n');
+    }
+    for line in recent.into_iter().rev() {
+        input.push_str(&truncate_chars(line, 160));
+        input.push('\n');
+    }
+    truncate_chars(&input, 2400)
+}
+
+/// 追加一条摘要条目（llm 成功 / 失败兜底 local 共用）：窗口 = 水位后
+/// 全部 raw，from/to/src_ids 按窗口实算，method/tokens 如实标注。
+pub fn append_summary(sess: &mut SessionMemory, text: &str, method: &str, tokens: Option<i64>) {
+    let cur = current_turn(sess);
+    let last_to = sess.sum.iter().map(|e| e.to).max().unwrap_or(0);
+    let window: Vec<i64> = sess
+        .raw
+        .iter()
+        .filter(|m| m.id > last_to)
+        .map(|m| m.id)
+        .collect();
+    let from = window.first().copied().unwrap_or(0);
+    let to = window.last().copied().unwrap_or(0);
+    let seq = sess.sum.len() + 1;
+    let mut entry = Entry::new_summary(text, from, to, window, seq, cur);
+    entry.method = method.to_string();
+    entry.tokens = tokens;
+    sess.sum.push(entry);
 }
 
 fn is_cjk(ch: char) -> bool {
@@ -2608,7 +2966,10 @@ pub fn store_memory(
             rebuild_mem_index(sess, sid);
         }
     }
-    store_memory_layered(
+    // 显式写入（工具/手动路径）：manual 来源可更正抽取事实，不受
+    // 时间序守卫与过敏偏好守卫限制（手动锚点 cat=anchor 仍不可顶，
+    // 其编辑走 m9 锚点路径，落库侧对 anchor 行有删除保护）。
+    store_memory_layered_origin(
         sess,
         sid,
         category,
@@ -2617,12 +2978,14 @@ pub fn store_memory(
         TAU_ACTIVE,
         cur,
         Some(cur),
+        true,
     );
 }
 
-/// 分层写入：语义去重（cos ≥ 阈值）命中已有条目时不重复存，只 LTP 强化；
-/// 目标层为核心锚点时把已有条目晋升 tau 0（先以活跃层存入、后被高重要度
-/// 事实重复确认的条目不留在活跃层），反之永不降级已有锚点。
+/// 分层写入：冲突替换（同主体同槽位新值替旧值）先于语义去重裁决；
+/// 语义去重（cos ≥ 阈值）命中已有条目时不重复存，只 LTP 强化；
+/// 目标层为核心锚点时把已有条目晋升 tau 0，反之永不降级已有锚点
+/// （临时住宿槽例外：强制临时层）。
 pub fn store_memory_layered(
     sess: &mut SessionMemory,
     sid: &str,
@@ -2632,6 +2995,23 @@ pub fn store_memory_layered(
     tau: u8,
     cur: i64,
     src_id: Option<i64>,
+) {
+    store_memory_layered_origin(
+        sess, sid, category, content, importance, tau, cur, src_id, false,
+    );
+}
+
+#[allow(clippy::too_many_arguments)]
+fn store_memory_layered_origin(
+    sess: &mut SessionMemory,
+    sid: &str,
+    category: &str,
+    content: &str,
+    importance: i32,
+    tau: u8,
+    cur: i64,
+    src_id: Option<i64>,
+    manual: bool,
 ) {
     let content = content.trim();
     if content.is_empty() {
@@ -2647,14 +3027,197 @@ pub fn store_memory_layered(
     } else {
         content
     };
+    let key = fact_conflict_key(category, content, importance);
+    // 临时住宿永不进锚点、不顶常住地。
+    let tau = if key.as_deref().is_some_and(|k| k.ends_with(":现住临时")) {
+        TAU_EPHEMERAL
+    } else {
+        tau
+    };
+    // 过敏 ↔ 偏好同对象单向压制（安全事实优先）：过敏入库删同对象
+    // 偏好（手动锚点行落库侧受保护、删不掉，不在此删以免重载双存）；
+    // 已有过敏时抽取的同对象喜好拒入，喜好永不顶掉过敏。
+    if let Some(k) = key.as_deref() {
+        if k.contains(":过敏:") {
+            let pref_key = k.replace(":过敏:", ":偏好:");
+            let before = sess.mem.len();
+            sess.mem.retain(|e| {
+                e.cat == "anchor"
+                    || fact_conflict_key(&e.cat, &e.c, e.imp).as_deref() != Some(pref_key.as_str())
+            });
+            if sess.mem.len() != before {
+                rebuild_mem_index(sess, sid);
+            }
+        } else if k.contains(":偏好:") && !manual {
+            let allergy_key = k.replace(":偏好:", ":过敏:");
+            if sess
+                .mem
+                .iter()
+                .any(|e| fact_conflict_key(&e.cat, &e.c, e.imp).as_deref() == Some(allergy_key.as_str()))
+            {
+                return;
+            }
+        }
+    }
+    // 冲突替换（先于语义去重）：同主体同槽位新值就地替换旧条目
+    // （保位置/层级/k，imp 取高），合并全部溯源 src_ids——旧值不再
+    // 注入，但来源 raw 仍可回溯「何时改的」。落库侧按 content 增量
+    // 同步：旧 content 行被删、新行插入并带合并后的 source_message_ids。
+    if let Some(key) = key.as_deref() {
+        let hits: Vec<usize> = sess
+            .mem
+            .iter()
+            .enumerate()
+            .filter(|(_, e)| fact_conflict_key(&e.cat, &e.c, e.imp).as_deref() == Some(key))
+            .map(|(i, _)| i)
+            .collect();
+        if !hits.is_empty() {
+            // 手动锚点保护：恰写成「生日：X」格式的手动锚点不被任何
+            // store 路径顶掉（落库侧 anchor 行删除保护会让旧值重载
+            // 复活双存）；更正手动锚点走 m9 编辑。抽取事实直接丢弃，
+            // 不另存一条与手动锚点矛盾的条目。
+            if hits
+                .iter()
+                .any(|&i| sess.mem[i].cat == "anchor" && sess.mem[i].c != content)
+            {
+                return;
+            }
+            let mut merged_src: Vec<i64> = hits
+                .iter()
+                .flat_map(|&i| sess.mem[i].src_ids.iter().copied())
+                .collect();
+            if let Some(id) = src_id.filter(|id| *id > 0) {
+                merged_src.push(id);
+            }
+            merged_src.sort_unstable();
+            merged_src.dedup();
+            if merged_src.len() > 20 {
+                merged_src.drain(..merged_src.len() - 20);
+            }
+            let exact: Vec<usize> = hits
+                .iter()
+                .copied()
+                .filter(|&i| sess.mem[i].c == content)
+                .collect();
+            if !exact.is_empty() {
+                // 存量双条收敛：保留与新值相同条（手动锚点优先），
+                // 合并溯源、删其余同槽位条目。旧实现 hits 中有相同值
+                // 就整步跳过，存量双生日永存。
+                let keep = exact
+                    .iter()
+                    .copied()
+                    .find(|&i| sess.mem[i].cat == "anchor")
+                    .unwrap_or(exact[0]);
+                let removed = hits.len() > 1;
+                let removed_contents: Vec<String> = hits
+                    .iter()
+                    .filter(|&&i| sess.mem[i].c != content)
+                    .map(|&i| sess.mem[i].c.clone())
+                    .collect();
+                let keep_imp = hits
+                    .iter()
+                    .map(|&i| sess.mem[i].imp)
+                    .max()
+                    .unwrap_or(importance)
+                    .max(importance);
+                let mut idx = 0usize;
+                sess.mem.retain(|_| {
+                    let drop = hits.contains(&idx) && idx != keep;
+                    idx += 1;
+                    !drop
+                });
+                let item = sess
+                    .mem
+                    .iter_mut()
+                    .find(|e| e.c == content)
+                    .expect("exact hit kept");
+                item.imp = keep_imp;
+                item.src_ids = merged_src;
+                if tau == TAU_EPHEMERAL && key.ends_with(":现住临时") {
+                    item.tau = TAU_EPHEMERAL;
+                    item.layer = layer_name(TAU_EPHEMERAL).to_string();
+                }
+                item.lu = now();
+                ltp(item, cur);
+                if removed {
+                    rebuild_mem_index(sess, sid);
+                    scrub_stale_summaries(sess, &removed_contents, content);
+                }
+                return;
+            }
+            // 时间序守卫：旧 raw 压缩重抽到的旧值不得翻回已更正的新值；
+            // 无 src 的抽取来源同样不得替换（旧实现只在 src 有值时守，
+            // 无 src 重抽取可翻回）。手动来源可更正。
+            let latest_src = hits
+                .iter()
+                .flat_map(|&i| sess.mem[i].src_ids.iter().copied())
+                .max();
+            if !manual {
+                if let Some(latest) = latest_src {
+                    if src_id.is_none_or(|src| src < latest) {
+                        return;
+                    }
+                }
+            }
+            let first = hits[0];
+            let old_contents: Vec<String> =
+                hits.iter().map(|&i| sess.mem[i].c.clone()).collect();
+            let old_tau = hits.iter().map(|&i| sess.mem[i].tau).min().unwrap_or(tau);
+            let new_imp = hits
+                .iter()
+                .map(|&i| sess.mem[i].imp)
+                .max()
+                .unwrap_or(importance)
+                .max(importance);
+            for &i in hits.iter().skip(1).rev() {
+                sess.mem.remove(i);
+            }
+            // 层级只升不降；新进核心仍受锚点上限（旧条目已占核心位时
+            // 替换不新增占位，不受上限影响）。临时住宿强制临时层。
+            let can_core =
+                effective_tau(sess, TAU_CORE, importance.max(0)) == TAU_CORE || importance >= 9;
+            let desired_tau = old_tau.min(tau);
+            let new_tau = if key.ends_with(":现住临时") {
+                TAU_EPHEMERAL
+            } else if desired_tau == TAU_CORE && old_tau != TAU_CORE && !can_core && new_imp < 9 {
+                TAU_ACTIVE
+            } else {
+                desired_tau
+            };
+            let item = &mut sess.mem[first];
+            item.c = content.to_string();
+            item.cat = category.to_string();
+            item.imp = new_imp;
+            item.tau = new_tau;
+            item.layer = layer_name(new_tau).to_string();
+            item.src_ids = merged_src;
+            item.ts = now();
+            item.lu = now();
+            ltp(item, cur);
+            // content 已变：旧词索引残留会让旧值仍可被检索命中，重建；
+            // 已生成摘要里的旧值段内替换为新值（历史叙述段保留）。
+            rebuild_mem_index(sess, sid);
+            scrub_stale_summaries(sess, &old_contents, content);
+            return;
+        }
+    }
     let vec_c = embed(content);
     // 锚点上限裁决须在借用 sess.mem 前算好（压测 B9）。
     let can_core = effective_tau(sess, TAU_CORE, importance.max(0)) == TAU_CORE || importance >= 9;
     let ai_subject = fact_is_ai_subject(category, content);
+    let new_disc = discriminators(content);
     for item in sess.mem.iter_mut() {
         // 1.0.22 主体隔离去重：用户事实与 AI 自述永不互吞（同生日不同主体
         // 是两条事实）；同主体内仍走语义去重 + LTP + 溯源合并。
         if fact_is_ai_subject(&item.cat, &item.c) != ai_subject {
+            continue;
+        }
+        // 去重判别词守卫：仅差名字/数字/星期/极性的近似句不得合并。
+        if item.c != content
+            && !new_disc.is_empty()
+            && !discriminators(&item.c).is_empty()
+            && discriminators(&item.c) != new_disc
+        {
             continue;
         }
         if item.c == content || cos(&vec_c, &embed(&item.c)) >= MEM_DEDUP_THRESHOLD {
@@ -3015,7 +3578,12 @@ fn add_text(sess: &mut SessionMemory, sid: &str, role: &str, content: &str) {
     // 旧实现按消息条数取模（实际每半数轮次就触发一次，频率翻倍），且精确取模在失败后过号永不补触发。
     // 改为「距上次摘要水位的新增消息数 ≥ INTERVAL×2」：失败不推进水位，下次自动重试。
     let last_summary_to = sess.sum.iter().map(|s| s.to).max().unwrap_or(0);
-    if cur > 0 && cur - last_summary_to >= SUMMARY_UPDATE_INTERVAL * 2 {
+    // 摘要双档互斥：llm 档不在此跑本地摘要（见 SessionMemory.summary_mode），
+    // 水位留给 maybe_llm_summary；local 档行为不变。
+    if sess.summary_mode != "llm"
+        && cur > 0
+        && cur - last_summary_to >= SUMMARY_UPDATE_INTERVAL * 2
+    {
         update_summaries(sess, sid, cur);
     }
     let count = sess.raw.len();
@@ -3076,7 +3644,7 @@ fn local_recall_heuristic(message: &str) -> bool {
 /// 分层预算分配：groups 按保留优先级从高到低排列，依次占用 budget。
 /// 即裁剪顺序与优先级相反——排在后面的组先被裁。
 /// 每组参数：(条目, 单条字符上限 0=不截断, 超预算时是否允许把首个放不下的
-/// 条目截短到剩余预算)。组内顺序即保留顺序，首个放不下（且不可截短）即停。
+/// 条目截短到剩余预算)。组内顺序即保留顺序，放不下且不可截短的条目跳过续装。
 fn fit_groups(groups: Vec<(Vec<String>, usize, bool)>, budget: usize) -> Vec<Vec<String>> {
     let mut used: usize = 0;
     let mut out: Vec<Vec<String>> = Vec::with_capacity(groups.len());
@@ -3101,8 +3669,10 @@ fn fit_groups(groups: Vec<(Vec<String>, usize, bool)>, budget: usize) -> Vec<Vec
                 let shortened: String = truncated.chars().take(remain).collect();
                 used = budget;
                 kept.push(shortened);
+                break;
             }
-            break;
+            // 跳过续装：一条超长行不得堵死后面能装下的短行（旧实现 break）。
+            continue;
         }
         out.push(kept);
     }
@@ -3384,6 +3954,42 @@ impl Memory {
 
     pub fn set_persona(&self, id: &str, content: &str) {
         self.with_session_write(id, |session, _| session.persona = content.to_string());
+    }
+
+    /// 写入本轮摘要方式（local/llm），供 add_text 决定是否跑本地摘要。
+    pub fn set_summary_mode(&self, id: &str, mode: &str) {
+        self.with_session_write(id, |session, _| {
+            session.summary_mode = mode.to_string()
+        });
+    }
+
+    /// 每轮上下文（人设 + 摘要方式）合并写入：仅变更时才 save。
+    /// 旧路径 set_persona + set_summary_mode 每轮各整会话 save 一次；
+    /// 人设为空不覆盖既有（同旧 set_persona 调用方口径）。
+    pub fn set_turn_context(&self, id: &str, persona: Option<&str>, mode: &str) {
+        let mut map = self
+            .sessions
+            .write()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        if !map.contains_key(id) {
+            let (sess, loaded_ok) = self.store.load_session_checked(id);
+            if !loaded_ok {
+                return;
+            }
+            map.insert(id.to_string(), sess);
+        }
+        let session = map.entry(id.to_string()).or_default();
+        let persona = persona.filter(|p| !p.trim().is_empty());
+        let persona_changed = persona.is_some_and(|p| p != session.persona);
+        if !persona_changed && session.summary_mode == mode {
+            return;
+        }
+        if let Some(p) = persona {
+            session.persona = p.to_string();
+        }
+        session.summary_mode = mode.to_string();
+        sync_layers(session);
+        self.store.save_session(id, session);
     }
 
     pub fn record(&self, role: &str, content: &str) {
@@ -4799,6 +5405,254 @@ mod tests {
         );
         let facts = extract_facts("你喜欢蓝色吗");
         assert!(facts.is_empty(), "疑问句不得抽成事实: {facts:?}");
+    }
+
+    /// 记忆验收：冲突替换——同主体单值槽新值替换旧值（用户/AI 分开）、
+    /// 偏好极性翻转、多值共存、旧 src 重抽取不翻回、溯源合并。
+    #[test]
+    fn conflict_replacement_same_subject_new_value_wins() {
+        let memory = mem();
+        memory.set_character("conflict-friend");
+        memory.record("user", "我生日是3月7日");
+        memory.record("user", "我生日是4月1日");
+        memory.record("user", "我现在住在上海");
+        memory.record("user", "我搬到北京了");
+        memory.record("user", "我喜欢蓝色");
+        memory.record("user", "我喜欢红色");
+        memory.record("user", "我现在不喜欢蓝色了");
+        memory.record("user", "我对花生过敏");
+        memory.record("user", "我对牛奶过敏");
+        // AI 自述同槽位独立替换，不动用户事实。
+        memory.record("assistant", "我生日是1月1日");
+        memory.record("assistant", "我生日是2月2日");
+        let mems = memory.memories("conflict-friend");
+        let texts: Vec<&str> = mems.iter().map(|e| e.c.as_str()).collect();
+        assert_eq!(
+            texts.iter().filter(|c| c.starts_with("生日：")).count(),
+            1,
+            "用户生日只留新值: {texts:?}"
+        );
+        assert!(texts.contains(&"生日：4月1日"), "{texts:?}");
+        assert!(texts.contains(&"AI·生日：2月2日"), "{texts:?}");
+        assert!(!texts.iter().any(|c| c.contains("3月7日") || c.contains("1月1日")));
+        assert!(texts.contains(&"现状：住在北京"), "{texts:?}");
+        assert!(!texts.iter().any(|c| c.contains("住在上海")), "{texts:?}");
+        assert!(texts.contains(&"不再喜欢：蓝色"), "{texts:?}");
+        assert!(!texts.contains(&"喜好：蓝色"), "极性翻转旧值应被替换: {texts:?}");
+        // 多值共存：红色喜好、两种过敏都不被冲突替换误杀。
+        assert!(texts.contains(&"喜好：红色"), "{texts:?}");
+        assert!(texts.contains(&"健康：对花生过敏"), "{texts:?}");
+        assert!(texts.contains(&"健康：对牛奶过敏"), "{texts:?}");
+        // 溯源：生日条目含更正前后两次来源。
+        let bday = mems.iter().find(|e| e.c == "生日：4月1日").unwrap();
+        assert_eq!(bday.src_ids, vec![1, 2], "替换须合并溯源: {:?}", bday.src_ids);
+        assert_eq!(bday.tau, TAU_CORE);
+        // 注入面：锚点只含新值。
+        let anchors = memory.context("我生日是什么时候").core_anchors.join("；");
+        assert!(anchors.contains("4月1日") && !anchors.contains("3月7日"), "{anchors}");
+
+        // 时间序守卫：旧 src 重抽取不得翻回旧值。
+        let mut sess = SessionMemory::default();
+        store_memory_layered(&mut sess, "s-stale", "生日", "生日：3月7日", 10, TAU_CORE, 1, Some(1));
+        store_memory_layered(&mut sess, "s-stale", "生日", "生日：5月5日", 10, TAU_CORE, 9, Some(9));
+        store_memory_layered(&mut sess, "s-stale", "生日", "生日：3月7日", 10, TAU_CORE, 10, Some(1));
+        assert_eq!(sess.mem.len(), 1, "同槽位只留一条: {:?}", sess.mem.iter().map(|e| &e.c).collect::<Vec<_>>());
+        assert_eq!(sess.mem[0].c, "生日：5月5日");
+        assert_eq!(sess.mem[0].src_ids, vec![1, 9]);
+    }
+
+    /// 记忆验收：摘要双档互斥——llm 档本地摘要不推进水位（旧实现
+    /// maybe_llm_summary 水位差恒 0、永不触发）；切回 local 恢复。
+    #[test]
+    fn llm_summary_mode_does_not_advance_local_watermark() {
+        let memory = mem();
+        memory.set_character("sum-llm");
+        memory.set_summary_mode("sum-llm", "llm");
+        for _ in 0..105 {
+            memory.record("user", "今天天气不错");
+        }
+        assert!(
+            memory.summaries("sum-llm").is_empty(),
+            "llm 档不得产生本地摘要/推进水位"
+        );
+        memory.set_summary_mode("sum-llm", "local");
+        memory.record("user", "今天天气不错");
+        assert!(
+            !memory.summaries("sum-llm").is_empty(),
+            "切回 local 后本地摘要应恢复触发"
+        );
+    }
+
+    /// 再优化 P0/P1 槽位修正：怀孕不顶结婚、朋友多值、称谓同义、订婚、
+    /// 泛现状共存、临时住宿降层、设定特质词不顶名/imp 不对称、国籍籍贯
+    /// 共存、过敏压偏好、副业分槽、存量双条收敛、无 src 不翻回、
+    /// 手动锚点保护、摘要旧值清理。
+    #[test]
+    fn p0_slot_corrections_no_false_kill_no_missed_replace() {
+        fn store(sess: &mut SessionMemory, cat: &str, text: &str, imp: i32, src: i64) {
+            store_memory_layered(sess, "s-p0", cat, text, imp, TAU_CORE, src, Some(src));
+        }
+        fn texts(sess: &SessionMemory) -> Vec<&str> {
+            sess.mem.iter().map(|e| e.c.as_str()).collect()
+        }
+        fn anchors(sess: &SessionMemory) -> Vec<&str> {
+            sess.mem
+                .iter()
+                .filter(|e| e.tau == TAU_CORE)
+                .map(|e| e.c.as_str())
+                .collect()
+        }
+
+        // S1 现状多维 + 临时住宿
+        let mut sess = SessionMemory::default();
+        store(&mut sess, "现状", "现状：备考中", 7, 1);
+        store(&mut sess, "现状", "现状：住在北京", 9, 3);
+        store(&mut sess, "现状", "现状：住在酒店出差", 7, 5);
+        assert!(anchors(&sess).contains(&"现状：备考中"), "{:?}", texts(&sess));
+        assert!(anchors(&sess).contains(&"现状：住在北京"), "{:?}", texts(&sess));
+        assert!(!anchors(&sess).iter().any(|c| c.contains("酒店")), "临时住宿不得进锚点: {:?}", anchors(&sess));
+        assert_eq!(
+            sess.mem.iter().find(|e| e.c.contains("酒店")).unwrap().tau,
+            TAU_EPHEMERAL
+        );
+
+        // S2 设定 imp 不对称 + 特质词 + 国籍/籍贯共存
+        let mut sess = SessionMemory::default();
+        store(&mut sess, "设定", "设定：小明", 5, 1);
+        store(&mut sess, "设定", "设定：小华", 9, 3);
+        store(&mut sess, "设定", "设定：素食主义者", 8, 5);
+        store(&mut sess, "设定", "设定：中国人", 8, 7);
+        store(&mut sess, "设定", "设定：北京人", 8, 9);
+        let t = texts(&sess);
+        assert!(t.contains(&"设定：小华") && !t.contains(&"设定：小明"), "{t:?}");
+        assert!(t.contains(&"设定：素食主义者"), "{t:?}");
+        assert!(t.contains(&"设定：中国人") && t.contains(&"设定：北京人"), "{t:?}");
+
+        // S3a 怀孕/朋友多值/称谓同义 + S3b 订婚
+        let mut sess = SessionMemory::default();
+        store(&mut sess, "关系", "关系：已结婚", 9, 1);
+        store(&mut sess, "关系", "关系：已怀孕", 9, 3);
+        store(&mut sess, "关系", "关系：朋友叫阿强", 7, 5);
+        store(&mut sess, "关系", "关系：朋友叫阿珍", 7, 7);
+        store(&mut sess, "关系", "关系：母亲叫王芳", 8, 9);
+        store(&mut sess, "关系", "关系：妈妈叫李娜", 8, 11);
+        let t = texts(&sess);
+        assert!(t.contains(&"关系：已结婚") && t.contains(&"关系：已怀孕"), "{t:?}");
+        assert!(t.contains(&"关系：朋友叫阿强") && t.contains(&"关系：朋友叫阿珍"), "{t:?}");
+        assert!(t.contains(&"关系：妈妈叫李娜") && !t.iter().any(|c| c.contains("王芳")), "{t:?}");
+        let mut sess = SessionMemory::default();
+        store(&mut sess, "关系", "关系：单身", 8, 1);
+        store(&mut sess, "关系", "关系：已订婚", 9, 3);
+        assert_eq!(texts(&sess), vec!["关系：已订婚"]);
+
+        // S4 过敏压偏好（同义/标点归一）+ 过敏后喜好拒入
+        let mut sess = SessionMemory::default();
+        store(&mut sess, "喜好", "喜好：花生", 8, 1);
+        store(&mut sess, "健康", "健康：对花生过敏", 10, 3);
+        store(&mut sess, "喜好", "喜好：芫荽", 8, 5);
+        store(&mut sess, "不喜欢", "不喜欢：香菜", 8, 7);
+        store(&mut sess, "喜好", "喜好：蓝色。", 8, 9);
+        store(&mut sess, "不再喜欢", "不再喜欢：蓝色", 8, 11);
+        let t = texts(&sess);
+        assert!(t.contains(&"健康：对花生过敏") && !t.contains(&"喜好：花生"), "{t:?}");
+        assert!(t.contains(&"不喜欢：香菜") && !t.iter().any(|c| c.contains("芫荽")), "{t:?}");
+        assert!(t.contains(&"不再喜欢：蓝色") && !t.iter().any(|c| c.starts_with("喜好：蓝色")), "{t:?}");
+        let mut sess = SessionMemory::default();
+        store(&mut sess, "健康", "健康：对牛奶过敏", 10, 1);
+        store(&mut sess, "喜好", "喜好：牛奶", 8, 3);
+        assert_eq!(texts(&sess), vec!["健康：对牛奶过敏"]);
+
+        // S5 工作副业分槽
+        let mut sess = SessionMemory::default();
+        store(&mut sess, "工作", "工作：做设计", 8, 1);
+        store(&mut sess, "工作", "工作：兼职摄影", 7, 3);
+        store(&mut sess, "工作", "工作：已辞职", 9, 5);
+        let t = texts(&sess);
+        assert!(t.contains(&"工作：已辞职") && t.contains(&"工作：兼职摄影"), "{t:?}");
+        assert!(!t.contains(&"工作：做设计"), "{t:?}");
+
+        // 存量双条收敛 + 无 src 抽取不翻回 + 手动来源可更正 + 摘要旧值清理
+        let mut sess = SessionMemory::default();
+        store(&mut sess, "生日", "生日：3月7日", 10, 1);
+        let mut legacy = Entry::new_memory("生日", "生日：4月1日", 10, 50);
+        legacy.tau = TAU_CORE;
+        legacy.src_ids = vec![101];
+        sess.mem.push(legacy);
+        sess.sum.push(Entry::new_summary(
+            "生日是3月7日；去年住在上海时养了猫；约定周六去海边",
+            0,
+            100,
+            vec![],
+            1,
+            50,
+        ));
+        store(&mut sess, "生日", "生日：4月1日", 10, 201);
+        assert_eq!(sess.mem.len(), 1, "存量双条须收敛: {:?}", texts(&sess));
+        assert_eq!(sess.mem[0].src_ids, vec![1, 101, 201]);
+        store_memory_layered(&mut sess, "s-p0", "生日", "生日：3月7日", 10, TAU_CORE, 60, None);
+        assert_eq!(texts(&sess), vec!["生日：4月1日"], "无 src 抽取不得翻回");
+        store_memory(&mut sess, "s-p0", "生日", "生日：5月5日", 10, "add", None, 61);
+        assert_eq!(texts(&sess), vec!["生日：5月5日"], "手动来源可更正");
+        assert!(sess.sum[0].c.contains("生日是5月5日"), "摘要旧值须替换: {}", sess.sum[0].c);
+        assert!(!sess.sum[0].c.contains("3月7日"), "{}", sess.sum[0].c);
+        assert!(sess.sum[0].c.contains("去年住在上海"), "历史叙述段保留: {}", sess.sum[0].c);
+
+        // 手动锚点（标签格式）保护：抽取不得顶掉、不另存矛盾条
+        let mut sess = SessionMemory::default();
+        let mut anchor = Entry::new_memory("anchor", "生日：3月7日", 10, 0);
+        anchor.tau = TAU_CORE;
+        sess.mem.push(anchor);
+        store(&mut sess, "生日", "生日：4月1日", 10, 301);
+        assert_eq!(texts(&sess), vec!["生日：3月7日"]);
+    }
+
+    /// 再优化 P0/P1：llm 摘要退避/密钥扫描/全窗口输入 + 预算跳过续装。
+    #[test]
+    fn llm_summary_backoff_secret_window_and_budget_skip() {
+        assert_eq!(llm_summary_retry_delay(1), Some(10));
+        assert_eq!(llm_summary_retry_delay(2), Some(30));
+        assert_eq!(llm_summary_retry_delay(3), None);
+        assert!(summary_has_secret_shape("摘要 sk-abcdef1234567890"));
+        assert!(summary_has_secret_shape("Bearer abcdefgh"));
+        assert!(!summary_has_secret_shape("用户生日是4月1日，约定周六去海边"));
+
+        // 全窗口输入：事实在窗口前半（旧实现只喂最近 50 条必漏）。
+        let mut sess = SessionMemory::default();
+        for i in 1..=100i64 {
+            sess.raw.push(RawMessage {
+                id: i,
+                r: "user".to_string(),
+                c: if i == 1 {
+                    "我生日是4月1日，约定周六去海边".to_string()
+                } else {
+                    "今天天气不错，我们随便聊聊日常".to_string()
+                },
+                ts: 0,
+                uses: 0,
+                lr: 0,
+            });
+        }
+        let input = llm_summary_input(&sess, 0);
+        assert!(input.contains("4月1日"), "窗口前半事实须进 llm 输入: {input}");
+        assert!(input.chars().count() <= 2400);
+
+        // 预算跳过续装：超长临时行不得堵死后面短行。
+        let kept = fit_groups(
+            vec![(
+                vec![
+                    "长".repeat(500),
+                    "短行一：约定周六".to_string(),
+                    "短行二：猫叫团团".to_string(),
+                ],
+                0,
+                false,
+            )],
+            100,
+        )
+        .into_iter()
+        .next()
+        .unwrap();
+        assert_eq!(kept.len(), 2, "{kept:?}");
     }
 
     /// 1.0.22 长句锚点压缩：48 条长锚点装进 600 预算且活跃层不饿死；

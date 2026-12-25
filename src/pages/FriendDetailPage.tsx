@@ -1,5 +1,7 @@
 import { HoldConfirmButton } from "../components/HoldConfirm";
 import { Sheet } from "../components/Sheet";
+import { ExportScanSheet } from "../components/ExportScanSheet";
+import { exportScanNeedsConfirm, type ExportScanReport } from "../lib/export-scan";
 import { SegmentedThumb } from "../components/SegmentedThumb";
 import { PageSkeleton } from "../components/PageSkeleton";
 import { useToast } from "../hooks/useToast";
@@ -136,6 +138,8 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
   const [packPw2, setPackPw2] = useState("");
   const [packEstimate, setPackEstimate] = useState<FriendPackEstimateView | null>(null);
   const [exportingCard, setExportingCard] = useState(false);
+  // 导出前扫描命中待确认（不静默删改）：确认后带 scanConfirmed 原样导出
+  const [scanPending, setScanPending] = useState<{ report: ExportScanReport; kind: "pack" | "card" } | null>(null);
   const [groupSaving, setGroupSaving] = useState(false);
   const [bindingSaving, setBindingSaving] = useState(false);
   // 批次C：拍一拍后缀行 + 预设 chips（schedule.patSuffix 后端为准）
@@ -451,7 +455,7 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
    * 每角色导出数据（区别于导出角色卡）：M9⑩ 后端 .xuyu 单朋友包（可选密码加密）/JSON，
    * 只含这位朋友，绝不含 API Key。格式 / 加密 / 预计大小走后端 friend_pack_*。
    */
-  const doExportData = async () => {
+  const doExportData = async (scanConfirmed = false) => {
     if (!view || exporting) return;
     if (packPw && packPw.length < 6) { setToast("密码至少 6 位，或留空不加密"); return; }
     if (packPw && packPw !== packPw2) { setToast("两次输入的密码不一致"); return; }
@@ -463,7 +467,16 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
         memories: exportScope.stats,
         moments: exportScope.moments,
       };
-      const res = await m9Api.friendPackExport(friendId, sections, packPw || null, packFormat === "card" ? "json" : packFormat);
+      // 导出前扫描：无命中直出；有命中弹确认抽屉，不静默删改原文。
+      // 预扫干净与确认命中都传 scanConfirmed=true 消双扫（后端只兜底未预扫调用方）。
+      if (!scanConfirmed) {
+        const report = await m9Api.friendPackScan(friendId, sections, packFormat !== "json");
+        if (exportScanNeedsConfirm(report)) {
+          setScanPending({ report, kind: "pack" });
+          return;
+        }
+      }
+      const res = await m9Api.friendPackExport(friendId, sections, packPw || null, packFormat === "card" ? "json" : packFormat, true);
       if (!res.b64) {
         // 大包流式落盘、b64 为空：不分享/下载空文件，只报已存路径
         setToast(`数据包较大，已保存：${res.savedPath}`);
@@ -500,11 +513,19 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
   };
 
   /** 导出角色卡（区别于导出数据）：只含人设/开场白/世界书，适合分享；不含聊天/记忆/密钥。 */
-  const doExportCard = async () => {
+  const doExportCard = async (scanConfirmed = false) => {
     if (exportingCard) return;
     setExportingCard(true);
     try {
-      const json = await api.charaExport(friendId);
+      // 导出前扫描：无命中直出；有命中弹确认抽屉，不静默删改原文（消双扫同上）。
+      if (!scanConfirmed) {
+        const report = await api.charaExportScan(friendId);
+        if (exportScanNeedsConfirm(report)) {
+          setScanPending({ report, kind: "card" });
+          return;
+        }
+      }
+      const json = await api.charaExport(friendId, true);
       const blob = new Blob([json], { type: "application/json" });
       const file = new File([blob], "xuyu-character.card.json", { type: "application/json" });
       const nav = navigator as Navigator & {
@@ -1480,6 +1501,19 @@ export function FriendDetailPage({ parentTab, friendId }: FriendDetailPageProps)
             </button>
           </div>
         </Sheet>
+      ) : null}
+
+      {scanPending ? (
+        <ExportScanSheet
+          report={scanPending.report}
+          busy={exporting || exportingCard}
+          onCancel={() => setScanPending(null)}
+          onConfirm={() => {
+            const kind = scanPending.kind;
+            setScanPending(null);
+            void (kind === "card" ? doExportCard(true) : doExportData(true));
+          }}
+        />
       ) : null}
 
       {bindingOpen ? (

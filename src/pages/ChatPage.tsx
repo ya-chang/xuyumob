@@ -2716,6 +2716,9 @@ export function ChatPage({
             {ctxLoadError ? <p className="form-error" role="alert">分层用量读取失败，关掉重开再试；上方总数仍为真实值。</p> : null}
             <ul className="usage-list" data-testid="usage-layers">
               <li>人设与世界设定（估算，含已启用提示词包）：{ctxUsage ? `${formatTokens(ctxUsage.personaTokens)} Token` : ctxLoadError ? "读取失败" : "加载中…"}</li>
+              {ctxUsage && ctxUsage.promptPackTokens > 0 ? (
+                <li data-testid="usage-prompt-pack-row" style={{ paddingLeft: 16, opacity: 0.75 }}>其中提示词包（估算，已含在人设内）：{formatTokens(ctxUsage.promptPackTokens)} Token</li>
+              ) : null}
               <li>记忆注入（估算，上限 {formatTokens(memoryBudget)}，仅记忆三层）：{ctxUsage ? `${formatTokens(ctxUsage.memoryTokens)} Token` : ctxLoadError ? "读取失败" : "加载中…"}</li>
               <li>对话历史与摘要（估算，与发送同窗口）：{ctxUsage ? `${formatTokens(ctxUsage.historyTokens)} Token` : ctxLoadError ? "读取失败" : "加载中…"}</li>
               <li>三项合计（估算{ctxUsage?.fromLastRound ? "，按最近一轮真实组装" : ""}）：{ctxUsage ? `${formatTokens(ctxUsage.personaTokens + ctxUsage.memoryTokens + ctxUsage.historyTokens)} Token` : "—"}</li>

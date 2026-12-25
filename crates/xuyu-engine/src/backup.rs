@@ -3194,6 +3194,249 @@ pub struct FriendPackPreview {
     pub encrypted: bool,
 }
 
+/// 导出扫描出处标签（单朋友包 / 全量备份共用）。
+fn scan_table_label(table: &str) -> &'static str {
+    match table {
+        "friends" => "人设与资料",
+        "lorebook_entries" | "lorebook_triggers" => "世界书",
+        "prompt_packs" => "专属提示词包",
+        "conversations" | "messages" => "聊天记录",
+        "memories" | "summaries" | "memory_raw" => "记忆",
+        "moments" => "他的动态",
+        "moment_comments" => "动态评论",
+        "moment_likes" => "动态点赞",
+        "providers" => "服务商配置",
+        "settings" => "设置",
+        "plugins" => "插件登记",
+        "friend_groups" => "朋友分组",
+        _ => "导出内容",
+    }
+}
+
+/// 结构字段不扫：id/时间/角色等不可能含密钥形态，跳过省掉每行大半
+/// RegexSet 调用；嵌套 JSON 同口径（persona 里名为 type 的字段带密钥
+/// 属可忽略残留）。
+fn is_structural_key(key: &str) -> bool {
+    matches!(
+        key,
+        "id" | "created_at"
+            | "updated_at"
+            | "deleted_at"
+            | "role"
+            | "status"
+            | "kind"
+            | "type"
+            | "mime_type"
+    ) || key.ends_with("_id")
+}
+
+/// 递归扫一行 JSON（单朋友包 / 全量备份共用）：出处只在命中时格式化，
+/// 干净字段零分配；报告达早停条件即标 truncated 并停。
+fn scan_value(
+    label: &str,
+    key: Option<&str>,
+    suffix: Option<&str>,
+    value: &Value,
+    report: &mut crate::export_scan::ExportScanReport,
+) {
+    if report.should_stop() {
+        report.truncated = true;
+        return;
+    }
+    match value {
+        Value::String(text) => {
+            // 头像 data URL / BLOB base64 不是文本泄漏面，跳过防误伤。
+            if text.starts_with("data:image/") || text.starts_with("base64:") {
+                return;
+            }
+            crate::export_scan::scan_field(
+                crate::export_scan::ScanSource {
+                    label,
+                    key,
+                    suffix,
+                },
+                text,
+                report,
+            );
+        }
+        Value::Array(items) => {
+            for item in items {
+                scan_value(label, key, suffix, item, report);
+            }
+        }
+        Value::Object(map) => {
+            for (k, child) in map {
+                if !is_structural_key(k) {
+                    scan_value(label, Some(k), suffix, child, report);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+/// 行 created_at（毫秒整数）→ 日期串作出处定位（UTC 日期，±1 天不影响
+/// 定位到哪段记录）；拿不到/越界传 None。引擎无日期格式化工具，此处
+/// 用 civil-from-days 算法（Howard Hinnant）零依赖换算。
+fn scan_row_date_suffix(value: &Value) -> Option<String> {
+    let ms = value.get("created_at")?.as_i64()?;
+    if ms <= 0 {
+        return None;
+    }
+    let days = ms.div_euclid(86_400_000);
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    Some(format!("{y:04}-{m:02}-{d:02} 的记录"))
+}
+
+/// 导出前扫描单朋友包将要写出的文本（与导出同口径：同表、同软删过滤、
+/// 先 scrub 结构化密钥键再扫自由文本形态）。只报告不删改；命中确认由
+/// 前端抽屉完成，未确认时桥接层拒绝导出。include_files=false（纯 JSON）
+/// 时不扫情绪状态文件（该格式不带文件）；动态图片为二进制不在扫描范围。
+/// gate=true 为后端兜底门（首命中即停）；前端预扫传 false（全量报告）。
+pub fn scan_friend_pack(
+    conn: &rusqlite::Connection,
+    data_dir: &Path,
+    friend_id: &str,
+    sections: &FriendPackSections,
+    include_files: bool,
+    gate: bool,
+) -> Result<crate::export_scan::ExportScanReport, EngineError> {
+    let _ = friend_of(conn, friend_id)?;
+    let mut report = if gate {
+        crate::export_scan::ExportScanReport::gate()
+    } else {
+        crate::export_scan::ExportScanReport::default()
+    };
+    for table in friend_pack_tables(sections) {
+        if report.should_stop() {
+            report.truncated = true;
+            break;
+        }
+        let sql = friend_table_sql(table)?;
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| err(format!("导出扫描查询失败 {table}: {e}")))?;
+        let cols: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+        let mut rows = stmt
+            .query([friend_id])
+            .map_err(|e| err(format!("导出扫描查询失败 {table}: {e}")))?;
+        while let Some(row) = rows
+            .next()
+            .map_err(|e| err(format!("导出扫描行读取失败 {table}: {e}")))?
+        {
+            let mut value = row_to_value(&cols, row)?;
+            if let Some(deleted) = value.get("deleted_at") {
+                if !matches!(deleted, Value::Null) {
+                    continue;
+                }
+            }
+            scrub_backup_row(table, &mut value);
+            let suffix = scan_row_date_suffix(&value);
+            scan_value(
+                scan_table_label(table),
+                None,
+                suffix.as_deref(),
+                &value,
+                &mut report,
+            );
+            if report.should_stop() {
+                report.truncated = true;
+                break;
+            }
+        }
+    }
+    if sections.persona && include_files && !report.should_stop() {
+        let emotion_name = format!("{}.json", crate::engine::emotion::safe_id(friend_id));
+        let emotion_path = data_dir.join("emotions").join(emotion_name);
+        if let Ok(text) = std::fs::read_to_string(&emotion_path) {
+            crate::export_scan::scan_text("情绪状态", &text, &mut report);
+        }
+    }
+    Ok(report)
+}
+
+/// 导出前扫描全量备份将要写出的文本（与 export_backup 同口径：同表集合
+/// tables_for、同软删过滤 table_export_sql、逐行先 scrub 再扫；逐表流式
+/// 读行不全量物化）。只拦手动导出：自动备份/快照直调 export_backup，
+/// 不经此处、不受影响。不扫范围（明示残留）：插件文件目录、动态图片与
+/// chat-bg 二进制、文件名本身；plugins 登记表文本仍扫。
+/// gate=true 为后端兜底门（首命中即停）；前端预扫传 false。
+pub fn scan_backup(
+    conn: &rusqlite::Connection,
+    data_dir: &Path,
+    sections: &BackupSections,
+    gate: bool,
+) -> Result<crate::export_scan::ExportScanReport, EngineError> {
+    let mut report = if gate {
+        crate::export_scan::ExportScanReport::gate()
+    } else {
+        crate::export_scan::ExportScanReport::default()
+    };
+    for table in tables_for(sections) {
+        if report.should_stop() {
+            report.truncated = true;
+            break;
+        }
+        let sql = table_export_sql(conn, table)?;
+        let mut stmt = conn
+            .prepare(&sql)
+            .map_err(|e| err(format!("备份扫描查询失败 {table}: {e}")))?;
+        let cols: Vec<String> = stmt.column_names().iter().map(|s| s.to_string()).collect();
+        let mut rows = stmt
+            .query([])
+            .map_err(|e| err(format!("备份扫描查询失败 {table}: {e}")))?;
+        while let Some(row) = rows
+            .next()
+            .map_err(|e| err(format!("备份扫描行读取失败 {table}: {e}")))?
+        {
+            let mut value = row_to_value(&cols, row)?;
+            scrub_backup_row(table, &mut value);
+            let suffix = scan_row_date_suffix(&value);
+            scan_value(
+                scan_table_label(table),
+                None,
+                suffix.as_deref(),
+                &value,
+                &mut report,
+            );
+            if report.should_stop() {
+                report.truncated = true;
+                break;
+            }
+        }
+    }
+    if sections.friends && !report.should_stop() {
+        // 情绪状态文件随 friends 段进包（export_backup 同口径只带 .json）。
+        if let Ok(rd) = std::fs::read_dir(data_dir.join("emotions")) {
+            let mut paths: Vec<PathBuf> = rd
+                .filter_map(|e| e.ok())
+                .map(|e| e.path())
+                .filter(|p| p.extension().map(|x| x == "json").unwrap_or(false))
+                .collect();
+            paths.sort();
+            for path in paths {
+                if report.should_stop() {
+                    report.truncated = true;
+                    break;
+                }
+                if let Ok(text) = std::fs::read_to_string(&path) {
+                    crate::export_scan::scan_text("情绪状态", &text, &mut report);
+                }
+            }
+        }
+    }
+    Ok(report)
+}
+
 /// 预计大小与构成（前端「文件名与预计大小实时算」）。
 /// 流式计数：逐行序列化进计数汇量字节，不驻留全量行/JSON。
 pub fn friend_pack_estimate(

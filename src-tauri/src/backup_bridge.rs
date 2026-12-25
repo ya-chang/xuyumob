@@ -87,6 +87,29 @@ pub fn backup_stats(state: State<'_, AppState>) -> Result<BackupStats, String> {
     })
 }
 
+/// 导出前扫描全量备份文本（不删改）：前端据此决定直出还是弹确认抽屉。
+/// 只拦手动导出；自动备份/快照直调引擎 export_backup，不经此处。
+#[tauri::command]
+pub fn backup_scan(
+    state: State<'_, AppState>,
+    friends: bool,
+    messages: bool,
+    moments_images: bool,
+    plugins: bool,
+) -> Result<crate::m9_bridge::ExportScanReportView, String> {
+    let sections = BackupSections {
+        friends,
+        messages,
+        moments_images,
+        plugins,
+    };
+    let db = crate::state::lock_recover(&state.db);
+    let mut report = backup::scan_backup(db.conn(), &state.data_dir, &sections, false)
+        .map_err(|e| e.to_string())?;
+    report.finish();
+    Ok(report.into())
+}
+
 /// 导出备份包（分项勾选 O1B）：流式直写 exports/ tmp 文件后 rename，
 /// 包字节不进内存；进度经 "backup://export-progress" 事件推送（BackupProgress）。
 /// M9⑩：password 非空 -> XUYUENC3 分块加密流；API Key 仍不进包。
@@ -99,6 +122,7 @@ pub fn backup_export(
     moments_images: bool,
     plugins: bool,
     password: Option<String>,
+    scan_confirmed: Option<bool>,
 ) -> Result<BackupExportResult, String> {
     let sections = BackupSections {
         friends,
@@ -106,6 +130,20 @@ pub fn backup_export(
         moments_images,
         plugins,
     };
+    // 导出前扫描兜底：只兜底没做预扫的旧调用方（前端预扫干净/已确认
+    // 都传 true 消双扫）；gate 首命中即停拒绝，绝不静默删改原文。
+    // 自动备份/快照不走本命令，不受影响。
+    if !scan_confirmed.unwrap_or(false) {
+        let db = crate::state::lock_recover(&state.db);
+        let report = backup::scan_backup(db.conn(), &state.data_dir, &sections, true)
+            .map_err(|e| e.to_string())?;
+        if report.has_hits() {
+            return Err(
+                "导出前扫描发现疑似密钥或本机路径，已暂停导出：请在确认抽屉里核对（不会自动删改）"
+                    .to_string(),
+            );
+        }
+    }
     let pwd = password
         .as_deref()
         .map(str::trim)

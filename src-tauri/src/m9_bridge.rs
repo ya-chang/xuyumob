@@ -381,6 +381,67 @@ pub fn message_send_attachment(
 // M9⑩ 单朋友数据包（.xuyu）：预计大小/导出（可密码加密）/预览/导入恢复
 // ---------------------------------------------------------------------------
 
+/// 导出前扫描报告（单朋友包 / 角色卡共用）：findings 预览已打码。
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportScanFindingView {
+    pub kind: String,
+    pub label: String,
+    pub source: String,
+    pub preview: String,
+    pub count: usize,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ExportScanReportView {
+    pub findings: Vec<ExportScanFindingView>,
+    pub total: usize,
+    pub truncated: bool,
+}
+
+impl From<xuyu_engine::export_scan::ExportScanReport> for ExportScanReportView {
+    fn from(report: xuyu_engine::export_scan::ExportScanReport) -> Self {
+        Self {
+            total: report.total,
+            truncated: report.truncated,
+            findings: report
+                .findings
+                .into_iter()
+                .map(|f| ExportScanFindingView {
+                    kind: f.kind,
+                    label: f.label,
+                    source: f.source,
+                    preview: f.preview,
+                    count: f.count,
+                })
+                .collect(),
+        }
+    }
+}
+
+/// 导出前扫描单朋友包文本（不删改）：前端据此决定直出还是弹确认抽屉。
+#[tauri::command]
+pub fn friend_pack_scan(
+    state: State<'_, AppState>,
+    friend_id: String,
+    sections: xuyu_engine::backup::FriendPackSections,
+    include_files: Option<bool>,
+) -> Result<ExportScanReportView, String> {
+    let db = crate::state::lock_recover(&state.db);
+    let mut report = xuyu_engine::backup::scan_friend_pack(
+        db.conn(),
+        &state.data_dir,
+        &friend_id,
+        &sections,
+        include_files.unwrap_or(true),
+        false,
+    )
+    .map_err(|e| e.to_string())?;
+    report.finish();
+    Ok(report.into())
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct FriendPackEstimate {
@@ -423,9 +484,30 @@ pub fn friend_pack_export(
     sections: xuyu_engine::backup::FriendPackSections,
     password: Option<String>,
     format: Option<String>,
+    scan_confirmed: Option<bool>,
 ) -> Result<FriendPackExportResult, String> {
     let password = password.filter(|p| !p.trim().is_empty());
     let json_only = format.as_deref() == Some("json");
+    // 导出前扫描兜底：只兜底没做预扫的旧调用方（前端预扫干净/已确认
+    // 都传 true 消双扫）；gate 首命中即停拒绝，绝不静默删改原文。
+    if !scan_confirmed.unwrap_or(false) {
+        let db = crate::state::lock_recover(&state.db);
+        let report = xuyu_engine::backup::scan_friend_pack(
+            db.conn(),
+            &state.data_dir,
+            &friend_id,
+            &sections,
+            !json_only,
+            true,
+        )
+        .map_err(|e| e.to_string())?;
+        if report.has_hits() {
+            return Err(
+                "导出前扫描发现疑似密钥或本机路径，已暂停导出：请在确认抽屉里核对（不会自动删改）"
+                    .to_string(),
+            );
+        }
+    }
     let dir = state.data_dir.join("exports");
     if std::fs::symlink_metadata(&dir)
         .map(|m| m.file_type().is_symlink())

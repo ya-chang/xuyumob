@@ -1,5 +1,7 @@
 import { HoldConfirmButton } from "../components/HoldConfirm";
 import { Sheet } from "../components/Sheet";
+import { ExportScanSheet } from "../components/ExportScanSheet";
+import { exportScanNeedsConfirm, type ExportScanReport } from "../lib/export-scan";
 import { useToast } from "../hooks/useToast";
 import { Suspense, lazy, useEffect, useMemo, useRef, useState } from "react";
 import type { CSSProperties, ReactElement } from "react";
@@ -787,15 +789,30 @@ function ContactsTab() {
 
   // 长按导出数据（定版）：单朋友 .xuyu 包（全范围、不加密、不含 API Key）
   const [exportingId, setExportingId] = useState<string | null>(null);
-  const exportFriendData = async (f: FriendListItem) => {
+  // 导出前扫描命中待确认（不静默删改）：确认后带 scanConfirmed 原样导出
+  const [scanPending, setScanPending] = useState<{ report: ExportScanReport; friend: FriendListItem } | null>(null);
+  const exportFriendData = async (f: FriendListItem, scanConfirmed = false) => {
     if (exportingId) return;
     setExportingId(f.id);
     try {
+      // 导出前扫描：无命中直出；有命中弹确认抽屉，不静默删改原文
+      if (!scanConfirmed) {
+        const report = await m9Api.friendPackScan(
+          f.id,
+          { persona: true, chat: true, memories: true, moments: true },
+          true,
+        );
+        if (exportScanNeedsConfirm(report)) {
+          setScanPending({ report, friend: f });
+          return;
+        }
+      }
       const res = await m9Api.friendPackExport(
         f.id,
         { persona: true, chat: true, memories: true, moments: true },
         null,
         "xuyu",
+        true, // 预扫干净/已确认都传 true 消双扫
       );
       if (!res.b64) {
         // 大包流式落盘、b64 为空：不分享空文件，只报已存路径
@@ -1032,6 +1049,18 @@ function ContactsTab() {
               </HoldConfirmButton>
             </div>
         </Sheet>
+      ) : null}
+      {scanPending ? (
+        <ExportScanSheet
+          report={scanPending.report}
+          busy={exportingId !== null}
+          onCancel={() => setScanPending(null)}
+          onConfirm={() => {
+            const f = scanPending.friend;
+            setScanPending(null);
+            void exportFriendData(f, true);
+          }}
+        />
       ) : null}
       {toast ? (
         <div className="toast" role="status" data-testid="contacts-toast">

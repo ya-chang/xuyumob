@@ -287,8 +287,10 @@ describe("移动壳骨架（M0）", () => {
       expect(screen.getByTestId(`secondary-${route.pageId}`)).toBeInTheDocument();
       expect(screen.queryByTestId("tabbar")).not.toBeInTheDocument();
       expect(screen.getByTestId(`secondary-header-${route.pageId}`).querySelectorAll("h1")).toHaveLength(1);
-      fireEvent.click(screen.getByTestId("back-button"));
+      // 离场页 280ms 内仍挂载（inert），返回钮须在当前页头内取，避免与离场页同 testid
+      fireEvent.click(screen.getByTestId(`secondary-header-${route.pageId}`).querySelector('[data-testid="back-button"]')!);
       await waitFor(() => expect(screen.getByTestId("tabbar")).toBeInTheDocument());
+      await waitFor(() => expect(screen.queryByTestId("page-push-exiting")).not.toBeInTheDocument());
       expect(screen.getByRole("heading", { level: 1, name: "我的" })).toBeInTheDocument();
       // 重置场景（避免实际 history.back 异步影响下一个断言）
       fireEvent.click(screen.getByTestId("tab-me"));

@@ -3,6 +3,8 @@ import { TabBar } from "./components/TabBar";
 import { useKeyboardWatcher } from "./hooks/useKeyboardWatcher";
 import { api, backupApi } from "./lib/api";
 import { HOME_PATH, TABS, handleSystemBack, navigate, useNav } from "./lib/router";
+import { pageInstanceKey } from "./lib/page-exit";
+import { PageExitHost } from "./components/PageExitHost";
 import { useToast } from "./hooks/useToast";
 import { applyCustomCss, applyTheme, loadTheme, reconcileThemePacks, saveTheme } from "./lib/theme";
 import { backfillOnboardingFlag, onboardingDone, shouldSkipOnboarding } from "./lib/onboarding";
@@ -11,7 +13,8 @@ import { TAB_CONTENT } from "./pages/TabPages";
 
 export default function App() {
   useKeyboardWatcher();
-  const { route, activeTab } = useNav();
+  const nav = useNav();
+  const { route, activeTab } = nav;
   const [exitToast, setExitToast] = useToast(2000);
 
   // 系统返回手势接管（1.0.18）：注册 onBackButtonPress 后 Tauri 回调恒
@@ -193,7 +196,18 @@ void api
             </section>
           );
         })}
-        {route.kind === "secondary" ? <SecondaryPage route={route} /> : null}
+        {route.kind === "secondary" ? (
+          <div
+            key={pageInstanceKey(route, nav.seq)}
+            // 入场只挂前进/冷启动；返回落点的二级页静态垫在离场页下层。
+            // 宿主 key 含 seq，离场时同一 key 转入 PageExitHost，子树不重挂载。
+            className={nav.direction === "pop" ? "page-push-host" : "page-push-host is-entering"}
+            data-testid="page-push-host"
+          >
+            <SecondaryPage route={route} />
+          </div>
+        ) : null}
+        <PageExitHost exit={nav.exit} />
       </main>
       {route.kind === "tab" ? <TabBar active={route.tab} /> : null}
       {exitToast ? (

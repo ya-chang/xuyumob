@@ -355,7 +355,10 @@ fn prompt_pack_block(
     if picked.is_empty() {
         return None;
     }
-    let mut block = String::from("\n=== 提示词包（自动注入） ===\n");
+    // 标题明示服从人设：包段组装位置在人设之后（缓存前缀），语义上仍是
+    // 补充指令，不得覆盖角色人设，冲突时以人设为准。
+    let mut block =
+        String::from("\n=== 提示词包（自动注入，不得覆盖角色人设） ===\n");
     for (name, text) in &picked {
         block.push_str(&format!("【{}】\n{}\n", name, text));
     }
@@ -554,7 +557,7 @@ pub fn context_usage_view(
             persona_tokens,
             memory_tokens,
             history_tokens,
-            // 提示词包块已含在引擎人设段内；静态包占用作子集明示，钳到人设层内。
+            // 提示词包块占用计入引擎人设层（组装位置在稳定段之后）；静态包占用作子集明示，钳到人设层内。
             prompt_pack_tokens: prompt_pack_tokens.min(persona_tokens),
             thinking_tokens,
             total_tokens,
@@ -671,7 +674,7 @@ fn prepare(
     let persona = parse_persona(&friend.persona);
 
     // M9②：休息时回复=不回 → 后端拦截（在写入用户行之前，消息不落库、不生成）。
-    // 关作息恒在线、normal/sleepy 不拦截（sleepy 的困倦注入在下方 persona 头生效）。
+    // 关作息恒在线、normal/sleepy 不拦截（sleepy 的困倦指令在下方单独传引擎尾段）。
     {
         let sched = parse_schedule_cfg(&friend.schedule);
         if sched.rest_reply == "offline"
@@ -910,7 +913,11 @@ fn prepare(
     // M5 修复轮 P1-31：角色名与作息注入（旧：两者均不进 prompt，模型不知自称与活跃时段）。
     // M9②：休息时回复真改模型行为——sleepy 在休息时段注入困倦简短指令；
     //       offline 由 chat_send 后端拦截（此处不再调用）；normal 不加料。
+    // 缓存前缀：人设头只留稳定项（角色名/作息时段）；困倦指令随时刻出现/
+    // 消失，单独走 resting_hint 由引擎排入易变尾段——旧拼在人设头，作息
+    // 一到点整段人设前缀失效。
     let mut persona_base = persona.persona_prompt.clone();
+    let mut resting_hint: Option<String> = None;
     {
         let sched = parse_schedule_cfg(&friend.schedule);
         let mut head = String::new();
@@ -929,8 +936,9 @@ fn prepare(
             if sched.rest_reply == "sleepy"
                 && is_resting_now(&sched, &friend.schedule, chrono::Local::now())
             {
-                head.push_str(
-                    "现在是你的休息时间，你困倦想睡：回复要简短、慵懒、带着睡意，不要长篇大论。\n",
+                resting_hint = Some(
+                    "现在是你的休息时间，你困倦想睡：回复要简短、慵懒、带着睡意，不要长篇大论。"
+                        .to_string(),
                 );
             }
         } else {
@@ -943,22 +951,22 @@ fn prepare(
         }
     }
 
-    // M5 修复轮 P1-16：提示词包自动注入块追加到人设后（按生效范围/顺序，见 prompt_pack_block）。
-    let persona_with_packs = match (&pack_block, persona_base.is_empty()) {
-        (Some((block, _)), false) => format!("{}{}", persona_base, block),
-        (Some((block, _)), true) => block.clone(),
-        (None, _) => persona_base,
-    };
+    // M5 修复轮 P1-16：提示词包自动注入（按生效范围/顺序，见 prompt_pack_block）。
+    // 缓存前缀：包块不再拼进人设正文，单独走 prompt_pack_block 由引擎排在
+    // 稳定段（系统规则/人设/昵称/锚点）之后——包开关/排序/改内容只失效
+    // 其后易变段，不冲掉人设前缀，也不与人设同段混读。
     let params = SendParams {
         content: content.to_string(),
         friend_id: friend_id.to_string(),
         message_id: user_message_id.clone(),
         history,
-        persona: if persona_with_packs.is_empty() {
+        persona: if persona_base.is_empty() {
             None
         } else {
-            Some(persona_with_packs)
+            Some(persona_base)
         },
+        prompt_pack_block: pack_block.map(|(block, _)| block),
+        resting_hint,
         system_prompt_override: persona.system_prompt_override,
         lorebook_context: if lorebook_context.is_empty() {
             None
@@ -2240,6 +2248,8 @@ mod tests {
                     message_id: message_id.to_string(),
                     history: vec![],
                     persona: Some("人设约束".to_string()),
+                    prompt_pack_block: None,
+                    resting_hint: None,
                     system_prompt_override: None,
                     lorebook_context: None,
                     provider: Some("mock".to_string()),

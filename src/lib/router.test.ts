@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   HOME_PATH,
   handleSystemBack,
@@ -103,8 +103,12 @@ describe("router 导航与返回", () => {
     await new Promise((r) => setTimeout(r, 20));
     { const r = getNavSnapshot().route; expect(r.kind === "secondary" ? r.pageId : null).toBe("P14"); }
 
+    // 跳过 280ms 离场吞没锁（真实连点防跳级语义），不真实等待
+    const nowSpy = vi.spyOn(performance, "now");
+    nowSpy.mockReturnValue(performance.now() + 281);
     window.history.back();
     await new Promise((r) => setTimeout(r, 20));
+    nowSpy.mockRestore();
     expect(getNavSnapshot().route).toEqual({ kind: "tab", tab: "me" });
   });
 

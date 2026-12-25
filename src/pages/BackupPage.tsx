@@ -1,4 +1,6 @@
 import { HoldConfirmButton } from "../components/HoldConfirm";
+import { ExportScanSheet } from "../components/ExportScanSheet";
+import { exportScanNeedsConfirm, type ExportScanReport } from "../lib/export-scan";
 import { Sheet } from "../components/Sheet";
 import { SegmentedThumb } from "../components/SegmentedThumb";
 import { useToast } from "../hooks/useToast";
@@ -47,6 +49,8 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
     plugins: true,
   });
   const [exported, setExported] = useState<BackupExportResult | null>(null);
+  // 导出前扫描命中待确认（不静默删改）：确认后带 scanConfirmed 原样导出
+  const [scanPending, setScanPending] = useState<ExportScanReport | null>(null);
   const [toast, setToast] = useToast();
   const [busy, setBusy] = useState<string | null>(null);
   // 1.0.21 流式导出进度（backup://export-progress）
@@ -133,7 +137,7 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
     }
   };
 
-  const doExport = async () => {
+  const doExport = async (scanConfirmed = false) => {
     // M9⑩：加密导出前置校验（密码长度、两次一致）
     if (encrypt) {
       if (encPw.length < 6) { setToast("加密密码至少 6 位"); return; }
@@ -143,12 +147,22 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
     setExported(null);
     setExportProgress(null);
     try {
-      const res = await backupApi.exportZip({
+      const sectionsInput = {
         friends: sections.friends,
         messages: sections.messages,
         momentsImages: sections.momentsImages,
         plugins: sections.plugins,
-      }, encrypt ? encPw : null);
+      };
+      // 导出前扫描：无命中直出；有命中弹确认抽屉，不静默删改原文。
+      // 预扫干净与确认命中都传 scanConfirmed=true 消双扫（后端只兜底未预扫调用方）。
+      if (!scanConfirmed) {
+        const report = await backupApi.backupScan(sectionsInput);
+        if (exportScanNeedsConfirm(report)) {
+          setScanPending(report);
+          return;
+        }
+      }
+      const res = await backupApi.exportZip(sectionsInput, encrypt ? encPw : null, true);
       setExported(res);
       setToast(encrypt ? "已加密导出（忘记密码无法恢复，务必记牢）" : "备份已导出（不含 API Key）");
       refresh();
@@ -776,6 +790,18 @@ export function BackupPage({ parentTab }: { parentTab?: TabKey } = {}): ReactEle
             </HoldConfirmButton>
           </div>
         </Sheet>
+      ) : null}
+
+      {scanPending ? (
+        <ExportScanSheet
+          report={scanPending}
+          busy={busy === "export"}
+          onCancel={() => setScanPending(null)}
+          onConfirm={() => {
+            setScanPending(null);
+            void doExport(true);
+          }}
+        />
       ) : null}
 
       {toast ? (
