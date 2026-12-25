@@ -1,4 +1,6 @@
 name: build-apk
+permissions:
+  contents: write
 on:
   workflow_dispatch:
   push:
@@ -30,3 +32,16 @@ jobs:
       - run: bash scripts/ci-build.sh
       - uses: actions/upload-artifact@v4
         with: { name: xuyu-arm64.apk, path: dist/xuyu-arm64.apk, archive: false }
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          VERSION="$(node -p "require('./version.json').versionName")"
+          TAG="v$VERSION"
+          ASSET="xuyu-$VERSION-arm64.apk"
+          cp dist/xuyu-arm64.apk "$ASSET"
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            echo "Release $TAG already exists; skipping."
+          else
+            gh release create "$TAG" "$ASSET" --target "$GITHUB_SHA" --title "$TAG" --notes "絮语 Xuyu 安卓移动端 $VERSION（arm64）。"
+          fi
