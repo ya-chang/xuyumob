@@ -2,7 +2,7 @@
 
 # 絮语 Xuyu · 移动端
 
-![version](https://img.shields.io/badge/version-1.0.1-blue) ![platform](https://img.shields.io/badge/Android-10%2B-green) ![license](https://img.shields.io/badge/license-see%20LICENSE-lightgrey)
+![version](https://img.shields.io/badge/version-1.0.29-blue) ![platform](https://img.shields.io/badge/Android-10%2B-green) ![license](https://img.shields.io/badge/license-see%20LICENSE-lightgrey)
 
 **絮语**是本地优先的 AI 陪伴通讯应用：消息 / 通讯录 / 动态 / 我的社交壳里，对方是你自己设定人设的 AI 朋友。支持角色卡、世界书、记忆系统、提示词包与插件，BYOK 自带 API Key，数据本地化，无账号无云。
 
@@ -10,7 +10,7 @@
 
 下载：[GitHub Releases](https://github.com/ya-chang/xuyumob/releases) · 桌面端与官网：[xuyu.lxi.be](https://xuyu.lxi.be)
 
-> 当前版本 **1.0.1**（versionCode `1000011`，以 `version.json` 为准）。每版发布必须改版本号并 git 提交留痕，防回退找不到版本。
+> 当前代码版本 **1.0.29**（versionCode `1000039`，以 `version.json` 为准；GitHub Release 最新已发布版以 Releases 页为准）。每版发布必须改版本号并 git 提交留痕，防回退找不到版本。
 
 ## 目录结构
 
@@ -59,14 +59,14 @@ node scripts/version.mjs sync               # 把 version.json 同步进 package
 
 ```powershell
 npm install
-npm test                                     # Vitest：路由 + 壳 + 页面（当前 51 passed）
+npm test                                     # Vitest：路由 + 壳 + 页面（当前 248 passed）
 npm run typecheck                            # tsc --noEmit 干净
 npm run build:renderer                       # 前端产物 out/renderer
 
 $env:Path = "$env:USERPROFILE\.cargo\bin;$env:Path"
 $env:CARGO_TARGET_DIR = 'D:\moli-cargo-target'
-cargo test -p xuyu-engine                    # 数据层 + Keystore（当前 108 passed）
-cargo test -p xuyumob --lib                  # 壳状态层（当前 21 passed）
+cargo test -p xuyu-engine                    # 数据层 + Keystore（当前 128 passed）
+cargo test -p xuyumob --lib                  # 壳状态层（以 CI/本地实测为准）
 
 # 正式签名双包（arm64 + universal），产物在 dist/android/（需先指定仓库外签名配置）
 $env:XUYU_KEYSTORE_PROPERTIES = '<仓库外 keystore.properties 路径>'
@@ -90,7 +90,7 @@ pwsh -NoProfile -File scripts/measure-startup.ps1
 
 `scripts/android-release.ps1` 在双包构建后逐包执行以下硬断言，任一失败即中止发布：
 
-1. 签名证书 SHA-256 指纹与台账（`1316D13F…36C6F98`）一致；
+1. 签名证书 SHA-256 指纹与正式签名台账一致（指纹不写进 README）；
 2. APK `versionCode` 与 `version.json` 一致；
 3. `native-code` ABI 集与 variant 匹配（arm64 包仅 `arm64-v8a`；universal 包三 ABI）；
 4. `zipalign -c -P 16 4` 通过（16KB 页对齐）；
@@ -104,7 +104,16 @@ pwsh -NoProfile -File scripts/measure-startup.ps1
 - 网络：`network_security_config.xml` 全域 `cleartextTrafficPermitted=false`，`usesCleartextTraffic=false`；HTTPS 强制。局域网 Ollama 例外属于 M1。
 - 系统返回键 / 侧滑返回走 WebView History，由前端路由统一处理：一级 Tab 之间切换不压栈，二级页返回回到来源 Tab。
 
+## 当前状态（2026-12-25）
+
+- 五核心：少 Token 消耗、轻量化、简洁、数据本地化、高度自定义；每位朋友人设/记忆/历史/上下文占用/模型绑定隔离，用户昵称为共享身份。
+- APK 体积门禁 ≤40MB（1.0.29 CI artifact 约 7.43MB）。
+- 插件包只上市场、不进项目本体，适配 `docs/PLUGIN-DEVELOPMENT.md` 接口；主题/气泡插件带预览图与作者。
+- 记忆三层注入上限默认 600、摘要 200、最近 15 轮，均可调；原文本地保留不删。
+- 备份默认加密、API Key 不进备份；导出做密钥形态扫描确认，不静默删除。
+- 桌面端与官网：[xuyu.lxi.be](https://xuyu.lxi.be)（桌面 v2.2.15）；移动端下载见 GitHub Releases。
+
 ## 未包含（明确边界）
 
-- 延期清单（M6 排期，不触碰）：群聊、云同步/账号、实时语音、主动消息、动态点赞评论、AI 互认、液态玻璃/Lite 主题、AI 生成人设、端侧大模型、能力插件。
+- 延期：群聊、云同步/账号、实时语音、主动消息、AI 朋友互认、端侧大模型。动态点赞评论与液态玻璃主题插件已落地。
 - 桌面端仓库未改动；本仓库只含安卓移动端。
